@@ -1,26 +1,30 @@
-# Discord Gallery Bot — MVP Spec
+# Discord Gallery Bot — Spec
 
-Status: draft, 16 Nov 2026. UI mockups: `gallery-mockups.html` (step 4's button set is superseded by §5).
+Status: Phase 1 in progress, 17 Nov 2026. UI mockups: [gallery-mockups.html](gallery-mockups.html) (step 4's button set is superseded by §6).
 
 ## 1. Principles
 
 - Images are stored only on Discord, in each uploader's own storage channel. The bot organises them: the database holds metadata and pointers, never image bytes.
 - Galleries are lists of references. One image file can appear in many galleries.
+- Original quality: files are never compressed, resized or converted. Only identifying metadata is removed. The one re-encode is lossless: PNG and WebP files with an orientation tag are rotated in pixels (§3.2).
 - Every bot reply is ephemeral (only the person who ran the command sees it). Every button, menu and form submission re-checks permissions on the server.
 - Minimal visual clutter: the gallery view is a plain 3×3 grid with no labels.
 
-## 2. Stack
+## 2. Stack and environment
 
-- TypeScript on Node 24 LTS, **discord.js 14.28** (stable; v15 is dev-only).
-- Postgres via Drizzle (postgres.js driver, drizzle-kit migrations) for data and the job queue. Local development runs Postgres 17 in docker compose. Production uses a managed Postgres (Supabase planned) so data survives moving the bot between servers; through Supabase's transaction pooler (port 6543) prepared statements are off. An in-process LRU cache for signed URLs is enough at friends scale; swap in Redis when sharding.
-- The bot must run off networks that filter `cdn.discordapp.com` (the development Mac's corporate proxy blocks attachment downloads).
-- Code lives in the private repo `discord-gallery` (name can change later). Development uses the existing PhotoGallery Discord app; a separate production app comes later.
+- TypeScript on Node 22+ (Node 24 LTS in production), **discord.js 14.28** (stable; v15 is dev-only), `sharp` for image work, vitest for tests.
+- Postgres via Drizzle (postgres.js driver, drizzle-kit migrations) for data and the job queue. Local development runs Postgres 17 in docker compose. Production uses managed Postgres (Supabase planned) so data survives moving the bot between servers. The bot is one long-lived process, so it connects through Supabase's session pooler (port 5432) with prepared statements on; the client turns them off automatically if pointed at the transaction pooler (port 6543).
+- An in-process cache for signed URLs is enough at friends scale; swap in Redis when sharding.
+- The development Mac's corporate proxy blocks downloads of stored channel attachments from `cdn.discordapp.com`. The Discord API and interaction uploads (`ephemeral-attachments`) work, so every Phase 1 step can be developed and tried here; images are viewed in the Discord client, not on the Mac. Only the byte-identical check needs another network, and production hosting goes elsewhere.
+- Private repo [gyoumi/discord-gallery](https://github.com/gyoumi/discord-gallery) (name can change later). Development uses the existing PhotoGallery Discord app; a separate production app comes before going public.
 - App installable to both servers and users (guild install + user install). Commands work in servers, the bot's DM, and other DMs/group DMs. Storage needs the bot present in the target server or DM.
 - Intents: `Guilds`, `GuildMessages`, `DirectMessages` (for message delete and update events in storage channels). No privileged intents.
 
 ## 3. Storage
 
-### 3.1 Location (per user, set with `/storage`)
+### 3.1 Location (per user)
+
+Phase 1 stores everything in the uploader's DM with the bot. The other kinds and the `/storage` command come in Phase 2.
 
 | Kind | Setup | Notes |
 |---|---|---|
@@ -33,55 +37,62 @@ Changing storage only affects new uploads.
 ### 3.2 Upload pipeline
 
 1. Defer the reply (3-second limit).
-2. Validate type and size. Don't hard-code the limit: read `attachment_size_limit` from the interaction payload when storage is the current channel or DM, and for storage elsewhere use that server's boost tier (confirm the real bot limit for DMs and unboosted servers in the Discord spike). Files are never compressed or converted to fit: anything over the storage channel's limit is rejected with a message suggesting a boosted server as storage.
-3. Download the original bytes from the temporary interaction attachment URL (`url`, not the resized `proxy_url`) and hash them (sha256).
-4. **Metadata:** read `DateTimeOriginal` and GPS coordinates into `images.taken_at` / `gps_lat` / `gps_lon` when present. Coordinates are rounded to 2 decimals (about 1 km) before saving; exact positions are never stored. Then strip all identifying metadata from the file: EXIF (camera make/model, serial, software), GPS, IPTC, embedded thumbnails, comments, PNG text chunks, and every XMP property not needed for HDR. Keep what's needed to display the photo as shot: `Orientation`, the colour profile, and HDR data. Strip losslessly with no re-encode and no format conversion: the stored file is the original minus metadata. Discord doesn't reliably strip metadata from file attachments, and phone photo pickers often remove location before upload, so expect these fields to be missing on some images.
-   - **HDR is kept.** JPEG gain-map photos (Android Ultra HDR, iPhone HDR JPEG, ISO 21496-1) keep their gain map image, the HDR-only XMP (`hdrgm`, Container directory, Apple `HDRGainMap`), and ISO gain map blocks. Everything else in those blocks is dropped. Apple's HDR headroom/gain maker note tags (used by pre-iOS 18 HDR JPEGs) are not kept: Discord deletes JPEG EXIF holding anything but Orientation (measured: an EXIF block with only the maker note disappeared, file 114 bytes smaller). EXIF is always placed before the MPF block so a Discord deletion can't shift the gain map's offsets. The Multi-Picture index and the Container directory are rewritten to point at the cleaned gain map. Motion photo video and depth data appended after the images are dropped. HDR PNGs keep their `cICP` colour info.
-   - **PNG and WebP rotation:** Discord's Android app ignores orientation tags in PNG and WebP (measured). JPEG orientation displays correctly in all 8 cases, and HEIF/AVIF rotation is part of the image itself. So tagged PNGs and WebPs are rotated in pixels and re-saved losslessly: PNG as PNG, and WebP as lossless WebP. Every decoded pixel is kept, so there's no added quality loss, but a lossy WebP grows (about 1.5× on the test file). Animated WebPs keep the tag. If the lossless file would exceed the upload limit, keep the tag instead.
-   - **HEIC/HEIF/AVIF are stored as-is.** Their EXIF and XMP live in separate items, so the bot overwrites those items in place at the same length: EXIF becomes Orientation plus Apple HDR tags, XMP becomes HDR-only or an empty padded packet. No other byte changes, so gain maps, depth maps, rotation and image data survive untouched, and no HEVC decoder is needed.
-   - **GIF:** comment blocks and application blocks other than the loop settings (`NETSCAPE2.0`, `ANIMEXTS1.0`) are dropped; frames are untouched.
-   - **Validated locally** (`spike/metadata`, 122/122 checks; ported to `discord-gallery/test/strip.test.ts`, 53 tests including GIF and GPS rounding): JPEG in all 8 orientations plus progressive, PNG, WebP, GIF, a hand-built Ultra HDR JPEG with Apple maker note and motion photo trailer, and AVIF (same container as HEIC). Image data is byte-identical (rotated PNG/WebP: pixel-identical after rotation), colour profiles are kept, files display upright, and the gain map pixels and HDR render are identical before and after. Nothing leaks: camera/serial, date, GPS, thumbnails, XMP, IPTC, comments, private maker note tags, motion video.
-   - Not yet tested on real phone files: an iPhone HEIC, iPhone HDR JPEG and Android Ultra HDR JPEG. Their layouts can differ from the hand-built test photos.
-   - `exifr` can't read WebP or AVIF containers, so the bot extracts the EXIF block itself before parsing.
-   - Accepted formats: JPEG, PNG, WebP, GIF, HEIC/HEIF, AVIF.
-   - **Display copies (pending Discord check):** if Discord clients can't show HEIC inline, the original stays in storage and the bot also stores a display copy (high-quality JPEG/WebP) in the same message for the grid, with "Download original" on `/image`. Making that copy needs an HEVC decoder, which prebuilt `sharp` lacks (libheif-js/WASM or a custom libvips build). Discord thumbnails are standard range regardless; HDR shows when the original is opened, if the client supports it.
-5. Post up to 10 files per message to the uploader's storage channel. Files are named `{imageId}.{ext}`. The message carries a metadata line `gimg:v1 u=<uploaderId> i=<imageIds>` so the index can be rebuilt by scanning the channel. Bots can always read their own messages.
-6. Record the IDs and the content-scanning flags (`CONTAINS_EXPLICIT_CONTENT`, `_GORE_`, `_SELF_HARM_`) from the sent message. Scanning can finish later, so also update `scan_flags` from `MESSAGE_UPDATE` events in storage channels. Flagged images render with `spoiler: true` in shared galleries. The uploader sees them unblurred in My uploads.
+2. Validate type and size. Accepted: JPEG, PNG, WebP, GIF, HEIC/HEIF, AVIF. The limit that matters is the storage destination's, not where the command was run: `attachment_size_limit` in the interaction describes the current channel, which may be a boosted server, while the bot DM has the bot's default limit (confirm the value). Check against the destination's limit up front, and treat a "too large" error when posting as final. Files over the limit are rejected, never compressed; with Phase 2 storage, the message suggests a boosted server.
+3. Download the original bytes from the interaction attachment's `url` (not the resized `proxy_url`).
+4. **Metadata:** read `DateTimeOriginal` and GPS into `images.taken_at` / `gps_lat` / `gps_lon` when present, with coordinates rounded to 2 decimals (about 1 km). Phone photo pickers often remove location, so expect these to be missing. Then strip identifying metadata from the file: camera make/model, serial, software, dates, GPS, IPTC, embedded thumbnails, comments, PNG text chunks, and every XMP property not needed for HDR. Keep `Orientation`, the colour profile and HDR data. Stripping is lossless: no re-encode and no format conversion (`src/media/strip.ts`, tested in `test/strip.test.ts`).
+   - **JPEG HDR** (Android Ultra HDR, iPhone HDR JPEG, ISO 21496-1) keeps the gain map image, HDR-only XMP (`hdrgm`, Container directory, Apple `HDRGainMap`) and ISO gain map blocks. The Multi-Picture index and Container directory are rewritten to point at the cleaned gain map. Motion photo video and depth data appended after the images are dropped. Apple's HDR maker note tags are not kept, because Discord deletes JPEG EXIF holding anything but Orientation; EXIF goes before the MPF block so that deletion can't shift gain map offsets.
+   - **PNG and WebP** with an orientation tag are rotated in pixels and re-saved losslessly (PNG as PNG, WebP as lossless WebP), because Discord ignores their orientation tags. A lossy WebP grows (about 1.5× on the test file). Animated WebPs, and files that would exceed the size limit, keep the tag. HDR PNGs keep `cICP`.
+   - **HEIC/HEIF/AVIF** are stored as-is. Their EXIF and XMP items are overwritten in place at the same length (EXIF becomes Orientation plus Apple HDR tags; XMP becomes HDR-only or an empty padded packet), so gain maps, depth maps, rotation and image data are untouched and no HEVC decoder is needed.
+   - **GIF** drops comment blocks and application blocks other than loop settings (`NETSCAPE2.0`, `ANIMEXTS1.0`).
+   - **Fail closed.** Stripping is a privacy guarantee, so the output is re-read before posting: libvips (`sharp.metadata()`) and `exifr` must find no EXIF tag beyond Orientation (plus the Apple HDR tags in HEIF), no XMP outside the HDR allowlist, no IPTC and no comments. A file that fails this check, or that the stripper can't parse, is rejected with a message rather than posted unstripped.
+   - **Display copies (only if needed):** if Discord can't show HEIC inline, store a high-quality JPEG/WebP copy beside the original for the grid, with "Download original" on `/image`. This needs an HEVC decoder, which prebuilt `sharp` lacks.
+5. Hash the stripped bytes (sha256): that's what Discord stores, so the hash supports the byte-identical check and, later, duplicate warnings. The hash is not an ID: the same file uploaded twice, or by two people, is two images with separate owners.
+6. Post up to 10 files per message to the uploader's storage channel, named `{imageId}.{ext}`, with the suppress-notifications flag so uploads don't ping the user. The message carries a line `gimg:v1 u=<uploaderId>`; with the image IDs in the filenames, the index can be rebuilt by scanning the channel.
+7. Record the IDs and content-scanning flags (`CONTAINS_EXPLICIT_CONTENT`, `_GORE_`, `_SELF_HARM_`). Scanning can finish later, so also update `scan_flags` from `MESSAGE_UPDATE` events. Flagged images render with `spoiler: true` in shared galleries; the uploader sees them unblurred in My uploads.
 
 ### 3.3 Fast retrieval
 
-- Store `channel_id`, `attachment_id` and `filename`. The unsigned CDN URL can be built from these, so the original message never needs fetching.
-- Opening a page runs one indexed query for 9 rows. Signed URLs come from the cache, valid until each URL's `ex` timestamp minus a safety margin. Misses go in one batched `POST /attachments/refresh-urls` call. Community code reports up to 50 URLs per call; Discord doesn't publish a limit. Prefetch the next page in the background.
-- **Spike:** do bare CDN URLs (no signature parameters) auto-refresh inside Media Gallery items? Discord documents this only for embed image URLs and webhook avatars. If yes, most refresh calls disappear.
+- Store `channel_id`, `attachment_id` and `filename`; the unsigned CDN URL is built from these, so the original message is never fetched.
+- Opening a page runs one indexed query for 9 rows. Unsigned URLs in Media Gallery items load, and Discord signs them when the message is sent. If they keep loading after the original links expire (pending check), no refresh is needed per view. Otherwise signed URLs come from a cache valid until each URL's `ex` minus a margin, and misses go in one batched `POST /attachments/refresh-urls` call (9 URLs per call confirmed). Prefetch the next page in the background.
 
-### 3.4 Integrity
+### 3.4 Integrity (Phase 2)
 
-On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage channel, or when the bot leaves a storage server: delete the affected `images` rows and all their `gallery_images` rows silently. No notice is shown.
+On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage channel, or when the bot leaves a storage server: delete the affected `images` rows and their `gallery_images` rows silently. Matching "bot left server" uses `images.storage_guild_id`, because a user's current storage may have moved. discord.js only emits these events for uncached messages and DM channels with the `Message` and `Channel` partials enabled. Deletes that happen while the bot is offline are missed (accepted).
 
 ## 4. Data model
 
+Source of truth: `src/db/schema.ts`. `gallery_invites` and `images.storage_guild_id` are added in step 1.
+
 ```text
-users          id (discord snowflake), display_name, avatar_hash, avatar_emoji_id,
-               storage_kind (dm|channel|created_channel), storage_channel_id, storage_guild_id
+users            id (snowflake), display_name, avatar_hash, avatar_emoji_id,
+                 storage_kind (dm|channel|created_channel), storage_channel_id, storage_guild_id, created_at
 
-images         id (ulid), uploader_id → users, storage_channel_id, message_id, attachment_id,
-               filename, mime, size, width, height, sha256, scan_flags, status (ok|deleting),
-               taken_at?, gps_lat?, gps_lon?, created_at
+images           id (ulid), uploader_id → users, storage_channel_id, storage_guild_id?, message_id,
+                 attachment_id, filename, original_filename, mime, size, width, height,
+                 sha256 (of stored bytes), scan_flags, status (ok|deleting),
+                 taken_at?, taken_at_offset?, gps_lat?, gps_lon?, created_at
 
-galleries      id (ulid), owner_id → users, name, kind (shared|uploads), default_sort, created_at
-               unique (owner_id) where kind = 'uploads'
+galleries        id (ulid), owner_id → users, name, kind (shared|uploads), default_sort, created_at
+                 unique (owner_id) where kind = 'uploads'
 
 gallery_members  gallery_id, user_id, role (owner|member), added_by, added_at
                  (not used for kind = 'uploads')
 
+gallery_invites  gallery_id, user_id, invited_by, created_at
+                 pk (gallery_id, user_id); grants no access until accepted
+
 gallery_images   gallery_id, image_id, name, caption, added_by, added_at, position
                  unique (gallery_id, lower(name))
+
+jobs             id, kind, payload, run_at, attempts, locked_at, last_error, created_at
 ```
 
 - **Global name** = the image's `name` in the uploader's My uploads gallery. No separate column exists.
 - Every image has exactly one My uploads row, created at upload and removed only by Delete everywhere.
 - Names and captions are set per gallery entry. Renaming in one gallery, including My uploads, never changes another.
-- Name limit is 80 characters so names fit in select-menu labels (100). Clashes within a gallery get `-2`, `-3`… and the reply lists the final names.
+- Names are at most 80 characters so they fit select-menu labels (100). Clashes within a gallery get `-2`, `-3`… and the reply lists the final names.
+- Default name: the filename without its extension. Generic picker names (`image`, `image0`…) use the date taken instead (`2026-11-14 17.42`) when there is one.
+- Autocomplete and select menus carry the entry's IDs as their value, never the name.
 
 ## 5. Permissions
 
@@ -91,7 +102,7 @@ gallery_images   gallery_id, image_id, name, caption, added_by, added_at, positi
 | `/upload` into the gallery | ✓ | | |
 | Add an existing image (from your own uploads) | ✓ (own images only) | | |
 | Remove any image from the gallery | ✓ | | |
-| `/share` | ✓ | | |
+| `/share` (invite) | ✓ | | |
 | Rename / edit caption of an entry | | ✓ (must currently be a member) | |
 | Delete everywhere (file + all entries) | | ✓ | |
 | `/leave` | ✓ | | ✗ — use `/remove gallery` |
@@ -106,14 +117,11 @@ gallery_images   gallery_id, image_id, name, caption, added_by, added_at, positi
 
 All replies use Components V2 (`IS_COMPONENTS_V2`) and are ephemeral.
 
-### `/storage`
-Shows the current location. Buttons: Use my DMs · Pick a channel · Use a server link (opens a form).
-
 ### `/create name:`
-Creates a shared gallery and makes you its owner. If you haven't run `/storage` yet, the reply notes that uploads will go to your DMs with the bot.
+Creates a shared gallery and makes you its owner.
 
 ### `/galleries`
-Lists My uploads first, then owned galleries, then shared galleries, with image and member counts. A select menu opens one.
+Lists pending invites first (each with **Accept** / **Decline**), then My uploads, owned galleries and shared galleries, with image and member counts. A select menu opens one.
 
 ### Gallery view (≈11 of the 40 components a message allows)
 ```text
@@ -125,8 +133,8 @@ Container
 ```
 - Button IDs encode state as `g:{galleryId}:p:{page}:s:{sort}`, so nothing is held in memory.
 - `2 / 7` opens a "jump to page" form. `⇅` cycles Newest → Oldest → Name A–Z.
-- Full pages show 9 images as a 3×3 of squares. A partial last page uses Discord's built-in layout for that count (for example, 3 is one large plus two small, and 4 is a 2×2) with no padding.
-- "Image details…" lists the 9 images. Icon = uploader's avatar emoji, label = entry name, description = caption · uploader (truncated to 100). Picking one opens `/image`.
+- Full pages are a 3×3 of squares. A partial last page uses Discord's layout for that count (3 is one large plus two small, 4 is a 2×2) with no padding.
+- "Image details…" lists the page's images in grid order. Icon = uploader's avatar emoji, label = grid position and entry name (`4 · Golden hall`) so options can be matched to the unlabelled grid, description = caption · uploader (truncated to 100). Picking one opens `/image`.
 
 ### `/upload`
 A form with:
@@ -134,30 +142,27 @@ A form with:
 2. Galleries (multi-select of galleries you belong to). My uploads is always included.
 3. Caption (optional, copied to each new entry).
 
-Reply: a numbered preview strip and "Name images 1–5" / "6–10" buttons. Each button opens a form of up to 5 text fields labelled `Image n` with the original filename as the field description, prefilled with the filename-based name. **A submitted name is written to every entry this upload created**: My uploads (the global name) and each selected gallery. Skipping keeps the filename-based names.
+Reply: a numbered preview strip and "Name images 1–5" / "6–10" buttons. Each opens a form of up to 5 text fields labelled `Image n`, with the original filename as the description and the filename-based name prefilled. A submitted name is written to every entry this upload created: My uploads (the global name) and each selected gallery. Skipping keeps the filename-based names.
 
-Galleries with more than 25 entries in the picker: show the 25 most recently used. `/upload` can also take a `gallery:` autocomplete option to preselect one.
+The gallery picker shows the 25 most recently used galleries. `/upload` can also take a `gallery:` autocomplete option to preselect one.
 
 ### `/add gallery:`
 Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **Pick from my uploads**.
 
 - Pick from my uploads shows your My uploads grid with a multi-select "Add to *gallery*…" (up to 9, the current page).
-- Selecting ≤5 images opens a naming form immediately, **prefilled with each image's global name**. More than 5: the first 5 open in the form, and the reply offers "Name images 6–9". Names are written only to the new entries.
+- Selecting up to 5 images opens a naming form prefilled with each image's global name. With more, the first 5 open in the form and the reply offers "Name images 6–9". Names are written only to the new entries.
 
 ### `/image name:`
 - Autocomplete searches entry names across every gallery you can access, shown as `Gallery › name · uploader`. My uploads entries appear only in your own results.
-- Display: a Section with the uploader's avatar as the thumbnail, plus entry name, caption, `-# Uploaded by … · date · original filename · size`, and `-# In: …` listing only galleries the viewer can access. The full image appears below.
+- Display: a Section with the uploader's avatar as the thumbnail, plus entry name, caption, `-# Uploaded by … · date · size`, and `-# In: …` listing only galleries the viewer can access. The original filename is shown only to the uploader, since it may reveal what they renamed away. The full image appears below.
 - Buttons depend on who's viewing:
   - Uploader who is a current member: **Rename · Edit caption · Add to gallery · Remove from gallery · Delete everywhere**
   - Other members: **Remove from gallery**
   - In My uploads: **Rename · Edit caption · Add to gallery · Delete everywhere**
-
-### Right-click (message) commands
-- **Image details.** On a gallery message, replies with the "Image details…" picker for that page. On a storage message, opens `/image` directly, or a picker if the message holds several images.
-- **Add to gallery.** On any message with images: copies them into your storage, then runs the naming step for the chosen galleries.
+- Delete everywhere asks for confirmation first.
 
 ### `/share gallery: user:`
-Any member. Adds the user as a member and DMs them: "*sharer* added you to *gallery*", with an **Open gallery** button. The DM is skipped silently if the bot can't reach them.
+Any member. Creates an invite, not a membership. The bot DMs the invitee: "*sharer* invited you to *gallery*", with **Accept** / **Decline** buttons. Accepting makes them a member; declining deletes the invite. If the DM can't be delivered, the invite still appears in their `/galleries`. The sharer's reply includes the app's install link to pass on, since someone without the app can't run its commands. Re-inviting a pending user doesn't send a second DM.
 
 ### `/leave gallery:`
 Members only. Opens a confirmation form with a checkbox: "Also remove my N uploads from this gallery". Owners get "Owners can't leave — use `/remove gallery`."
@@ -166,12 +171,17 @@ Members only. Opens a confirmation form with a checkbox: "Also remove my N uploa
 Owner only (autocomplete lists only galleries you own). Removes the member and keeps their entries, which become frozen. The owner can't remove themselves.
 
 ### `/remove gallery gallery:`
-Owner only. Opens a form asking you to type the gallery name to confirm. It deletes the gallery and its entries. Files are untouched, because they belong to their uploaders and stay in their My uploads. (This supersedes the earlier "delete files / delete channel" checkboxes, which no longer apply now that storage is per user.)
+Owner only. A form asks you to type the gallery name to confirm. Deletes the gallery and its entries. Files are untouched: they belong to their uploaders and stay in their My uploads.
+
+### Phase 2 additions
+- **`/storage`:** shows the current location. Buttons: Use my DMs · Pick a channel · Use a server link (opens a form).
+- **Image details (right-click):** on a gallery message, replies with the "Image details…" picker for that page. On a storage message, opens `/image` directly, or a picker if the message holds several images.
+- **Add to gallery (right-click):** on any message with images, copies them into your storage, then runs the naming step for the chosen galleries.
 
 ## 7. Background jobs (Postgres-backed queue, resumable)
 
-- **Delete everywhere.** Mark the image `deleting` and hide it at once. Then delete its storage message, or edit it to drop just this attachment when the message holds other live images. Run one at a time, roughly 1 per second per channel. Older messages are throttled harder by Discord. Progress is shown by editing the reply for up to 15 minutes, then a DM when finished.
-- **Avatar emoji.** At upload time, if the uploader's `avatar_hash` changed or they have no emoji, resize the avatar to 128×128 (under 256 KiB) and create an app emoji `u_<userId>`, deleting the old one. The cap is 2,000 app emojis; when public, evict the least recently used. Emoji routes have strict rate limits, so emojis are never created during viewing.
+- **Delete everywhere.** Deleting one image is one API call, so it runs inline: mark the image `deleting` (hidden at once), then delete its storage message, or edit it to drop just this attachment when the message holds other live images, then delete the rows. If the call fails or is rate limited, a job retries it. Deletes never use bulk delete, so the 14-day bulk limit doesn't apply. Multi-image deletes ("delete my data", Phase 2 storage changes) queue one job per image, roughly 1 per second per channel.
+- **Avatar emoji.** At upload time, if the uploader's `avatar_hash` changed or they have no emoji, resize the avatar to 128×128 (under 256 KiB) and create an app emoji `u_<userId>`, deleting the old one. Emoji routes have strict rate limits, so emojis are never created during viewing. The cap is 2,000 app emojis; least-recently-used eviction comes in Phase 2.
 - **Display name refresh.** Update `users.display_name` and `avatar_hash` from any interaction by that user.
 
 ## 8. Limits to design around
@@ -186,12 +196,55 @@ Owner only. Opens a form asking you to type the gallery name to confirm. It dele
 | Select options | 25; label and description 100 chars each |
 | `custom_id` | 100 chars |
 | Interaction reply / token | 3 s / 15 min |
-| Upload size | Per channel: read `attachment_size_limit` from the interaction; higher in boosted servers |
+| Upload size | Per channel: `attachment_size_limit` from the interaction; higher in boosted servers |
 | App emojis | 2,000 |
 
 ## 9. Phases
 
-0. **Spike:** metadata stripping is done (see §3.2). Confirmed on Android (2026-11-16): a 9-item Media Gallery is a clean 3×3 of square crops; unsigned CDN URLs in Media Gallery items load, and Discord stores them signed (same expiry as normal links); AVIF displays; JPEG orientation 1–8 displays upright; PNG and WebP orientation are ignored (fixed by rotating pixels; PNG fix confirmed); 3 items show as one large image with two stacked; app emojis render inline in Text Display and as select-option icons; the select menu opens as a bottom sheet with emoji, name and `caption · uploader`; one `refresh-urls` call refreshed 9 URLs; Discord changed the Ultra HDR JPEG only by deleting its maker-note EXIF, and kept AVIF the same size. Remaining Discord checks: unsigned URLs still load after the original links expire (the decisive refresh test); desktop and iOS display; WebP rotation fix; byte-for-byte storage confirmed by hash from a network that doesn't block Discord's CDN; HEIC inline display; what format, HDR data and metadata arrive when an iPhone/Android photo goes through the upload form (iOS may convert HEIC to JPEG, which would lose the original); the real bot upload size limit. Already settled by research: 9 items render as a 3×3 of squares; scan flags can arrive in a later message update.
-1. **MVP:** DM storage, `/create`, `/galleries`, gallery view, `/upload` + naming step, `/image`, Image details menu, `/share`, `/leave`, `/remove member`, `/remove gallery`, My uploads, `/add`.
-2. **Storage options and integrity:** channel and server-link storage with permission checks, delete reconciliation, Delete everywhere queue, both right-click commands, avatar emoji eviction.
-3. **Later:** "Date taken" sort and a location tag/filter using `taken_at` and `gps_*` (turn coordinates into a city name with an offline dataset such as GeoNames, so coordinates never go to a third party); video (poster frames via ffmpeg); custom reordering UI using `position`; ownership transfer; self-hosted Docker image.
+### Phase 0: Spike (done)
+
+Confirmed on Android, 16 Nov 2026:
+- A 9-item Media Gallery is a 3×3 of square crops; 3 items show as one large plus two stacked.
+- Unsigned CDN URLs in Media Gallery items load, and Discord stores them signed. One `refresh-urls` call refreshed 9 URLs.
+- AVIF displays. JPEG orientation 1–8 displays upright. PNG and WebP orientation tags are ignored; rotating their pixels fixes it.
+- App emojis render inline and as select-option icons. The select menu opens as a bottom sheet.
+- Discord's only change to stored files was deleting maker-note EXIF from JPEG (no longer written). AVIF was unchanged.
+
+Open checks. None blocks starting Phase 1:
+
+| Check | Needed by | If it fails |
+|---|---|---|
+| Unsigned URLs still load after the original links expire (after 17 Nov 13:10 UTC) | Step 4 | `refresh-urls` on every view (§3.3) |
+| Desktop and iOS display | Step 4 | Adjust layout per client |
+| The bot can DM a user who only user-installed the app and shares no server with it | Step 3 | Require a shared server, or Phase 2 storage, for those users |
+| Discord sets content-scan flags on images in a bot DM | Step 3 | Spoiler rule can't rely on Discord's flags for DM storage |
+| HEIC displays inline | Step 3 | Display copies (§3.2) |
+| What a real phone photo delivers through the upload form (format, HDR, metadata; iOS may convert HEIC to JPEG) | Step 3 | Document the limitation; look for another upload path |
+| Real bot upload size limit in DMs | Step 3 | Adjust the limit message |
+| Real HDR photo from a phone survives stripping | When one is available | Fix the stripper for that layout |
+| Stored files are byte-identical (hash check from an unfiltered network) | Step 8 | Investigate what Discord changes |
+
+### Phase 1: MVP (DM storage)
+
+Each step ends with something to try in Discord.
+
+| Step | Scope | Status |
+|---|---|---|
+| 0 | Repo scaffold: Postgres + Drizzle schema and migration, metadata stripping with tests, minimal bot with `/ping` and command registration | Done |
+| 1 | Data and permissions: user records, galleries, members, invites, the automatic My uploads gallery, and the §5 rules, tested against Postgres | |
+| 2 | `/create` and `/galleries`: create, list and open a gallery (empty view) | |
+| 3 | `/upload`: form, metadata stripping, posting to the bot DM, database records, naming step, avatar emoji | |
+| 4 | Gallery view: 3×3 grid, paging, sort, URL freshness, "Image details…" menu | |
+| 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | |
+| 6 | `/add`: pick from My uploads with per-gallery naming | |
+| 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | |
+| 8 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
+
+### Phase 2: Storage options and integrity
+Channel and server-link storage with `/storage` and permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
+
+### Before going public
+Production Discord app, terms of service and privacy policy, a "delete my data" command.
+
+### Later
+"Date taken" sort and a location tag/filter using `taken_at` and `gps_*` (city names from an offline dataset such as GeoNames, so coordinates never go to a third party); video (poster frames via ffmpeg); custom reordering using `position`; ownership transfer; self-hosted Docker image.
