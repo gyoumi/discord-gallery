@@ -1,0 +1,171 @@
+// HEIF/HEIC/AVIF: metadata lives in separate items (Exif, XMP) referenced by offset from the `iloc` box.
+// Rewriting those items in place, at their original length, leaves every offset and all image data untouched.
+import { EMPTY_XMP, padXmp, sanitizeXmp } from './xmp.js';
+
+const IMAGE_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'mif2', 'msf1', 'avif', 'avis']);
+
+type Box = { type: string; start: number; body: number; end: number };
+type Extent = { start: number; length: number };
+export type HeifItem = { id: number; type: string; contentType?: string; contentEncoding?: string; extents: Extent[] };
+
+export function isHeifImage(buf: Buffer): boolean {
+  if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return false;
+  const size = buf.readUInt32BE(0);
+  const brands = [buf.toString('latin1', 8, 12)];
+  for (let i = 16; i + 4 <= size; i += 4) brands.push(buf.toString('latin1', i, i + 4));
+  return brands.some((b) => IMAGE_BRANDS.has(b));
+}
+
+function* boxes(buf: Buffer, start: number, end: number): Generator<Box> {
+  let i = start;
+  while (i + 8 <= end) {
+    let size = buf.readUInt32BE(i);
+    const type = buf.toString('latin1', i + 4, i + 8);
+    let header = 8;
+    if (size === 1) {
+      size = Number(buf.readBigUInt64BE(i + 8));
+      header = 16;
+    } else if (size === 0) size = end - i;
+    if (size < header || i + size > end) throw new Error(`bad HEIF box ${type} at ${i}`);
+    yield { type, start: i, body: i + header, end: i + size };
+    i += size;
+  }
+}
+
+function readUInt(buf: Buffer, at: number, bytes: number): number {
+  if (bytes === 0) return 0;
+  if (bytes === 2) return buf.readUInt16BE(at);
+  if (bytes === 4) return buf.readUInt32BE(at);
+  if (bytes === 8) return Number(buf.readBigUInt64BE(at));
+  throw new Error(`unsupported field size ${bytes}`);
+}
+
+function cString(buf: Buffer, at: number, end: number) {
+  const stop = buf.indexOf(0, at);
+  const to = stop === -1 || stop > end ? end : stop;
+  return { value: buf.toString('utf8', at, to), next: Math.min(to + 1, end) };
+}
+
+function parseIinf(buf: Buffer, box: Box) {
+  const items = new Map<number, Omit<HeifItem, 'extents'>>();
+  const version = buf[box.body]!;
+  const first = box.body + 4 + (version === 0 ? 2 : 4);
+  for (const infe of boxes(buf, first, box.end)) {
+    if (infe.type !== 'infe') continue;
+    const v = buf[infe.body]!;
+    if (v < 2) continue;
+    let at = infe.body + 4;
+    const id = v === 2 ? buf.readUInt16BE(at) : buf.readUInt32BE(at);
+    at += (v === 2 ? 2 : 4) + 2;
+    const type = buf.toString('latin1', at, at + 4);
+    at += 4;
+    const name = cString(buf, at, infe.end);
+    const item: Omit<HeifItem, 'extents'> = { id, type };
+    if (type === 'mime') {
+      const contentType = cString(buf, name.next, infe.end);
+      item.contentType = contentType.value;
+      item.contentEncoding = contentType.next < infe.end ? cString(buf, contentType.next, infe.end).value : '';
+    }
+    items.set(id, item);
+  }
+  return items;
+}
+
+function parseIloc(buf: Buffer, box: Box, idat: Box | undefined) {
+  const locations = new Map<number, Extent[]>();
+  const version = buf[box.body]!;
+  let at = box.body + 4;
+  const offsetSize = buf[at]! >> 4;
+  const lengthSize = buf[at]! & 0xf;
+  const baseOffsetSize = buf[at + 1]! >> 4;
+  const indexSize = version === 1 || version === 2 ? buf[at + 1]! & 0xf : 0;
+  at += 2;
+  const count = version < 2 ? buf.readUInt16BE(at) : buf.readUInt32BE(at);
+  at += version < 2 ? 2 : 4;
+  for (let n = 0; n < count; n++) {
+    const id = version < 2 ? buf.readUInt16BE(at) : buf.readUInt32BE(at);
+    at += version < 2 ? 2 : 4;
+    let construction = 0;
+    if (version === 1 || version === 2) {
+      construction = buf.readUInt16BE(at) & 0xf;
+      at += 2;
+    }
+    at += 2; // data_reference_index
+    const baseOffset = readUInt(buf, at, baseOffsetSize);
+    at += baseOffsetSize;
+    const extentCount = buf.readUInt16BE(at);
+    at += 2;
+    const extents: Extent[] = [];
+    for (let e = 0; e < extentCount; e++) {
+      at += indexSize;
+      const offset = readUInt(buf, at, offsetSize);
+      at += offsetSize;
+      const length = readUInt(buf, at, lengthSize);
+      at += lengthSize;
+      if (construction === 0) extents.push({ start: baseOffset + offset, length });
+      else if (construction === 1 && idat) extents.push({ start: idat.body + baseOffset + offset, length });
+    }
+    locations.set(id, extents);
+  }
+  return locations;
+}
+
+/** Lists items with their absolute byte ranges. */
+export function readHeifItems(buf: Buffer): HeifItem[] {
+  const meta = [...boxes(buf, 0, buf.length)].find((b) => b.type === 'meta');
+  if (!meta) throw new Error('HEIF file has no meta box');
+  const children = [...boxes(buf, meta.body + 4, meta.end)];
+  const iinf = children.find((b) => b.type === 'iinf');
+  const iloc = children.find((b) => b.type === 'iloc');
+  const idat = children.find((b) => b.type === 'idat');
+  if (!iinf || !iloc) return [];
+  const locations = parseIloc(buf, iloc, idat);
+  return [...parseIinf(buf, iinf).values()].map((item) => ({ ...item, extents: locations.get(item.id) ?? [] }));
+}
+
+export const heifItemBytes = (buf: Buffer, item: HeifItem) =>
+  Buffer.concat(item.extents.map((e) => buf.subarray(e.start, e.start + e.length)));
+
+function writeItem(out: Buffer, item: HeifItem, data: Buffer) {
+  let from = 0;
+  for (const e of item.extents) {
+    data.copy(out, e.start, from, from + e.length);
+    from += e.length;
+  }
+}
+
+const isXmpItem = (item: HeifItem) => item.type === 'mime' && item.contentType === 'application/rdf+xml';
+
+/** TIFF block from the first Exif item, for reading date taken / GPS / orientation. */
+export function heifExifTiff(buf: Buffer): Buffer | null {
+  const exif = readHeifItems(buf).find((item) => item.type === 'Exif');
+  if (!exif) return null;
+  const data = heifItemBytes(buf, exif);
+  return data.subarray(4 + data.readUInt32BE(0));
+}
+
+export function heifHasGainMap(buf: Buffer): string | null {
+  if (readHeifItems(buf).some((item) => item.type === 'tmap')) return 'ISO 21496-1 gain map';
+  if (buf.includes(Buffer.from('urn:com:apple:photo:2020:aux:hdrgainmap'))) return 'Apple HDR gain map';
+  return null;
+}
+
+/** Replaces Exif items with `tiff` and XMP items with HDR-only XMP, keeping every byte offset. */
+export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
+  const out = Buffer.from(buf);
+  for (const item of readHeifItems(buf)) {
+    const length = item.extents.reduce((sum, e) => sum + e.length, 0);
+    if (!length) continue;
+    if (item.type === 'Exif') {
+      if (4 + tiff.length > length) throw new Error('replacement EXIF larger than original');
+      const data = Buffer.alloc(length);
+      tiff.copy(data, 4);
+      writeItem(out, item, data);
+    } else if (isXmpItem(item)) {
+      const cleaned = item.contentEncoding ? null : sanitizeXmp(heifItemBytes(buf, item).toString('utf8'));
+      const data = padXmp(cleaned ?? EMPTY_XMP, length) ?? padXmp(EMPTY_XMP, length) ?? Buffer.alloc(length, 0x20);
+      writeItem(out, item, data);
+    }
+  }
+  return out;
+}

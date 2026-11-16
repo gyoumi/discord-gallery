@@ -1,0 +1,281 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --dc-bg: #313338;
+    --dc-bg-2: #2b2d31;
+    --dc-bg-3: #1e1f22;
+    --dc-text: #dbdee1;
+    --dc-muted: #949ba4;
+    --dc-head: #f2f3f5;
+    --dc-blurple: #5865f2;
+    --dc-btn: #4e5058;
+    --dc-red: #da373c;
+    --dc-green: #248046;
+    --dc-border: #3f4147;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .page { display: flex; flex-direction: column; gap: 28px; }
+  .step-title { font-size: 13px; font-weight: 600; color: var(--foreground); margin: 0 0 4px; }
+  .step-note { font-size: 12px; color: var(--muted-foreground); margin: 0 0 10px; line-height: 1.45; }
+
+  .dc {
+    background: var(--dc-bg);
+    border-radius: var(--radius);
+    padding: 16px;
+    color: var(--dc-text);
+    font-family: "gg sans", "Noto Sans", "Helvetica Neue", sans-serif;
+    font-size: 15px;
+    line-height: 1.375;
+  }
+  .msg { display: flex; gap: 14px; }
+  .bot-av { width: 40px; height: 40px; border-radius: 50%; flex: none;
+    background: linear-gradient(135deg, #f0b232, #e8590c); display: grid; place-items: center;
+    font-weight: 700; color: #fff; font-size: 16px; }
+  .msg-body { flex: 1; min-width: 0; }
+  .meta { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .uname { color: var(--dc-head); font-weight: 600; }
+  .app-tag { background: var(--dc-blurple); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; }
+  .time { color: var(--dc-muted); font-size: 12px; }
+  .cmd-line { color: var(--dc-muted); font-size: 13px; margin-bottom: 4px; }
+  .cmd-line b { color: #c9cdfb; font-weight: 500; }
+
+  .container {
+    background: var(--dc-bg-2);
+    border: 1px solid var(--dc-border);
+    border-left: 4px solid #f0b232;
+    border-radius: 8px;
+    padding: 12px;
+    max-width: 440px;
+  }
+  .h2 { color: var(--dc-head); font-weight: 700; font-size: 18px; margin: 0; }
+  .sub { color: var(--dc-muted); font-size: 12px; margin: 2px 0 10px; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; border-radius: 8px; overflow: hidden; }
+  .tile { aspect-ratio: 1; }
+  .t1 { background: linear-gradient(160deg,#ff9a5a,#7b2ff7); }
+  .t2 { background: linear-gradient(160deg,#ffd27a,#d14d4d); }
+  .t3 { background: linear-gradient(160deg,#5ee7df,#3b5bdb); }
+  .t4 { background: linear-gradient(160deg,#a8e063,#2f7a3a); }
+  .t5 { background: linear-gradient(160deg,#f6d365,#fda085); }
+  .t6 { background: linear-gradient(160deg,#89f7fe,#66a6ff); }
+  .t7 { background: linear-gradient(160deg,#c471f5,#fa71cd); }
+  .t8 { background: linear-gradient(160deg,#30cfd0,#330867); }
+  .t9 { background: linear-gradient(160deg,#fbc2eb,#a18cd1); }
+  .t10 { background: linear-gradient(160deg,#f093fb,#f5576c); }
+
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .btn { background: var(--dc-btn); color: #fff; border-radius: 8px; padding: 6px 14px; font-size: 14px; font-weight: 500; }
+  .btn.primary { background: var(--dc-blurple); }
+  .btn.danger { background: var(--dc-red); }
+  .btn.ghost { background: transparent; border: 1px solid var(--dc-border); color: var(--dc-text); }
+
+  .select {
+    margin-top: 10px; background: var(--dc-bg-3); border: 1px solid var(--dc-bg-3); border-radius: 8px;
+    padding: 9px 12px; color: var(--dc-muted); font-size: 14px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .select.open { border-radius: 8px 8px 0 0; border-color: var(--dc-blurple); color: var(--dc-text); }
+  .chev { font-size: 11px; color: var(--dc-muted); }
+  .options { background: var(--dc-bg-2); border: 1px solid var(--dc-bg-3); border-top: none; border-radius: 0 0 8px 8px; }
+  .opt { display: flex; gap: 10px; align-items: center; padding: 8px 12px; }
+  .opt + .opt { border-top: 1px solid #2e3035; }
+  .opt.hover { background: #393c41; }
+  .emoji-av { width: 22px; height: 22px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff; }
+  .av-i { background: linear-gradient(135deg,#9b5de5,#5865f2); }
+  .av-s { background: linear-gradient(135deg,#2ec4b6,#248046); }
+  .av-m { background: linear-gradient(135deg,#ff6b6b,#c9184a); }
+  .opt-label { color: var(--dc-head); font-size: 14px; font-weight: 500; }
+  .opt-desc { color: var(--dc-muted); font-size: 12px; }
+  .opt-thumb { width: 34px; height: 34px; border-radius: 4px; flex: none; }
+
+  .ephemeral { color: var(--dc-muted); font-size: 12px; margin-top: 6px; }
+  .ephemeral u { color: #00a8fc; text-decoration: none; }
+
+  /* context menu */
+  .ctx-wrap { display: flex; gap: 6px; align-items: flex-start; }
+  .ctx { background: #111214; border-radius: 6px; padding: 6px 8px; width: 190px; font-size: 14px; box-shadow: 0 8px 16px rgba(0,0,0,.35); }
+  .ctx div { padding: 6px 8px; border-radius: 3px; color: #b5bac1; display: flex; justify-content: space-between; }
+  .ctx .sep { height: 1px; background: #2e3035; padding: 0; margin: 4px 4px; }
+  .ctx .on { background: var(--dc-blurple); color: #fff; }
+  .ctx .dim { color: var(--dc-muted); font-size: 12px; }
+
+  /* /image */
+  .section { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 10px; }
+  .section-text { flex: 1; }
+  .thumb-av { width: 64px; height: 64px; border-radius: 8px; flex: none; display: grid; place-items: center; font-size: 26px; font-weight: 700; color: #fff; }
+  .big { aspect-ratio: 4/3; border-radius: 8px; }
+  .caption { margin: 2px 0 4px; }
+  .fine { color: var(--dc-muted); font-size: 12px; }
+  .inline-emoji { display: inline-grid; width: 14px; height: 14px; border-radius: 50%; vertical-align: -2px; margin-right: 3px; }
+
+  /* naming flow */
+  .strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; border-radius: 8px; overflow: hidden; }
+  .strip .tile { position: relative; }
+  .num { position: absolute; left: 4px; top: 4px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; font-weight: 700; padding: 0 5px; border-radius: 4px; }
+  .modal { background: var(--dc-bg); border-radius: 10px; max-width: 440px; padding: 18px; border: 1px solid var(--dc-border); }
+  .modal-title { color: var(--dc-head); font-size: 20px; font-weight: 700; margin-bottom: 12px; }
+  .lbl { color: var(--dc-head); font-size: 14px; font-weight: 600; }
+  .lbl-desc { color: var(--dc-muted); font-size: 12px; margin-bottom: 6px; }
+  .input { background: var(--dc-bg-3); border-radius: 8px; padding: 9px 12px; color: var(--dc-text); font-size: 14px; margin-bottom: 12px; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+  .note-mark { color: #f0b232; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- 1. Gallery view -->
+  <section>
+    <p class="step-title">1 · Gallery view — <code>/galleries</code> → pick "Trip to Kyoto"</p>
+    <p class="step-note">No labels on the grid. Sort lives in one cycling button, and the page button opens a "jump to page" form. Total: about 11 components.</p>
+    <div class="dc">
+      <div class="msg">
+        <div class="bot-av">G</div>
+        <div class="msg-body">
+          <div class="meta"><span class="uname">Gallery</span><span class="app-tag">APP</span><span class="time">Today at 7:13 PM</span></div>
+          <div class="container">
+            <p class="h2">Trip to Kyoto</p>
+            <p class="sub">Page 2 of 7 · Newest first</p>
+            <div class="grid">
+              <div class="tile t1"></div><div class="tile t2"></div><div class="tile t3"></div>
+              <div class="tile t4"></div><div class="tile t5"></div><div class="tile t6"></div>
+              <div class="tile t7"></div><div class="tile t8"></div><div class="tile t9"></div>
+            </div>
+            <div class="row">
+              <span class="btn">◀</span><span class="btn ghost">2 / 7</span><span class="btn">▶</span><span class="btn">⇅ Newest</span>
+            </div>
+            <div class="select"><span>Image details…</span><span class="chev">▼</span></div>
+          </div>
+          <div class="ephemeral">👁 Only you can see this · <u>Dismiss message</u></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Details menu open -->
+  <section>
+    <p class="step-title">2 · "Image details…" menu opened</p>
+    <p class="step-note">One option per image on the page, in grid order. Icon = uploader's avatar emoji, label = image name, description = caption · uploader. Picking one replies with the <code>/image</code> view (step 4).</p>
+    <div class="dc">
+      <div style="max-width:440px">
+        <div class="select open"><span>Image details…</span><span class="chev">▲</span></div>
+        <div class="options">
+          <div class="opt"><span class="emoji-av av-i">I</span><div><div class="opt-label">kinkakuji-sunset</div><div class="opt-desc">Golden hour at the pavilion · isaac</div></div></div>
+          <div class="opt hover"><span class="emoji-av av-s">S</span><div><div class="opt-label">ramen-ichiran</div><div class="opt-desc">best bowl of the trip · sam</div></div></div>
+          <div class="opt"><span class="emoji-av av-i">I</span><div><div class="opt-label">fushimi-gates</div><div class="opt-desc">4am to beat the crowds · isaac</div></div></div>
+          <div class="opt"><span class="emoji-av av-m">M</span><div><div class="opt-label">arashiyama-bamboo</div><div class="opt-desc">No caption · mia</div></div></div>
+          <div class="opt"><span class="emoji-av av-s">S</span><div><div class="opt-label">nishiki-market</div><div class="opt-desc">tamagoyaki on a stick · sam</div></div></div>
+          <div class="opt" style="color:var(--dc-muted);font-size:13px;justify-content:center">… 4 more</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Right-click -->
+  <section>
+    <p class="step-title">3 · Right-click a message → Apps → "Image details"</p>
+    <p class="step-note">Works on the gallery message and on upload messages in the storage channel. The bot only knows which message was clicked, so for a gallery message it replies with the same picker as step 2. For a single-image upload message it skips straight to step 4.</p>
+    <div class="dc">
+      <div class="ctx-wrap">
+        <div class="ctx">
+          <div>Add Reaction <span>›</span></div>
+          <div>Reply</div>
+          <div>Forward</div>
+          <div class="sep"></div>
+          <div>Copy Text</div>
+          <div>Mark Unread</div>
+          <div class="on">Apps <span>›</span></div>
+          <div class="sep"></div>
+          <div>Copy Message Link</div>
+        </div>
+        <div class="ctx" style="margin-top:150px">
+          <div class="dim">Gallery</div>
+          <div class="on">Image details</div>
+          <div>Add to gallery</div>
+        </div>
+      </div>
+      <div style="margin-top:16px" class="msg">
+        <div class="bot-av">G</div>
+        <div class="msg-body">
+          <div class="cmd-line">↳ <b>isaac</b> used <b>Image details</b></div>
+          <div class="meta"><span class="uname">Gallery</span><span class="app-tag">APP</span><span class="time">Today at 7:14 PM</span></div>
+          <div class="container" style="border-left-color:var(--dc-blurple)">
+            <div style="font-size:14px">Which image from <b style="color:var(--dc-head)">Trip to Kyoto · page 2</b>?</div>
+            <div class="select"><span>Image details…</span><span class="chev">▼</span></div>
+          </div>
+          <div class="ephemeral">👁 Only you can see this · <u>Dismiss message</u></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. /image view -->
+  <section>
+    <p class="step-title">4 · <code>/image</code> view (from the menu, right-click, or <code>/image name:</code>)</p>
+    <p class="step-note">The uploader's avatar is the thumbnail in the top Section. The full image sits below. Edit and Delete are available to any member.</p>
+    <div class="dc">
+      <div class="msg">
+        <div class="bot-av">G</div>
+        <div class="msg-body">
+          <div class="meta"><span class="uname">Gallery</span><span class="app-tag">APP</span><span class="time">Today at 7:14 PM</span></div>
+          <div class="container">
+            <div class="section">
+              <div class="section-text">
+                <div class="h2">ramen-ichiran</div>
+                <div class="caption">best bowl of the trip</div>
+                <div class="fine">Uploaded by sam · 14 Nov 2026 · ramen_0423.jpg · 2.4 MB</div>
+                <div class="fine">In: Trip to Kyoto, Food</div>
+              </div>
+              <div class="thumb-av av-s">S</div>
+            </div>
+            <div class="big t2"></div>
+            <div class="row">
+              <span class="btn">Edit caption</span><span class="btn">Rename</span><span class="btn">Add to gallery</span><span class="btn danger">Delete</span>
+            </div>
+          </div>
+          <div class="ephemeral">👁 Only you can see this · <u>Dismiss message</u></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Naming flow -->
+  <section>
+    <p class="step-title">5 · Unique name per image (after <code>/upload</code>)</p>
+    <p class="step-note">The upload form can't hold a name field per file, because forms are capped at 5 fields and the files aren't known until it's submitted. So images first get unique names from their filenames, then the reply offers naming forms of up to 5 images each. Forms can't show images, so each field is labelled with the number from the preview strip and the original filename.</p>
+    <div class="dc">
+      <div class="msg">
+        <div class="bot-av">G</div>
+        <div class="msg-body">
+          <div class="cmd-line">↳ <b>isaac</b> used <b>/upload</b></div>
+          <div class="meta"><span class="uname">Gallery</span><span class="app-tag">APP</span><span class="time">Today at 7:15 PM</span></div>
+          <div class="container" style="border-left-color:var(--dc-green)">
+            <div style="font-size:14px;margin-bottom:8px">Uploaded <b style="color:var(--dc-head)">7 images</b> to Trip to Kyoto, Food</div>
+            <div class="strip">
+              <div class="tile t1"><span class="num">1</span></div><div class="tile t3"><span class="num">2</span></div><div class="tile t5"><span class="num">3</span></div>
+              <div class="tile t6"><span class="num">4</span></div><div class="tile t7"><span class="num">5</span></div><div class="tile t9"><span class="num">6</span></div><div class="tile t10"><span class="num">7</span></div>
+            </div>
+            <div class="fine" style="margin-top:6px">Named from filenames: IMG_4821, IMG_4822, … · rename now or later via <code>/image</code></div>
+            <div class="row"><span class="btn primary">Name images 1–5</span><span class="btn primary">Name images 6–7</span><span class="btn">Done</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:18px" class="modal">
+        <div class="modal-title">Name images 1–5</div>
+        <div class="lbl">Image 1</div><div class="lbl-desc">IMG_4821.jpg</div><div class="input">kinkakuji-sunset</div>
+        <div class="lbl">Image 2</div><div class="lbl-desc">IMG_4822.jpg</div><div class="input">fushimi-gates</div>
+        <div class="lbl">Image 3</div><div class="lbl-desc">IMG_4823.jpg</div><div class="input" style="color:var(--dc-muted)">IMG_4823</div>
+        <div class="lbl">Image 4</div><div class="lbl-desc">IMG_4824.jpg</div><div class="input" style="color:var(--dc-muted)">IMG_4824</div>
+        <div class="lbl">Image 5</div><div class="lbl-desc">IMG_4825.jpg</div><div class="input" style="color:var(--dc-muted)">IMG_4825</div>
+        <div class="modal-foot"><span class="btn ghost">Cancel</span><span class="btn primary">Submit</span></div>
+      </div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,115 @@
+import { sql } from 'drizzle-orm';
+import {
+  bigserial, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+// Discord IDs are snowflakes stored as text; our own IDs are ULIDs.
+
+export const storageKind = pgEnum('storage_kind', ['dm', 'channel', 'created_channel']);
+export const imageStatus = pgEnum('image_status', ['ok', 'deleting']);
+export const galleryKind = pgEnum('gallery_kind', ['shared', 'uploads']);
+export const gallerySort = pgEnum('gallery_sort', ['newest', 'oldest', 'name']);
+export const memberRole = pgEnum('member_role', ['owner', 'member']);
+
+const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+
+export const users = pgTable('users', {
+  id: text('id').primaryKey(),
+  displayName: text('display_name').notNull(),
+  avatarHash: text('avatar_hash'),
+  avatarEmojiId: text('avatar_emoji_id'),
+  storageKind: storageKind('storage_kind').notNull().default('dm'),
+  storageChannelId: text('storage_channel_id'),
+  storageGuildId: text('storage_guild_id'),
+  createdAt: createdAt(),
+});
+
+export const images = pgTable(
+  'images',
+  {
+    id: text('id').primaryKey(),
+    uploaderId: text('uploader_id').notNull().references(() => users.id),
+    storageChannelId: text('storage_channel_id').notNull(),
+    messageId: text('message_id').notNull(),
+    attachmentId: text('attachment_id').notNull(),
+    filename: text('filename').notNull(),
+    originalFilename: text('original_filename').notNull(),
+    mime: text('mime').notNull(),
+    size: integer('size').notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    sha256: text('sha256').notNull(),
+    scanFlags: integer('scan_flags').notNull().default(0),
+    status: imageStatus('status').notNull().default('ok'),
+    // Camera-local time as written in EXIF; the offset is kept separately when the camera recorded one.
+    takenAt: timestamp('taken_at', { withTimezone: false }),
+    takenAtOffset: text('taken_at_offset'),
+    // Rounded to 2 decimal places (about 1 km) before storing.
+    gpsLat: doublePrecision('gps_lat'),
+    gpsLon: doublePrecision('gps_lon'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('images_uploader_idx').on(t.uploaderId, t.createdAt),
+    index('images_message_idx').on(t.storageChannelId, t.messageId),
+  ],
+);
+
+export const galleries = pgTable(
+  'galleries',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id').notNull().references(() => users.id),
+    name: text('name').notNull(),
+    kind: galleryKind('kind').notNull().default('shared'),
+    defaultSort: gallerySort('default_sort').notNull().default('newest'),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('galleries_one_uploads_per_user').on(t.ownerId).where(sql`${t.kind} = 'uploads'`)],
+);
+
+export const galleryMembers = pgTable(
+  'gallery_members',
+  {
+    galleryId: text('gallery_id').notNull().references(() => galleries.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull().references(() => users.id),
+    role: memberRole('role').notNull().default('member'),
+    addedBy: text('added_by').notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.galleryId, t.userId] }), index('gallery_members_user_idx').on(t.userId)],
+);
+
+export const galleryImages = pgTable(
+  'gallery_images',
+  {
+    galleryId: text('gallery_id').notNull().references(() => galleries.id, { onDelete: 'cascade' }),
+    imageId: text('image_id').notNull().references(() => images.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    caption: text('caption'),
+    addedBy: text('added_by').notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+    position: integer('position'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.galleryId, t.imageId] }),
+    uniqueIndex('gallery_images_name_unique').on(t.galleryId, sql`lower(${t.name})`),
+    index('gallery_images_added_idx').on(t.galleryId, t.addedAt),
+    index('gallery_images_image_idx').on(t.imageId),
+  ],
+);
+
+export const jobs = pgTable(
+  'jobs',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    kind: text('kind').notNull(),
+    payload: jsonb('payload').notNull(),
+    runAt: timestamp('run_at', { withTimezone: true }).notNull().defaultNow(),
+    attempts: integer('attempts').notNull().default(0),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('jobs_due_idx').on(t.runAt).where(sql`${t.lockedAt} is null`)],
+);
