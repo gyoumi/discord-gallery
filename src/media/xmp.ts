@@ -46,6 +46,33 @@ function withDeclarations(scope: Scope, attrs: Record<string, string> = {}): Sco
 const nsOf = (qname: string, scope: Scope) => (qname.includes(':') ? scope[qname.split(':')[0]!] : undefined);
 const kept = (qname: string, scope: Scope) => KEEP_NS.has(nsOf(qname, scope) ?? '');
 
+const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+const XMPMETA_NS = 'adobe:ns:meta/';
+const RDF_STRUCTURE = new Set(['Description', 'Seq', 'Bag', 'Alt', 'li']);
+const isRdf = (qname: string, scope: Scope, names: Set<string>) =>
+  nsOf(qname, scope) === RDF_NS && names.has(qname.split(':')[1]!);
+
+/** Inside a kept property, keeps only HDR properties and the RDF structure around them. */
+function pruneProperty(node: XmlNode, scope: Scope): XmlNode {
+  const tag = tagOf(node);
+  if (tag === '#text') return node;
+  const attrs = node[':@'] ?? {};
+  const local = withDeclarations(scope, attrs);
+  const keptAttrs = Object.fromEntries(
+    Object.entries(attrs).filter(([k, v]) =>
+      k.startsWith('xmlns:') ? KEEP_NS.has(v) || v === RDF_NS : kept(k, local) || isRdf(k, local, new Set(['parseType'])),
+    ),
+  );
+  const children = childrenOf(node)
+    .filter((child) => {
+      const childTag = tagOf(child);
+      const childScope = withDeclarations(local, child[':@']);
+      return childTag === '#text' || kept(childTag, childScope) || isRdf(childTag, childScope, RDF_STRUCTURE);
+    })
+    .map((child) => pruneProperty(child, local));
+  return { [tag]: children, ':@': keptAttrs };
+}
+
 function* elements(nodes: XmlNode[], scope: Scope): Generator<{ node: XmlNode; tag: string; scope: Scope }> {
   for (const node of nodes) {
     const tag = tagOf(node);
@@ -103,10 +130,15 @@ export function sanitizeXmp(xml: string, { itemLengths = [] as number[] } = {}):
   const walk = (nodes: XmlNode[], scope: Scope): XmlNode[] =>
     nodes.flatMap((node): XmlNode[] => {
       const tag = tagOf(node);
-      if (tag === '#text') return String(node[tag]).trim() ? [node] : [];
+      if (tag === '#text') return [];
       const attrs = node[':@'] ?? {};
       const local = withDeclarations(scope, attrs);
-      if (tag !== 'rdf:Description') return [{ ...node, [tag]: walk(childrenOf(node), local) }];
+      if (!isRdf(tag, local, new Set(['Description']))) {
+        if (nsOf(tag, local) !== XMPMETA_NS && !isRdf(tag, local, new Set(['RDF']))) return [];
+        // Wrappers like x:xmpmeta carry attributes such as x:xmptk (the writing software); keep only declarations.
+        const declarations = Object.fromEntries(Object.entries(attrs).filter(([k]) => k.startsWith('xmlns:')));
+        return [{ [tag]: walk(childrenOf(node), local), ':@': declarations }];
+      }
 
       const keptAttrs: Record<string, string> = {};
       for (const [k, v] of Object.entries(attrs)) {
@@ -117,19 +149,22 @@ export function sanitizeXmp(xml: string, { itemLengths = [] as number[] } = {}):
           properties++;
         }
       }
-      const children = childrenOf(node).filter((child) => {
-        const childTag = tagOf(child);
-        if (childTag === '#text' || !kept(childTag, local)) return false;
-        const childScope = withDeclarations(local, child[':@']);
-        if (nsOf(childTag, childScope) === CONTAINER_NS && childTag.endsWith(':Directory')) {
-          return fixDirectory(child, childScope, itemLengths);
-        }
-        return true;
-      });
+      const children = childrenOf(node)
+        .filter((child) => {
+          const childTag = tagOf(child);
+          if (childTag === '#text') return false;
+          const childScope = withDeclarations(local, child[':@']);
+          if (!kept(childTag, childScope)) return false;
+          if (nsOf(childTag, childScope) === CONTAINER_NS && childTag.endsWith(':Directory')) {
+            return fixDirectory(child, childScope, itemLengths);
+          }
+          return true;
+        })
+        .map((child) => pruneProperty(child, local));
       properties += children.length;
       if (!children.length && Object.keys(keptAttrs).every((k) => k.startsWith('xmlns:') || k === 'rdf:about')) return [];
       for (const k of Object.keys(keptAttrs)) {
-        if (k.startsWith('xmlns:') && !KEEP_NS.has(keptAttrs[k]!)) delete keptAttrs[k];
+        if (k.startsWith('xmlns:') && !KEEP_NS.has(keptAttrs[k]!) && keptAttrs[k] !== RDF_NS) delete keptAttrs[k];
       }
       return [{ [tag]: children, ':@': keptAttrs }];
     });

@@ -78,24 +78,32 @@ export async function extractMetadata(input: Buffer): Promise<PhotoMetadata> {
   };
 }
 
-/** Removes all metadata except orientation and HDR rendering data, without re-encoding image data where possible. */
-export async function stripMetadata(buf: Buffer): Promise<Buffer> {
+/**
+ * Removes all metadata except orientation and HDR rendering data, without re-encoding image data where possible.
+ * A PNG or WebP whose rotated pixels would exceed `maxBytes` keeps its orientation tag instead.
+ */
+export async function stripMetadata(buf: Buffer, { maxBytes = Infinity } = {}): Promise<Buffer> {
   const format = detectFormat(buf);
   const tiff = exifTiff(buf, format);
   const { orientation, makerNote } = tiff ? readTiffInfo(tiff) : { orientation: 1, makerNote: null };
+  const rotatedOrTagged = (rotated: Buffer, tagged: () => Buffer) => (rotated.length <= maxBytes ? rotated : tagged());
   switch (format) {
     case 'jpeg':
       // Discord deletes JPEG EXIF that holds anything but Orientation, so the Apple maker note can't survive there.
       return stripJpeg(buf, orientation);
     case 'png':
       // Discord's Android app ignores PNG orientation; rotating PNG pixels is lossless.
-      if (orientation !== 1) return stripPng(await sharp(buf).rotate().keepIccProfile().png({ compressionLevel: 9 }).toBuffer());
+      if (orientation !== 1) {
+        const rotated = stripPng(await sharp(buf).rotate().keepIccProfile().png({ compressionLevel: 9 }).toBuffer());
+        return rotatedOrTagged(rotated, () => stripPng(buf, orientation));
+      }
       return stripPng(buf);
     case 'webp':
       // Discord's Android app ignores WebP orientation too. Saving the rotated pixels as lossless WebP adds no quality loss,
       // at the cost of a larger file. Animated WebPs keep the tag.
       if (orientation !== 1 && !isAnimatedWebp(buf)) {
-        return stripWebp(await sharp(buf).rotate().keepIccProfile().webp({ lossless: true, effort: 6 }).toBuffer());
+        const rotated = stripWebp(await sharp(buf).rotate().keepIccProfile().webp({ lossless: true, effort: 6 }).toBuffer());
+        return rotatedOrTagged(rotated, () => stripWebp(buf, orientation));
       }
       return stripWebp(buf, orientation);
     case 'gif':

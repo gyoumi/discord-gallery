@@ -86,24 +86,41 @@ export type UploadSummary = {
 
 const numbered = (names: string[], from = 0) => names.map((n, i) => `${from + i + 1}. ${safe(n)}`).join('\n');
 
-function rejectedLines(rejected: UploadSummary['rejected']): string | null {
-  if (!rejected.length) return null;
-  return `**Not uploaded**\n${rejected.map((r) => `- ${safe(r.filename, 60)}: ${r.reason}`).join('\n')}`;
+/** One upload can clash in up to 25 galleries per image, so only the first few are listed, to stay under 4,000 characters. */
+const MAX_CLASH_NOTES = 5;
+
+function clashNotes(clashes: { gallery: string; image: number; name: string }[]): string[] {
+  const lines = clashes
+    .slice(0, MAX_CLASH_NOTES)
+    .map((d) => `-# In ${safe(d.gallery, 60)}, image ${d.image + 1} is called ${safe(d.name)} (name taken).`);
+  const more = clashes.length - MAX_CLASH_NOTES;
+  if (more > 0) lines.push(`-# …and ${plural(more, 'more name')} changed because of clashes.`);
+  return lines;
 }
 
+function rejectedLines(rejected: UploadSummary['rejected']): string | null {
+  if (!rejected.length) return null;
+  return `**Not uploaded**\n${rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`).join('\n')}`;
+}
+
+const listed = (galleries: string[], max = 3) => {
+  const shown = galleries.slice(0, max).map((g) => safe(g, 60)).join(', ');
+  return galleries.length > max ? `${shown} and ${galleries.length - max} more` : shown;
+};
+
 export function uploadResultView(s: UploadSummary): View {
-  const where = ['My uploads', ...s.galleries.map((g) => safe(g, 60))].join(', ');
+  const where = listed(['My uploads', ...s.galleries], 4);
   const parts: APIComponentInContainer[] = [
     text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to your DMs · in ${where}`),
     {
       type: ComponentType.MediaGallery,
-      items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`, 1024) })),
+      items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`) })),
     },
     text(numbered(s.images.map((i) => i.name))),
   ];
   const notes = [
-    ...s.differs.map((d) => `-# In ${safe(d.gallery, 60)}, image ${d.image + 1} is called ${safe(d.name)} (name taken).`),
-    ...(s.skipped.length ? [`-# Not added to ${s.skipped.map((g) => safe(g, 60)).join(', ')}: you're no longer a member.`] : []),
+    ...clashNotes(s.differs),
+    ...(s.skipped.length ? [`-# Not added to ${listed(s.skipped)}: you're no longer a member.`] : []),
   ];
   if (notes.length) parts.push(text(notes.join('\n')));
   const rejected = rejectedLines(s.rejected);
@@ -147,8 +164,6 @@ export function namingForm(messageId: string, start: number, batch: BatchImage[]
 export function namedView(named: (NamedImage & { position: number })[]): View {
   if (!named.length) return view(container(text('No names changed.')));
   const lines = named.map((n) => `${n.position + 1}. ${safe(n.name)}`);
-  const notes = named.flatMap((n) =>
-    n.differs.map((d) => `-# In ${safe(d.gallery, 60)}, image ${n.position + 1} is called ${safe(d.name)} (name taken).`),
-  );
+  const notes = clashNotes(named.flatMap((n) => n.differs.map((d) => ({ ...d, image: n.position }))));
   return view(container(text([`**Renamed**`, ...lines, ...notes].join('\n'))));
 }

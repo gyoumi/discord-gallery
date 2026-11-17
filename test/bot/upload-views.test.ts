@@ -80,6 +80,30 @@ describe('uploadResultView', () => {
   });
 });
 
+describe('reply size', () => {
+  const textLength = (nodes: Node[]) =>
+    nodes.reduce((n, node) => n + (node.content?.length ?? 0) + (node.items ?? []).reduce((m, i) => m + i.description.length, 0), 0);
+
+  // One upload has at most 10 files, split between uploaded and rejected.
+  it.each([10, 5, 1])('stays under 4,000 characters in the worst case with %i of 10 files uploaded', (uploaded) => {
+    const name = '*'.repeat(80);
+    const galleries = Array.from({ length: 25 }, (_, g) => `${'_'.repeat(78)}${g}`);
+    const view = uploadResultView(
+      summary(uploaded, {
+        images: Array.from({ length: uploaded }, (_, i) => ({ name, url: `https://cdn.example/${i}.jpg` })),
+        galleries,
+        differs: galleries.flatMap((gallery) => Array.from({ length: uploaded }, (_, image) => ({ gallery, image, name }))),
+        skipped: galleries,
+        rejected: Array.from({ length: 10 - uploaded }, () => ({
+          filename: `${'#'.repeat(100)}.heic`,
+          reason: "still had private metadata after cleaning, so it wasn't uploaded",
+        })),
+      }),
+    );
+    expect(textLength(walk(view.components as Node[]))).toBeLessThan(4000);
+  });
+});
+
 describe('namingForm', () => {
   it('prefills up to five names with the original filename as the description', () => {
     const batch = Array.from({ length: 7 }, (_, i) => ({ id: `I${i}`, originalFilename: `IMG_${i}.HEIC`, name: `IMG_${i}` }));

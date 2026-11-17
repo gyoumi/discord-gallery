@@ -70,8 +70,7 @@ async function prepareAll(files: Attachment[], sizeLimit: number) {
       continue;
     }
     try {
-      const prepared = await prepareImage(await download(source.url));
-      // Rotating a PNG or WebP to fix its orientation can make it bigger.
+      const prepared = await prepareImage(await download(source.url), { maxBytes: sizeLimit });
       if (prepared.data.length > sizeLimit) rejected.push({ filename: source.name, reason: tooBig });
       else ready.push({ id: newImageId(), source, prepared });
     } catch (error) {

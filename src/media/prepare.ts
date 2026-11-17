@@ -34,13 +34,14 @@ function heifType(buf: Buffer) {
 /**
  * Reads the metadata we keep, strips everything identifying, and re-checks the result.
  * Throws `Rejected` rather than ever returning a file that still holds identifying metadata.
+ * `maxBytes` is the storage limit; see `stripMetadata`.
  */
-export async function prepareImage(original: Buffer): Promise<PreparedImage> {
+export async function prepareImage(original: Buffer, { maxBytes = Infinity } = {}): Promise<PreparedImage> {
   const format = detectFormat(original);
   if (format === 'unknown') throw new Rejected('not a supported image type (JPEG, PNG, WebP, GIF, HEIC or AVIF)');
   let data: Buffer;
   try {
-    data = await stripMetadata(original);
+    data = await stripMetadata(original, { maxBytes });
   } catch {
     throw new Rejected("couldn't be read safely, so it wasn't uploaded");
   }

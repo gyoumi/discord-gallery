@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareImage, Rejected } from '../../src/media/prepare.js';
+import { extractMetadata } from '../../src/media/strip.js';
 import { leftoverMetadata } from '../../src/media/verify.js';
+import { sanitizeXmp } from '../../src/media/xmp.js';
 import {
   HDR_LEAKS, insertAfterSoi, jpegSegment, LAT, LEAKS, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, TAKEN_AT, ultraHdrJpeg,
   uprightPng, XMP,
@@ -40,6 +42,25 @@ describe('leftoverMetadata', () => {
     expect(await leftoverMetadata(insertAfterSoi(data, [jpegSegment(0xfe, Buffer.from('hi'))]))).toEqual(['a JPEG comment']);
   });
 
+  it('flags XMP properties outside the HDR allowlist, even in allowed namespaces', async () => {
+    const { data } = await prepareImage(await phoneJpeg(upright, 1));
+    const hdrXmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 6.0"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="uuid:private" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" tool="phone"/>
+</rdf:RDF></x:xmpmeta>`;
+    const xmp = jpegSegment(0xe1, Buffer.from(`http://ns.adobe.com/xap/1.0/\0${hdrXmp}`, 'utf8'));
+    expect(await leftoverMetadata(insertAfterSoi(data, [xmp]))).toEqual(['XMP x:xmptk', 'XMP rdf:about', 'XMP tool']);
+  });
+
+  it('checks RDF packets without a wrapper, and rejects XMP it cannot inspect', async () => {
+    const { data } = await prepareImage(await phoneJpeg(upright, 1));
+    const app1 = (xml: string) => jpegSegment(0xe1, Buffer.from(`http://ns.adobe.com/xap/1.0/\0${xml}`, 'utf8'));
+    const bare = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""
+ xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" tool="PRIVATE-PHONE"/></rdf:RDF>`;
+    expect(await leftoverMetadata(insertAfterSoi(data, [app1(bare)]))).toEqual(['XMP tool']);
+    const unclosed = '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description tool="x"/>';
+    expect(await leftoverMetadata(insertAfterSoi(data, [app1(unclosed)]))).toEqual(['XMP that could not be read']);
+  });
+
   it('rejects files the image library cannot read', async () => {
     expect(await leftoverMetadata(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 2]))).not.toEqual([]);
   });
@@ -56,6 +77,45 @@ describe('prepareImage', () => {
     for (const leak of _ === 'Ultra HDR JPEG' ? HDR_LEAKS : LEAKS) expect(prepared.data.includes(leak), leak).toBe(false);
     if (ext !== 'gif') expect(prepared.meta.takenAt).toBe(TAKEN_AT);
     if (['JPEG', 'PNG', 'WebP'].includes(_)) expect(prepared.meta.lat).toBe(Math.round(LAT * 100) / 100);
+  });
+
+  it('drops the XMP toolkit attribute that names the writing software', () => {
+    const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 6.0.0"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0"/></rdf:RDF></x:xmpmeta>`;
+    const cleaned = sanitizeXmp(xml)!;
+    expect(cleaned).toContain('hdrgm:Version="1.0"');
+    expect(cleaned).not.toContain('xmptk');
+  });
+
+  it('drops non-HDR attributes nested inside kept properties', () => {
+    const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/">
+<Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource" note="PRIVATE-NOTE"><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg" tool="PRIVATE-PHONE"/></rdf:li></rdf:Seq></Container:Directory>
+</rdf:Description></rdf:RDF></x:xmpmeta>`;
+    const cleaned = sanitizeXmp(xml)!;
+    expect(cleaned).toContain('Item:Semantic="Primary"');
+    expect(cleaned).toContain('rdf:parseType="Resource"');
+    expect(cleaned).not.toContain('PRIVATE');
+  });
+
+  it('resolves each property by its own namespace, so a rebound HDR prefix cannot smuggle data', () => {
+    const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0">
+<hdrgm:GPSLatitude xmlns:hdrgm="http://ns.adobe.com/exif/1.0/">35,2.364N PRIVATE-GPS</hdrgm:GPSLatitude>
+<x:secret>PRIVATE-WRAPPER</x:secret>
+</rdf:Description><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">PRIVATE-OUTSIDE</dc:title></rdf:RDF></x:xmpmeta>`;
+    const cleaned = sanitizeXmp(xml)!;
+    expect(cleaned).toContain('hdrgm:Version="1.0"');
+    expect(cleaned).not.toContain('PRIVATE');
+  });
+
+  it('keeps the orientation tag when rotated pixels would exceed the size limit', async () => {
+    const original = await phoneWebp(upright);
+    const rotated = await prepareImage(original);
+    const tagged = await prepareImage(original, { maxBytes: rotated.data.length - 1 });
+    expect(tagged.data.length).toBeLessThan(rotated.data.length);
+    expect((await extractMetadata(tagged.data)).orientation).toBe(6);
+    expect(await leftoverMetadata(tagged.data)).toEqual([]);
   });
 
   it('rejects files that are not supported images', async () => {
