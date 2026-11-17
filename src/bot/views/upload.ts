@@ -4,7 +4,7 @@ import {
 } from 'discord.js';
 import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
 import type { BatchImage, NamedImage } from '../../core/uploads.js';
-import { button, container, plural, row, safe, text, view, type View } from '../ui.js';
+import { button, container, GRID_ORDER, plural, row, safe, text, view, type View } from '../ui.js';
 
 export const ids = {
   form: 'up',
@@ -111,7 +111,7 @@ const listed = (galleries: string[], max = 3) => {
 export function uploadResultView(s: UploadSummary): View {
   const where = listed(['My uploads', ...s.galleries], 4);
   const parts: APIComponentInContainer[] = [
-    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to your DMs · in ${where}`),
+    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to your DMs · in ${where}\n${GRID_ORDER}`),
     {
       type: ComponentType.MediaGallery,
       items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`) })),

@@ -1,4 +1,5 @@
 import { createGallery, getAccess, listGalleries, requireAccess } from '../core/galleries.js';
+import { add, addComponents, addModals } from './add.js';
 import { can } from '../core/permissions.js';
 import { respondToInvite } from '../core/sharing.js';
 import { db, sql } from '../db/client.js';
@@ -37,7 +38,7 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, create, galleries, upload, image];
+export const commands: Command[] = [ping, create, galleries, upload, image, add];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
@@ -66,6 +67,6 @@ const answerInvite: ComponentHandler = {
 };
 
 export const components: ComponentHandler[] = [
-  openGallery, answerInvite, ...uploadComponents, ...browseComponents, ...imageComponents,
+  openGallery, answerInvite, ...uploadComponents, ...browseComponents, ...imageComponents, ...addComponents,
 ];
-export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals];
+export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals, ...addModals];

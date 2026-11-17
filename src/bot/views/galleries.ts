@@ -5,7 +5,7 @@ import {
 import { SORTS, type Entry, type Page, type Sort } from '../../core/browse.js';
 import type { GallerySummary, PendingInvite } from '../../core/galleries.js';
 import type { GalleryAccess } from '../../core/permissions.js';
-import { button, container, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
+import { button, container, GRID_ORDER, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
 
 export const ids = {
   open: 'gl:open',
@@ -100,7 +100,8 @@ export function galleryView({ access, page, sort, urls, notice }: GalleryPageVie
   const title = kind === 'uploads' ? 'My uploads' : safe(access.gallery.name);
   const where = page.pages > 1 ? `Page ${page.page} of ${page.pages}` : plural(page.total, 'image');
   const status = page.total ? `${where} · ${SORT_NAMES[sort]}` : 'No images yet. Add some with `/upload`.';
-  const header = text(`${notice ? `${notice}\n` : ''}## ${title}\n-# ${status}`);
+  const order = page.entries.length ? `\n${GRID_ORDER}` : '';
+  const header = text(`${notice ? `${notice}\n` : ''}## ${title}\n-# ${status}${order}`);
   if (!page.entries.length) return view(container(header));
 
   const { entries } = page;

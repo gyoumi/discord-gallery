@@ -1,4 +1,5 @@
 import type { REST } from 'discord.js';
+import { addTargets } from '../core/add.js';
 import { countEntries, galleryEntry, imageGalleries, searchEntries } from '../core/browse.js';
 import { removeEntry, renameEntry, setCaption } from '../core/entries.js';
 import { deny } from '../core/errors.js';
@@ -10,6 +11,7 @@ import { deleteEverywhere } from './deletes.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { plain, safe } from './ui.js';
 import { cdnUrl, signedUrls } from './urls.js';
+import { imageTargetsView } from './views/add.js';
 import { captionForm, deleteConfirmView, doneView, entryView, ids, renameForm } from './views/image.js';
 
 /** The image view for one gallery entry, with the actions this viewer may take. Callers check access first. */
@@ -62,6 +64,10 @@ const imageAction: ComponentHandler = {
     const access = await viewable(userId, galleryId);
     if (action === 'vw') {
       await interaction.editReply(await renderEntry(rest, userId, access, imageId));
+    } else if (action === 'ad') {
+      const entry = await galleryEntry(db, galleryId, imageId);
+      if (!can.addImage(access, userId, entry.uploaderId)) deny('You can only add images you uploaded.');
+      await interaction.editReply(imageTargetsView(galleryId, imageId, entry.name, await addTargets(db, userId, imageId)));
     } else if (action === 'rm') {
       const entry = await galleryEntry(db, galleryId, imageId);
       await removeEntry(db, userId, galleryId, imageId);

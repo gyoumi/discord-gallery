@@ -63,3 +63,6 @@ export function safe(value: string, max = 100): string {
 export const plain = (s: string, max = 100) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Under every grid that a numbered menu or list refers to, since the grid itself shows no numbers. */
+export const GRID_ORDER = '-# Numbered left to right, top to bottom.';

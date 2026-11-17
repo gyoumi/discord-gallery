@@ -1,6 +1,7 @@
 import {
   AttachmentFlags, DiscordAPIError, InteractionContextType, MessageFlags, RESTJSONErrorCodes,
-  type Attachment, type Client, type Message, type ModalSubmitInteraction, type PartialMessage, type User,
+  type Attachment, type ChatInputCommandInteraction, type Client, type Message, type MessageComponentInteraction,
+  type ModalSubmitInteraction, type PartialMessage, type User,
 } from 'discord.js';
 import sharp from 'sharp';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -37,22 +38,27 @@ export const upload: Command = {
     o.setName('gallery').setDescription('Gallery to add them to').setAutocomplete(true),
   ),
   defer: 'form',
-  async run(interaction) {
-    const userId = interaction.user.id;
-    const preselect = interaction.options.getString('gallery');
-    let targets = await uploadTargets(db, userId);
-    if (preselect && !targets.some((t) => t.id === preselect)) {
-      const access = await getAccess(db, userId, preselect);
-      if (access?.gallery.kind === 'shared' && can.upload(access)) targets = [access.gallery, ...targets.slice(0, 24)];
-    }
-    console.info(`/upload in context ${interaction.context}: attachment_size_limit ${interaction.attachmentSizeLimit}`);
-    await interaction.showModal(uploadForm(targets, preselect, storageSizeLimit(interaction)));
-  },
+  run: (interaction) => openUploadForm(interaction, interaction.options.getString('gallery')),
   async autocomplete(interaction) {
     const targets = await uploadTargets(db, interaction.user.id, interaction.options.getFocused());
     await interaction.respond(targets.map((t) => ({ name: t.name, value: t.id })));
   },
 };
+
+/** The `/upload` form, with `preselect` ticked in its gallery list. Also opened by `/add`'s Upload new. */
+export async function openUploadForm(
+  interaction: ChatInputCommandInteraction | MessageComponentInteraction,
+  preselect: string | null,
+): Promise<void> {
+  const userId = interaction.user.id;
+  let targets = await uploadTargets(db, userId);
+  if (preselect && !targets.some((t) => t.id === preselect)) {
+    const access = await getAccess(db, userId, preselect);
+    if (access?.gallery.kind === 'shared' && can.upload(access)) targets = [access.gallery, ...targets.slice(0, 24)];
+  }
+  console.info(`/upload in context ${interaction.context}: attachment_size_limit ${interaction.attachmentSizeLimit}`);
+  await interaction.showModal(uploadForm(targets, preselect, storageSizeLimit(interaction)));
+}
 
 async function download(url: string): Promise<Buffer> {
   const res = await fetch(url);

@@ -13,15 +13,25 @@ export const UPLOAD_NOT_FOUND = "Those images aren't available any more.";
 /** Image IDs sort in creation order even within one millisecond, so a batch keeps its upload order. */
 export const newImageId = monotonicFactory();
 
-/** Shared galleries the user can upload to, most recently used first. `query` filters by name for autocomplete. */
-export async function uploadTargets(ex: Executor, userId: string, query = '', limit = 25) {
+/**
+ * Shared galleries the user can upload to, most recently used first. `query` filters by name for autocomplete;
+ * `withoutImageId` leaves out galleries that already hold that image.
+ */
+export async function uploadTargets(ex: Executor, userId: string, query = '', limit = 25, withoutImageId?: string) {
   const lastUsed = sql`greatest(${galleries.createdAt}, (select max(${galleryImages.addedAt}) from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id}))`;
   const escaped = query.replace(/[\\%_]/g, (c) => `\\${c}`);
+  const holdsImage = sql`exists (select 1 from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id} and ${galleryImages.imageId} = ${withoutImageId})`;
   return ex
     .select({ id: galleries.id, name: galleries.name })
     .from(galleries)
     .innerJoin(galleryMembers, and(eq(galleryMembers.galleryId, galleries.id), eq(galleryMembers.userId, userId)))
-    .where(and(eq(galleries.kind, 'shared'), query ? ilike(galleries.name, `%${escaped}%`) : undefined))
+    .where(
+      and(
+        eq(galleries.kind, 'shared'),
+        query ? ilike(galleries.name, `%${escaped}%`) : undefined,
+        withoutImageId ? sql`not ${holdsImage}` : undefined,
+      ),
+    )
     .orderBy(desc(lastUsed), asc(galleries.id))
     .limit(limit);
 }

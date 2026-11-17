@@ -9,6 +9,7 @@ import { formatSize } from './upload.js';
 export const ids = {
   /** Re-renders the image view; also Cancel on the delete confirmation. */
   view: (galleryId: string, imageId: string) => `im:vw:${galleryId}:${imageId}`,
+  addTo: (galleryId: string, imageId: string) => `im:ad:${galleryId}:${imageId}`,
   remove: (galleryId: string, imageId: string) => `im:rm:${galleryId}:${imageId}`,
   delete: (galleryId: string, imageId: string) => `im:dl:${galleryId}:${imageId}`,
   confirmDelete: (galleryId: string, imageId: string) => `im:dx:${galleryId}:${imageId}`,
@@ -61,6 +62,7 @@ export function entryView({ access, entry: e, url, viewerId, galleries, notice }
   if (can.editEntry(access, viewerId, e.uploaderId)) {
     actions.push(button(ids.rename(g, e.imageId), 'Rename'), button(ids.caption(g, e.imageId), 'Edit caption'));
   }
+  if (can.addImage(access, viewerId, e.uploaderId)) actions.push(button(ids.addTo(g, e.imageId), 'Add to gallery'));
   if (can.removeEntry(access)) actions.push(button(ids.remove(g, e.imageId), 'Remove from gallery'));
   if (e.uploaderId === viewerId) actions.push(button(ids.delete(g, e.imageId), 'Delete everywhere', ButtonStyle.Danger));
 
