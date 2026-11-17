@@ -18,6 +18,8 @@ export const users = pgTable('users', {
   displayName: text('display_name').notNull(),
   avatarHash: text('avatar_hash'),
   avatarEmojiId: text('avatar_emoji_id'),
+  // The avatar the emoji was made from; a different avatar_hash means the emoji is stale.
+  avatarEmojiHash: text('avatar_emoji_hash'),
   storageKind: storageKind('storage_kind').notNull().default('dm'),
   storageChannelId: text('storage_channel_id'),
   storageGuildId: text('storage_guild_id'),

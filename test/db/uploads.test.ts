@@ -1,0 +1,199 @@
+import { eq } from 'drizzle-orm';
+import { describe, expect, it } from 'vitest';
+import { placeImages } from '../../src/core/entries.js';
+import { Denied } from '../../src/core/errors.js';
+import { createGallery } from '../../src/core/galleries.js';
+import { invite, leaveGallery, respondToInvite } from '../../src/core/sharing.js';
+import {
+  nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets, type PostedImage,
+} from '../../src/core/uploads.js';
+import { needsAvatarEmoji, setAvatarEmoji, upsertUser } from '../../src/core/users.js';
+import { galleryImages, images } from '../../src/db/schema.js';
+import { image, user, useTestDb } from './helpers.js';
+
+const db = useTestDb();
+
+function posted(originalFilename: string, extra: Partial<PostedImage> = {}): PostedImage {
+  const id = newImageId();
+  return {
+    id,
+    attachmentId: `att-${id}`,
+    filename: `${id}.jpg`,
+    originalFilename,
+    mime: 'image/jpeg',
+    size: 100,
+    width: 4,
+    height: 3,
+    sha256: 'a'.repeat(64),
+    scanFlags: 0,
+    takenAt: null,
+    takenAtOffset: null,
+    gpsLat: null,
+    gpsLon: null,
+    ...extra,
+  };
+}
+
+async function names(galleryId: string) {
+  const rows = await db
+    .select({ imageId: galleryImages.imageId, name: galleryImages.name, caption: galleryImages.caption })
+    .from(galleryImages)
+    .where(eq(galleryImages.galleryId, galleryId));
+  return new Map(rows.map((r) => [r.imageId, r]));
+}
+
+async function scene() {
+  const olive = await user(db, 'Olive');
+  const max = await user(db, 'Max');
+  const kyoto = await createGallery(db, olive.id, 'Kyoto');
+  const osaka = await createGallery(db, olive.id, 'Osaka');
+  await invite(db, olive.id, kyoto.id, { id: max.id, displayName: 'Max', avatarHash: null });
+  await respondToInvite(db, max.id, kyoto.id, true);
+  return { olive, max, kyoto, osaka };
+}
+
+const upload = (uploaderId: string, files: PostedImage[], galleryIds: string[] = [], caption: string | null = null) =>
+  recordUpload(db, {
+    uploaderId,
+    storageChannelId: 'dm-1',
+    storageGuildId: null,
+    messageId: `msg-${files[0]!.id}`,
+    images: files,
+    galleryIds,
+    caption,
+  });
+
+describe('uploadTargets', () => {
+  it('lists shared galleries the user is in, most recently used first, filtered by name', async () => {
+    const { olive, max, kyoto, osaka } = await scene();
+    expect((await uploadTargets(db, olive.id)).map((g) => g.name)).toEqual(['Osaka', 'Kyoto']);
+    await placeImages(db, kyoto.id, olive.id, [{ imageId: await image(db, olive.id), name: 'a' }]);
+    expect((await uploadTargets(db, olive.id)).map((g) => g.id)).toEqual([kyoto.id, osaka.id]);
+    expect((await uploadTargets(db, olive.id, 'osa')).map((g) => g.id)).toEqual([osaka.id]);
+    expect((await uploadTargets(db, olive.id, '%')).map((g) => g.id)).toEqual([]);
+    expect((await uploadTargets(db, max.id)).map((g) => g.id)).toEqual([kyoto.id]);
+  });
+
+  it('refuses galleries the uploader is not in before anything is posted', async () => {
+    const { max, kyoto, osaka } = await scene();
+    expect((await requireUploadTargets(db, max.id, [kyoto.id, kyoto.id])).map((a) => a.gallery.id)).toEqual([kyoto.id]);
+    await expect(requireUploadTargets(db, max.id, [kyoto.id, osaka.id])).rejects.toThrow(Denied);
+  });
+
+  it('accepts My uploads but never lists it as an extra target', async () => {
+    const { olive } = await scene();
+    expect(await requireUploadTargets(db, olive.id, [olive.uploadsGalleryId])).toEqual([]);
+  });
+});
+
+describe('recordUpload', () => {
+  it('records images and files them in My uploads and each chosen gallery with the caption', async () => {
+    const { olive, kyoto, osaka } = await scene();
+    const a = posted('Temple.HEIC', { takenAt: '2026:11:14 17:42:03', gpsLat: 35.04, gpsLon: 135.73 });
+    const b = posted('image0.jpg', { takenAt: '2026:11:14 18:05:00' });
+    const result = await upload(olive.id, [a, b], [kyoto.id, osaka.id], 'Golden hour');
+
+    expect(result.uploads.map((p) => p.name)).toEqual(['Temple', '2026-11-14 18.05']);
+    expect(result.galleries.map((g) => g.name)).toEqual(['Kyoto', 'Osaka']);
+    for (const galleryId of [olive.uploadsGalleryId, kyoto.id, osaka.id]) {
+      expect((await names(galleryId)).get(a.id)).toEqual({ imageId: a.id, name: 'Temple', caption: 'Golden hour' });
+    }
+    const [row] = await db.select().from(images).where(eq(images.id, a.id));
+    expect(row).toMatchObject({ uploaderId: olive.id, messageId: `msg-${a.id}`, gpsLat: 35.04, storageGuildId: null });
+    expect(row!.takenAt!.toISOString()).toBe('2026-11-14T17:42:03.000Z');
+  });
+
+  it('suffixes clashing names per gallery', async () => {
+    const { olive, kyoto } = await scene();
+    await upload(olive.id, [posted('beach.jpg')], [kyoto.id]);
+    const second = await upload(olive.id, [posted('beach.png'), posted('Beach.webp')], [kyoto.id]);
+    expect(second.uploads.map((p) => p.name)).toEqual(['beach-2', 'Beach-3']);
+  });
+
+  it('skips a gallery the uploader left while files were posting', async () => {
+    const { olive, max, kyoto } = await scene();
+    await leaveGallery(db, max.id, kyoto.id, { removeOwnEntries: false });
+    const result = await upload(max.id, [posted('x.jpg')], [kyoto.id]);
+    expect(result.skipped).toEqual(['Kyoto']);
+    expect(result.uploads).toHaveLength(1);
+    expect((await names(kyoto.id)).size).toBe(0);
+  });
+});
+
+describe('naming step', () => {
+  it('loads the batch for its uploader only, in upload order', async () => {
+    const { olive, max } = await scene();
+    const files = [posted('one.jpg'), posted('two.jpg')];
+    await upload(olive.id, files);
+    expect(await uploadBatch(db, olive.id, `msg-${files[0]!.id}`)).toEqual([
+      { id: files[0]!.id, originalFilename: 'one.jpg', name: 'one' },
+      { id: files[1]!.id, originalFilename: 'two.jpg', name: 'two' },
+    ]);
+    await expect(uploadBatch(db, max.id, `msg-${files[0]!.id}`)).rejects.toThrow(Denied);
+  });
+
+  it('writes each name to every entry the upload created and reports galleries where it differs', async () => {
+    const { olive, kyoto, osaka } = await scene();
+    await upload(olive.id, [posted('sunset.jpg')], [kyoto.id]);
+    const file = posted('IMG_0042.jpg');
+    await upload(olive.id, [file], [kyoto.id, osaka.id]);
+
+    const [named] = await nameUpload(db, olive.id, `msg-${file.id}`, [{ imageId: file.id, name: 'Sunset' }]);
+    expect(named).toEqual({ imageId: file.id, name: 'Sunset-2', differs: [{ gallery: 'Osaka', name: 'Sunset' }] });
+    expect((await names(kyoto.id)).get(file.id)!.name).toBe('Sunset-2');
+    expect((await names(osaka.id)).get(file.id)!.name).toBe('Sunset');
+  });
+
+  it('reports a gallery whose name differs from the global name', async () => {
+    const { olive, kyoto } = await scene();
+    await upload(olive.id, [posted('Pagoda.jpg')], [kyoto.id]);
+    await db.delete(galleryImages).where(eq(galleryImages.galleryId, olive.uploadsGalleryId));
+    const file = posted('IMG_1.jpg');
+    await upload(olive.id, [file], [kyoto.id]);
+    const [named] = await nameUpload(db, olive.id, `msg-${file.id}`, [{ imageId: file.id, name: 'Pagoda' }]);
+    expect(named).toEqual({ imageId: file.id, name: 'Pagoda', differs: [{ gallery: 'Kyoto', name: 'Pagoda-2' }] });
+  });
+
+  it("keeps the old name in galleries the uploader has left, and refuses other people's uploads", async () => {
+    const { olive, max, kyoto } = await scene();
+    const file = posted('IMG_7.jpg');
+    await upload(max.id, [file], [kyoto.id]);
+    await leaveGallery(db, max.id, kyoto.id, { removeOwnEntries: false });
+
+    const [named] = await nameUpload(db, max.id, `msg-${file.id}`, [{ imageId: file.id, name: 'Shrine' }]);
+    expect(named!.name).toBe('Shrine');
+    expect((await names(kyoto.id)).get(file.id)!.name).toBe('IMG_7');
+    await expect(nameUpload(db, olive.id, `msg-${file.id}`, [{ imageId: file.id, name: 'Mine' }])).rejects.toThrow(Denied);
+  });
+
+  it('refuses image IDs from a different upload', async () => {
+    const { olive } = await scene();
+    const a = posted('a.jpg');
+    const b = posted('b.jpg');
+    await upload(olive.id, [a]);
+    await upload(olive.id, [b]);
+    await expect(nameUpload(db, olive.id, `msg-${a.id}`, [{ imageId: b.id, name: 'x' }])).rejects.toThrow(Denied);
+  });
+});
+
+describe('scan flags and avatar emoji', () => {
+  it('updates scan flags by attachment', async () => {
+    const { olive } = await scene();
+    const file = posted('x.jpg');
+    await upload(olive.id, [file]);
+    await updateScanFlags(db, [{ attachmentId: file.attachmentId, scanFlags: 16 }]);
+    const [row] = await db.select({ scanFlags: images.scanFlags }).from(images).where(eq(images.id, file.id));
+    expect(row!.scanFlags).toBe(16);
+  });
+
+  it('marks the emoji stale until made, and again when the avatar changes', async () => {
+    const { olive } = await scene();
+    expect(await needsAvatarEmoji(db, olive.id)).toBe(true);
+    await setAvatarEmoji(db, olive.id, 'emoji-1', null);
+    expect(await needsAvatarEmoji(db, olive.id)).toBe(false);
+    await upsertUser(db, { id: olive.id, displayName: 'Olive', avatarHash: 'abc' });
+    expect(await needsAvatarEmoji(db, olive.id)).toBe(true);
+    await setAvatarEmoji(db, olive.id, 'emoji-2', 'abc');
+    expect(await needsAvatarEmoji(db, olive.id)).toBe(false);
+  });
+});

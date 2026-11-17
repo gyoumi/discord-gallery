@@ -72,9 +72,10 @@ export function galleryListView(list: GalleryList, notice?: string): View {
 /** Select labels are plain text (no markdown), at most 100 characters. */
 const safeLabel = (name: string) => (name.length > 100 ? `${name.slice(0, 99)}…` : name);
 
-/** The gallery view. Step 2 shows only the header and empty state; the grid arrives in step 4. */
-export function galleryView(access: GalleryAccess, notice?: string): View {
+/** The gallery view. For now it shows the header and image count; the grid arrives in step 4. */
+export function galleryView(access: GalleryAccess, notice?: string, imageCount = 0): View {
   const title = access.gallery.kind === 'uploads' ? 'My uploads' : safe(access.gallery.name);
-  const header = `## ${title}\n-# No images yet. Add some with \`/upload\`.`;
+  const status = imageCount ? `${plural(imageCount, 'image')}. Browsing them comes next.` : 'No images yet. Add some with `/upload`.';
+  const header = `## ${title}\n-# ${status}`;
   return view(container(text(notice ? `${notice}\n${header}` : header)));
 }

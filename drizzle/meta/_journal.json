@@ -15,6 +15,13 @@
       "when": 1794877138556,
       "tag": "0001_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794890462157,
+      "tag": "0002_avatar_emoji_hash",
+      "breakpoints": true
     }
   ]
 }

@@ -52,6 +52,14 @@ export async function requireAccess(
   return access;
 }
 
+export async function countImages(ex: Executor, galleryId: string): Promise<number> {
+  const [row] = await ex
+    .select({ n: sql<number>`count(*)::int` })
+    .from(galleryImages)
+    .where(eq(galleryImages.galleryId, galleryId));
+  return row!.n;
+}
+
 export type GallerySummary = {
   id: string;
   name: string;

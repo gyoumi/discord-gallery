@@ -1,7 +1,7 @@
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
 
 // Namespaces needed to render HDR gain maps. Everything else in XMP is dropped.
-const KEEP_NS = new Set([
+export const KEEP_NS = new Set([
   'http://ns.adobe.com/hdr-gain-map/1.0/', // hdrgm (Ultra HDR / Adobe gain map parameters)
   'http://ns.google.com/photos/1.0/container/', // Container:Directory (where the gain map lives)
   'http://ns.google.com/photos/1.0/container/item/',
