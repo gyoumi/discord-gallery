@@ -14,6 +14,7 @@ import { needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { plural } from './ui.js';
 import {
   formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary,
 } from './views/upload.js';
@@ -85,14 +86,15 @@ async function prepareAll(files: Attachment[], sizeLimit: number) {
  * Text on each storage message. The spoilered `gimg:v1 u=<uploaderId>` tag, with the image IDs in the filenames, lets the
  * index be rebuilt by scanning storage; a rebuild matches the tag anywhere in the message.
  */
-export const storageNote = (uploaderId: string) =>
+export const storageNote = (uploaderId: string, count: number) =>
+  `-# ${plural(count, 'image')} uploaded with /upload\n` +
   `-# Gallery storage. The hidden tag lets the bot rebuild your galleries if its database is lost: ||gimg:v1 u=${uploaderId}||`;
 
 async function postToDm(user: User, ready: Ready[]): Promise<Message> {
   try {
     const dm = await user.createDM();
     return await dm.send({
-      content: storageNote(user.id),
+      content: storageNote(user.id, ready.length),
       files: ready.map((r) => ({ attachment: r.prepared.data, name: `${r.id}.${r.prepared.ext}` })),
       flags: MessageFlags.SuppressNotifications,
       allowedMentions: { parse: [] },
