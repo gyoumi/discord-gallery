@@ -60,7 +60,7 @@ On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage chan
 
 ## 4. Data model
 
-Source of truth: `src/db/schema.ts`. `gallery_invites` and `images.storage_guild_id` are added in step 1, `public_posts` in step 8.
+Source of truth: `src/db/schema.ts`. `public_posts` is added in step 8.
 
 ```text
 users            id (snowflake), display_name, avatar_hash, avatar_emoji_id,
@@ -91,6 +91,7 @@ jobs             id, kind, payload, run_at, attempts, locked_at, last_error, cre
 - **Global name** = the image's `name` in the uploader's My uploads gallery. No separate column exists.
 - Every image has exactly one My uploads row, created at upload and removed only by Delete everywhere.
 - Names and captions are set per gallery entry. Renaming in one gallery, including My uploads, never changes another.
+- Captions are at most 500 characters; the caption field in forms enforces the same limit.
 - Names are at most 80 characters so they fit select-menu labels (100). Clashes within a gallery get `-2`, `-3`… and the reply lists the final names.
 - Default name: the filename without its extension. Generic picker names (`image`, `image0`…) use the date taken instead (`2026-11-14 17.42`) when there is one.
 - Autocomplete and select menus carry the entry's IDs as their value, never the name.
@@ -243,7 +244,7 @@ Each step ends with something to try in Discord.
 | Step | Scope | Status |
 |---|---|---|
 | 0 | Repo scaffold: Postgres + Drizzle schema and migration, metadata stripping with tests, minimal bot with `/ping` and command registration | Done |
-| 1 | Data and permissions: user records, galleries, members, invites, the automatic My uploads gallery, and the §5 rules, tested against Postgres | |
+| 1 | Data and permissions: user records, galleries, members, invites, the automatic My uploads gallery, and the §5 rules, tested against Postgres (`src/core/`, `test/db/`) | Done |
 | 2 | `/create` and `/galleries`: create, list and open a gallery (empty view) | |
 | 3 | `/upload`: form, metadata stripping, posting to the bot DM, database records, naming step, avatar emoji | |
 | 4 | Gallery view: 3×3 grid, paging, sort, URL freshness, "Image details…" menu | |

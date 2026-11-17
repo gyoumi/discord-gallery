@@ -1,0 +1,123 @@
+import { and, count, eq, inArray } from 'drizzle-orm';
+import type { Executor } from '../db/connect.js';
+import { galleries, galleryImages, galleryInvites, galleryMembers, images } from '../db/schema.js';
+import { deny } from './errors.js';
+import { lockGallery, requireAccess } from './galleries.js';
+import { can } from './permissions.js';
+import { upsertUser, type Profile } from './users.js';
+
+/** Creates a pending invite. Returns 'already_invited' when one exists, so the caller doesn't DM twice. */
+export async function invite(
+  ex: Executor,
+  actorId: string,
+  galleryId: string,
+  invitee: Profile,
+): Promise<{ status: 'invited' | 'already_invited'; galleryName: string }> {
+  return ex.transaction(async (tx) => {
+    await lockGallery(tx, galleryId);
+    const access = await requireAccess(tx, actorId, galleryId, can.invite, "My uploads can't be shared.");
+    if (invitee.id === actorId) deny("You're already in this gallery.");
+    const [member] = await tx
+      .select({ userId: galleryMembers.userId })
+      .from(galleryMembers)
+      .where(and(eq(galleryMembers.galleryId, galleryId), eq(galleryMembers.userId, invitee.id)));
+    if (member) deny(`${invitee.displayName} is already in this gallery.`);
+
+    await upsertUser(tx, invitee);
+    const inserted = await tx
+      .insert(galleryInvites)
+      .values({ galleryId, userId: invitee.id, invitedBy: actorId })
+      .onConflictDoNothing()
+      .returning({ galleryId: galleryInvites.galleryId });
+    return { status: inserted.length ? 'invited' : 'already_invited', galleryName: access.gallery.name };
+  });
+}
+
+/** Accepting moves the invite into membership; declining just deletes it. */
+export async function respondToInvite(
+  ex: Executor,
+  userId: string,
+  galleryId: string,
+  accept: boolean,
+): Promise<{ galleryName: string }> {
+  return ex.transaction(async (tx) => {
+    await lockGallery(tx, galleryId);
+    const [pending] = await tx
+      .delete(galleryInvites)
+      .where(and(eq(galleryInvites.galleryId, galleryId), eq(galleryInvites.userId, userId)))
+      .returning({ invitedBy: galleryInvites.invitedBy });
+    if (!pending) deny('This invite is no longer available.');
+    const [gallery] = await tx.select({ name: galleries.name }).from(galleries).where(eq(galleries.id, galleryId));
+    if (accept) {
+      await tx
+        .insert(galleryMembers)
+        .values({ galleryId, userId, role: 'member', addedBy: pending.invitedBy })
+        .onConflictDoNothing();
+    }
+    return { galleryName: gallery!.name };
+  });
+}
+
+const uploadedBy = (ex: Executor, userId: string) =>
+  ex.select({ id: images.id }).from(images).where(eq(images.uploaderId, userId));
+
+/** How many entries in the gallery the user uploaded, for the `/leave` confirmation. */
+export async function countOwnEntries(ex: Executor, userId: string, galleryId: string): Promise<number> {
+  const [row] = await ex
+    .select({ n: count() })
+    .from(galleryImages)
+    .where(and(eq(galleryImages.galleryId, galleryId), inArray(galleryImages.imageId, uploadedBy(ex, userId))));
+  return row?.n ?? 0;
+}
+
+/** Leaves a gallery, optionally taking your entries with you. Kept entries are frozen until you're re-added. */
+export async function leaveGallery(
+  ex: Executor,
+  userId: string,
+  galleryId: string,
+  { removeOwnEntries }: { removeOwnEntries: boolean },
+): Promise<{ galleryName: string; removedEntries: number }> {
+  return ex.transaction(async (tx) => {
+    await lockGallery(tx, galleryId);
+    const access = await requireAccess(tx, userId, galleryId, can.leave, (a) =>
+      a.gallery.kind === 'uploads' ? "You can't leave My uploads." : "Owners can't leave. Use `/remove gallery` instead.",
+    );
+    const removed = removeOwnEntries
+      ? await tx
+          .delete(galleryImages)
+          .where(and(eq(galleryImages.galleryId, galleryId), inArray(galleryImages.imageId, uploadedBy(tx, userId))))
+          .returning({ imageId: galleryImages.imageId })
+      : [];
+    await tx.delete(galleryMembers).where(and(eq(galleryMembers.galleryId, galleryId), eq(galleryMembers.userId, userId)));
+    return { galleryName: access.gallery.name, removedEntries: removed.length };
+  });
+}
+
+/** Owner only. Removes a member (their entries stay, frozen) or cancels a pending invite. */
+export async function removeMember(
+  ex: Executor,
+  actorId: string,
+  galleryId: string,
+  userId: string,
+): Promise<{ galleryName: string; was: 'member' | 'invite' }> {
+  return ex.transaction(async (tx) => {
+    await lockGallery(tx, galleryId);
+    const access = await requireAccess(tx, actorId, galleryId, can.removeMember, (a) =>
+      a.gallery.kind === 'uploads' ? "My uploads has no members." : 'Only the gallery owner can remove members.',
+    );
+    if (userId === actorId) deny("You can't remove yourself. Use `/remove gallery` to delete the gallery.");
+
+    // Clear any invite too, so a removed member can't accept a stale one and come back.
+    const invites = await tx
+      .delete(galleryInvites)
+      .where(and(eq(galleryInvites.galleryId, galleryId), eq(galleryInvites.userId, userId)))
+      .returning({ userId: galleryInvites.userId });
+    const members = await tx
+      .delete(galleryMembers)
+      .where(and(eq(galleryMembers.galleryId, galleryId), eq(galleryMembers.userId, userId)))
+      .returning({ userId: galleryMembers.userId });
+    if (members.length) return { galleryName: access.gallery.name, was: 'member' as const };
+    if (invites.length) return { galleryName: access.gallery.name, was: 'invite' as const };
+    deny("That person isn't in this gallery.");
+  });
+}

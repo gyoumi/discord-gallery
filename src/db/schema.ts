@@ -30,6 +30,8 @@ export const images = pgTable(
     id: text('id').primaryKey(),
     uploaderId: text('uploader_id').notNull().references(() => users.id),
     storageChannelId: text('storage_channel_id').notNull(),
+    // Null for DM storage. Kept per image because the uploader's current storage may have moved.
+    storageGuildId: text('storage_guild_id'),
     messageId: text('message_id').notNull(),
     attachmentId: text('attachment_id').notNull(),
     filename: text('filename').notNull(),
@@ -78,6 +80,18 @@ export const galleryMembers = pgTable(
     addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.galleryId, t.userId] }), index('gallery_members_user_idx').on(t.userId)],
+);
+
+// Pending /share invites. Grants no access until accepted, which moves the row into gallery_members.
+export const galleryInvites = pgTable(
+  'gallery_invites',
+  {
+    galleryId: text('gallery_id').notNull().references(() => galleries.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull().references(() => users.id),
+    invitedBy: text('invited_by').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.galleryId, t.userId] }), index('gallery_invites_user_idx').on(t.userId)],
 );
 
 export const galleryImages = pgTable(
