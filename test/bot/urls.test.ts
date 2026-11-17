@@ -40,6 +40,16 @@ describe('signedUrls', () => {
     expect(rest.post).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps at most 5000 URLs, dropping the oldest refreshes first', async () => {
+    const rest = fakeRest();
+    const urls = Array.from({ length: 5001 }, (_, i) => cdnUrl({ storageChannelId: 'c', attachmentId: `${i}`, filename: 'x.jpg' }));
+    await signedUrls(rest, urls, NOW);
+    await signedUrls(rest, [urls[5000]!, urls[1]!], NOW);
+    expect(rest.post).toHaveBeenCalledTimes(1);
+    await signedUrls(rest, [urls[0]!], NOW);
+    expect(rest.post).toHaveBeenCalledTimes(2);
+  });
+
   it('falls back to unsigned URLs when refreshing fails', async () => {
     const rest = { post: vi.fn().mockRejectedValue(new Error('429')) } as unknown as Parameters<typeof signedUrls>[0];
     vi.spyOn(console, 'warn').mockImplementation(() => {});

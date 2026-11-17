@@ -57,27 +57,35 @@ const order = {
 
 export type Page = { entries: Entry[]; page: number; pages: number; total: number };
 
-/** One page of a gallery. Callers check access first. Out-of-range pages are clamped, so stale buttons still work. */
+/**
+ * One page of a gallery. Callers check access first. Out-of-range pages are clamped, so stale buttons still work.
+ * The count and the page come from one snapshot, so a removal in between can't leave an empty page.
+ */
 export async function galleryPage(ex: Executor, galleryId: string, page: number, sort: Sort): Promise<Page> {
   const live = and(eq(galleryImages.galleryId, galleryId), eq(images.status, 'ok'));
-  const [count] = await ex
-    .select({ n: sql<number>`count(*)::int` })
-    .from(galleryImages)
-    .innerJoin(images, eq(images.id, galleryImages.imageId))
-    .where(live);
-  const total = count!.n;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const current = Math.min(Math.max(1, Math.trunc(page) || 1), pages);
-  const entries = await ex
-    .select(entryColumns)
-    .from(galleryImages)
-    .innerJoin(images, eq(images.id, galleryImages.imageId))
-    .innerJoin(users, eq(users.id, images.uploaderId))
-    .where(live)
-    .orderBy(...order[sort])
-    .limit(PAGE_SIZE)
-    .offset((current - 1) * PAGE_SIZE);
-  return { entries, page: current, pages, total };
+  return ex.transaction(
+    async (tx) => {
+      const [count] = await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(galleryImages)
+        .innerJoin(images, eq(images.id, galleryImages.imageId))
+        .where(live);
+      const total = count!.n;
+      const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      const current = Math.min(Math.max(1, Math.trunc(page) || 1), pages);
+      const entries = await tx
+        .select(entryColumns)
+        .from(galleryImages)
+        .innerJoin(images, eq(images.id, galleryImages.imageId))
+        .innerJoin(users, eq(users.id, images.uploaderId))
+        .where(live)
+        .orderBy(...order[sort])
+        .limit(PAGE_SIZE)
+        .offset((current - 1) * PAGE_SIZE);
+      return { entries, page: current, pages, total };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
 }
 
 /** One entry of a gallery. Callers check access first. */

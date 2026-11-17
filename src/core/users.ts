@@ -28,6 +28,11 @@ export async function setAvatarEmoji(ex: Executor, userId: string, emojiId: stri
   await ex.update(users).set({ avatarEmojiId: emojiId, avatarEmojiHash: avatarKey(avatarHash) }).where(eq(users.id, userId));
 }
 
+/** Stops views from using the user's emoji, e.g. while it is replaced. `needsAvatarEmoji` is then true until a new one is set. */
+export async function clearAvatarEmoji(ex: Executor, userId: string) {
+  await ex.update(users).set({ avatarEmojiId: null }).where(eq(users.id, userId));
+}
+
 /** Records the user's current name and avatar and makes sure their My uploads gallery exists. */
 export async function ensureUser(ex: Executor, p: Profile): Promise<{ uploadsGalleryId: string }> {
   await upsertUser(ex, p);

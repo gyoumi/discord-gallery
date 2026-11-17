@@ -31,12 +31,18 @@ export async function signedUrls(rest: Pick<REST, 'post'>, urls: string[], now =
   if (missing.length) {
     try {
       const res = (await rest.post('/attachments/refresh-urls', { body: { attachment_urls: missing } })) as RefreshResponse;
-      if (cache.size > MAX_CACHED) for (const [k, v] of cache) if (v.expires <= now) cache.delete(k);
       res.refreshed_urls.forEach((r, i) => {
         const expires = expiresAt(r.refreshed);
         const original = missing.includes(r.original) ? r.original : missing[i];
-        if (expires && original) cache.set(original, { url: r.refreshed, expires });
+        if (!expires || !original) return;
+        cache.delete(original); // re-insert so the Map's order stays oldest-refresh first
+        cache.set(original, { url: r.refreshed, expires });
       });
+      // Every URL gets the same lifetime, so the oldest refreshes are the ones closest to expiring.
+      for (const k of cache.keys()) {
+        if (cache.size <= MAX_CACHED) break;
+        cache.delete(k);
+      }
     } catch (error) {
       console.warn('refresh-urls failed; using unsigned URLs', error);
     }
