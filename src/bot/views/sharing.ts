@@ -77,6 +77,16 @@ export function leftView(galleryName: string, removed: number, kept: number): Vi
   return view(container(text(lines.join('\n'))));
 }
 
+/** `/remove member` suggestions. People who share a display name also show their user ID, so the owner can tell them apart. */
+export function memberChoices(people: { userId: string; name: string; pending: boolean }[]): { name: string; value: string }[] {
+  const seen = new Map<string, number>();
+  for (const p of people) seen.set(p.name.toLowerCase(), (seen.get(p.name.toLowerCase()) ?? 0) + 1);
+  return people.map((p) => {
+    const label = (seen.get(p.name.toLowerCase()) ?? 0) > 1 ? `${p.name} · ID ${p.userId}` : p.name;
+    return { name: p.pending ? `${label} (invited)` : label, value: p.userId };
+  });
+}
+
 export function removedMemberView(r: { galleryName: string; name: string; was: 'member' | 'invite'; frozen: number }): View {
   const who = `**${safe(r.name, 60)}**`;
   const gallery = `**${safe(r.galleryName)}**`;

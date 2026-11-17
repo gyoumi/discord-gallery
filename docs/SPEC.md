@@ -94,7 +94,7 @@ jobs             id, kind, payload, run_at, attempts, locked_at, last_error, cre
 - Captions are at most 500 characters; the caption field in forms enforces the same limit.
 - Names are at most 80 characters so they fit select-menu labels (100). Clashes within a gallery get `-2`, `-3`… and the reply lists the final names.
 - Default name: the filename without its extension. Generic picker names (`image`, `image0`…) use the date taken instead (`2026-11-14 17.42`) when there is one.
-- Autocomplete and select menus carry the entry's IDs as their value, never the name.
+- Autocomplete and select menus carry the entry's IDs as their value, never the name. Typed text that looks like an ID counts as one only when no candidate is called exactly that; if one is, it's refused as ambiguous.
 
 ## 5. Permissions
 
@@ -169,7 +169,7 @@ Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **P
 - Delete everywhere asks for confirmation first.
 
 ### `/share gallery: user:`
-Any member. Creates an invite, not a membership. The bot DMs the invitee: "*sharer* invited you to *gallery*", with **Accept** / **Decline** buttons. Accepting makes them a member and opens the gallery; declining deletes the invite. Either way the DM loses its buttons. If the DM can't be delivered, the invite still appears in their `/galleries`, and the reply says so. The sharer's reply always includes the app's user-install link to pass on, since someone without the app can't run its commands. Re-inviting a pending user doesn't send a second DM. Bots can't be invited.
+Any member. Creates an invite, not a membership. The bot DMs the invitee: "*sharer* invited you to *gallery*", with **Accept** / **Decline** buttons. Accepting makes them a member and opens the gallery; declining deletes the invite. Either way the DM loses its buttons. An invite answered from `/galleries` or cancelled by the owner leaves the DM's buttons in place (the bot doesn't keep the DM's message ID); pressing one then closes the DM with a note that the invite is gone. If the DM can't be delivered, the invite still appears in their `/galleries`, and the reply says so. The sharer's reply always includes the app's user-install link to pass on, since someone without the app can't run its commands. Re-inviting a pending user doesn't send a second DM. Bots can't be invited.
 
 ### `/leave gallery:`
 Members only (autocomplete lists galleries you can leave). Opens a confirmation form. If you have uploads there, it has a checkbox: "Also remove my N uploads from it". Owners get "Owners can't leave. Use `/remove gallery` instead."

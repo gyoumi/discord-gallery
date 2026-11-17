@@ -1,13 +1,13 @@
 import { addedBatch, addFromUploads, nameAdded, uploadsGalleryId } from '../core/add.js';
 import { galleryPage } from '../core/browse.js';
 import { deny } from '../core/errors.js';
-import { getAccess, requireAccess } from '../core/galleries.js';
+import { requireAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { uploadTargets } from '../core/uploads.js';
 import { db } from '../db/client.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { renderEntry } from './image.js';
-import { pickByName } from './pick.js';
+import { pickOption, ULID } from './pick.js';
 import { safe } from './ui.js';
 import { openUploadForm } from './upload.js';
 import { cdnUrl, signedUrls } from './urls.js';
@@ -28,12 +28,12 @@ export const add: Command = {
   async run(interaction) {
     const userId = interaction.user.id;
     const raw = interaction.options.getString('gallery', true);
-    const galleryId = (await getAccess(db, userId, raw))
-      ? raw
-      : pickByName(await uploadTargets(db, userId, raw.trim(), Infinity), raw, {
-          missing: "You're not in a gallery called {name}.",
-          ambiguous: 'More than one gallery matches {name}.',
-        }).id;
+    // Typed text can look like a gallery ID, so it only counts as one when no gallery is called that (see `pickOption`).
+    const byId = ULID.test(raw) ? (await uploadTargets(db, userId, '', Infinity)).find((g) => g.id === raw) : undefined;
+    const { id: galleryId } = pickOption(raw, byId, await uploadTargets(db, userId, raw.trim(), Infinity), (g) => g.id, {
+      missing: "You're not in a gallery called {name}.",
+      ambiguous: 'More than one gallery matches {name}.',
+    });
     await interaction.editReply(addStartView(await addTarget(userId, galleryId)));
   },
   async autocomplete(interaction) {

@@ -2,7 +2,7 @@ import { ComponentType } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import type { View } from '../../src/bot/ui.js';
 import {
-  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, removedMemberView,
+  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, memberChoices, removedMemberView,
   removeGalleryForm, sharedView,
 } from '../../src/bot/views/sharing.js';
 
@@ -85,5 +85,20 @@ describe('/remove views', () => {
     expect(confirmsName('  kyoto trip ', 'Kyoto Trip')).toBe(true);
     expect(confirmsName('Kyoto', 'Kyoto Trip')).toBe(false);
     expect(confirmsName('', 'Kyoto')).toBe(false);
+  });
+});
+
+describe('/remove member suggestions', () => {
+  it('marks invitees, and shows user IDs only for people who share a display name', () => {
+    const choices = memberChoices([
+      { userId: '111111111111111111', name: 'Max', pending: false },
+      { userId: '222222222222222222', name: 'max', pending: true },
+      { userId: '333333333333333333', name: 'Olive', pending: true },
+    ]);
+    expect(choices).toEqual([
+      { name: 'Max · ID 111111111111111111', value: '111111111111111111' },
+      { name: 'max · ID 222222222222222222 (invited)', value: '222222222222222222' },
+      { name: 'Olive (invited)', value: '333333333333333333' },
+    ]);
   });
 });

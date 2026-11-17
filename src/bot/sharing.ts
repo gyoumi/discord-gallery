@@ -13,23 +13,21 @@ import type { Profile } from '../core/users.js';
 import { db } from '../db/client.js';
 import { renderGallery } from './browse.js';
 import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
-import { pickByName } from './pick.js';
+import { pickOption, SNOWFLAKE, ULID } from './pick.js';
 import { safe } from './ui.js';
 import { galleryListView } from './views/galleries.js';
 import {
-  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, removedGalleryView,
+  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, memberChoices, removedGalleryView,
   removedMemberView, removeGalleryForm, sharedView,
 } from './views/sharing.js';
 
 type Candidates = (query: string, limit: number) => Promise<{ id: string; name: string }[]>;
 
-const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const SNOWFLAKE = /^\d{17,20}$/;
-
-/** Autocomplete suggestions carry the gallery ID; typed text must name one gallery (see `pickByName`). */
+/** Autocomplete suggestions carry the gallery ID; typed text must name one gallery (see `pickOption`). */
 async function galleryOption(raw: string, candidates: Candidates, missing = "You're not in a gallery called {name}."): Promise<string> {
-  if (ULID.test(raw)) return raw;
-  return pickByName(await candidates(raw.trim(), Infinity), raw, { missing, ambiguous: 'More than one gallery matches {name}.' }).id;
+  const byId = ULID.test(raw) ? (await candidates('', Infinity)).find((g) => g.id === raw) : undefined;
+  const byName = await candidates(raw.trim(), Infinity);
+  return pickOption(raw, byId, byName, (g) => g.id, { missing, ambiguous: 'More than one gallery matches {name}.' }).id;
 }
 
 const NOT_OWNED = "You don't own a gallery called {name}.";
@@ -108,12 +106,12 @@ async function removeMemberCommand(interaction: ChatInputCommandInteraction) {
   const ownerId = interaction.user.id;
   const galleryId = await galleryOption(interaction.options.getString('gallery', true), owned(ownerId), NOT_OWNED);
   const raw = interaction.options.getString('member', true);
-  const userId = SNOWFLAKE.test(raw)
-    ? raw
-    : pickByName(await removablePeople(db, ownerId, galleryId, raw.trim(), Infinity), raw, {
-        missing: 'Nobody called {name} is in that gallery or invited to it.',
-        ambiguous: 'More than one person matches {name}.',
-      }).userId;
+  const people = (query: string) => removablePeople(db, ownerId, galleryId, query, Infinity);
+  const byId = SNOWFLAKE.test(raw) ? (await people('')).find((p) => p.userId === raw) : undefined;
+  const { userId } = pickOption(raw, byId, await people(raw.trim()), (p) => p.userId, {
+    missing: 'Nobody called {name} is in that gallery or invited to it.',
+    ambiguous: 'More than one person matches {name}.',
+  });
   await interaction.editReply(removedMemberView(await removeMember(db, ownerId, galleryId, userId)));
 }
 
@@ -146,7 +144,7 @@ export const remove: Command = {
     const raw = interaction.options.getString('gallery') ?? '';
     const galleryId = await galleryOption(raw, owned(ownerId), NOT_OWNED).catch(() => undefined);
     const people = galleryId ? await removablePeople(db, ownerId, galleryId, focused.value) : [];
-    await interaction.respond(people.map((p) => ({ name: p.pending ? `${p.name} (invited)` : p.name, value: p.userId })));
+    await interaction.respond(memberChoices(people));
   },
 };
 
