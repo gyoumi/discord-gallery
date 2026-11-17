@@ -87,8 +87,8 @@ async function prepareAll(files: Attachment[], sizeLimit: number) {
  * index be rebuilt by scanning storage; a rebuild matches the tag anywhere in the message.
  */
 export const storageNote = (uploaderId: string, count: number) =>
-  `-# ${plural(count, 'image')} uploaded with /upload\n` +
-  `-# Gallery storage. The hidden tag lets the bot rebuild your galleries if its database is lost: ||gimg:v1 u=${uploaderId}||`;
+  `-# ${plural(count, 'image')} uploaded with /upload\n\n` +
+  `-# This hidden tag lets the bot rebuild your galleries if its database is lost: ||gimg:v1 u=${uploaderId}||`;
 
 async function postToDm(user: User, ready: Ready[]): Promise<Message> {
   try {
