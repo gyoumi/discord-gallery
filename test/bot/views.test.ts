@@ -55,6 +55,27 @@ describe('galleryListView', () => {
     expect(textOf(v)).toContain('4 more invites after these');
   });
 
+  it('stays under 4,000 text characters when every name is markdown that needs escaping', () => {
+    const big = { imageCount: 99999, memberCount: 9999 };
+    const v = galleryListView(
+      {
+        invites: Array.from({ length: 9 }, (_, i) => ({
+          galleryId: `I${String(i).padStart(25, '0')}`,
+          galleryName: '*'.repeat(80),
+          invitedBy: 'u',
+          inviterName: '_'.repeat(32),
+        })),
+        uploads: { ...uploads, ...big },
+        owned: Array.from({ length: 30 }, (_, i) => gallery(i + 1, { name: '*'.repeat(80), ...big })),
+        shared: [],
+      },
+      `Declined the invite to **${'\\*'.repeat(50)}**.`,
+    );
+    const body = textOf(v);
+    expect(body.length).toBeLessThanOrEqual(4000);
+    expect(body).toContain(`**${'\\*'.repeat(39)}…**`);
+  });
+
   it('shows invites with Accept and Decline, then galleries in order', () => {
     const v = galleryListView({
       invites: [{ galleryId: 'g1', galleryName: 'Kyoto', invitedBy: 'u', inviterName: 'Max' }],

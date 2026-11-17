@@ -11,6 +11,8 @@ export const ids = {
 /** Select menus allow 25 options; the list shows the same galleries the menu offers. */
 const MAX_LISTED = 25;
 const MAX_INVITES = 5;
+/** Escaped name length in the list, so 25 galleries and 5 invites stay under Discord's 4,000 text characters. */
+const LISTED_NAME = 80;
 
 type GalleryList = {
   invites: PendingInvite[];
@@ -35,7 +37,7 @@ export function galleryListView(list: GalleryList, notice?: string): View {
     for (const inv of invites) {
       const from = inv.inviterName ? ` from ${safe(inv.inviterName, 40)}` : '';
       parts.push(
-        text(`**${safe(inv.galleryName)}**${from}`),
+        text(`**${safe(inv.galleryName, LISTED_NAME)}**${from}`),
         row(
           button(ids.invite(true, inv.galleryId), 'Accept', ButtonStyle.Success),
           button(ids.invite(false, inv.galleryId), 'Decline'),
@@ -50,7 +52,7 @@ export function galleryListView(list: GalleryList, notice?: string): View {
 
   const section = (title: string, galleries: GallerySummary[]) => {
     const shown = galleries.filter((g) => listed.includes(g));
-    if (shown.length) parts.push(text(`### ${title}\n${shown.map((g) => `**${safe(g.name)}** · ${counts(g)}`).join('\n')}`));
+    if (shown.length) parts.push(text(`### ${title}\n${shown.map((g) => `**${safe(g.name, LISTED_NAME)}** · ${counts(g)}`).join('\n')}`));
   };
   if (list.uploads && listed.includes(list.uploads)) parts.push(text(`**My uploads** · ${counts(list.uploads)}`));
   section('Yours', list.owned);

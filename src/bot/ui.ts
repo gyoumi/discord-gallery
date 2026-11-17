@@ -1,6 +1,6 @@
 // Small builders for Components V2 payloads as plain API JSON, so views are pure and easy to test.
 import {
-  ButtonStyle, ComponentType, escapeMarkdown, MessageFlags,
+  ButtonStyle, ComponentType, MessageFlags,
   type APIActionRowComponent, type APIButtonComponentWithCustomId, type APIComponentInContainer,
   type APIComponentInMessageActionRow, type APIContainerComponent, type APIMessageTopLevelComponent,
   type APISelectMenuOption, type APIStringSelectComponent, type APITextDisplayComponent,
@@ -43,10 +43,20 @@ export const select = (customId: string, placeholder: string, options: APISelect
   options,
 });
 
-/** User-supplied text shown in markdown: escaped, and cut to `max` characters. */
+/** Characters Discord markdown treats specially; a backslash before any of them shows it literally. */
+const MARKDOWN = /[\\*_~`|<>#\-[\]()]/;
+
+/** User-supplied text shown in markdown: every special character escaped, then cut to `max` characters. */
 export function safe(value: string, max = 100): string {
-  const cut = value.length > max ? `${value.slice(0, max - 1)}…` : value;
-  return escapeMarkdown(cut);
+  const chars = [...value].map((c) => (MARKDOWN.test(c) ? `\\${c}` : c));
+  const escaped = chars.join('');
+  if (escaped.length <= max) return escaped;
+  let out = '';
+  for (const c of chars) {
+    if (out.length + c.length > max - 1) break;
+    out += c;
+  }
+  return `${out}…`;
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
