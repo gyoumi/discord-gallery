@@ -4,7 +4,8 @@ import {
   addImages, canViewImage, ENTRY_NOT_FOUND, placeImages, removeEntry, renameEntry, setCaption,
 } from '../../src/core/entries.js';
 import { Denied } from '../../src/core/errors.js';
-import { createGallery, GALLERY_NOT_FOUND, getAccess, listGalleries, removeGallery } from '../../src/core/galleries.js';
+import { startDelete } from '../../src/core/deletes.js';
+import { countImages, createGallery, GALLERY_NOT_FOUND, getAccess, listGalleries, removeGallery } from '../../src/core/galleries.js';
 import { countOwnEntries, invite, leaveGallery, removeMember, respondToInvite } from '../../src/core/sharing.js';
 import { ensureUser } from '../../src/core/users.js';
 import { galleries, galleryImages, galleryInvites, images, users } from '../../src/db/schema.js';
@@ -86,6 +87,17 @@ describe('galleries', () => {
     expect(forXia.owned).toEqual([]);
     expect(forXia.shared).toEqual([]);
     expect(forXia.invites).toEqual([expect.objectContaining({ galleryName: 'Tokyo', inviterName: 'Max' })]);
+  });
+
+  it('does not count images waiting to be deleted', async () => {
+    const { olive, max, kyoto } = await scene();
+    const kept = await image(db, olive.id);
+    const gone = await image(db, olive.id);
+    await placeImages(db, kyoto.id, olive.id, [{ imageId: kept, name: 'a' }, { imageId: gone, name: 'b' }]);
+    await startDelete(db, olive.id, gone);
+
+    expect(await countImages(db, kyoto.id)).toBe(1);
+    expect((await listGalleries(db, max.id)).shared).toEqual([expect.objectContaining({ name: 'Kyoto', imageCount: 1 })]);
   });
 
   it('hides galleries from outsiders as if they did not exist', async () => {

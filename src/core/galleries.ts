@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Executor } from '../db/connect.js';
-import { galleries, galleryImages, galleryInvites, galleryMembers, users } from '../db/schema.js';
+import { galleries, galleryImages, galleryInvites, galleryMembers, images, users } from '../db/schema.js';
 import { deny } from './errors.js';
 import { cleanName } from './names.js';
 import { can, type GalleryAccess, type Role } from './permissions.js';
@@ -64,7 +64,8 @@ export async function countImages(ex: Executor, galleryId: string): Promise<numb
   const [row] = await ex
     .select({ n: sql<number>`count(*)::int` })
     .from(galleryImages)
-    .where(eq(galleryImages.galleryId, galleryId));
+    .innerJoin(images, eq(images.id, galleryImages.imageId))
+    .where(and(eq(galleryImages.galleryId, galleryId), eq(images.status, 'ok')));
   return row!.n;
 }
 
@@ -86,7 +87,9 @@ export async function listGalleries(ex: Executor, userId: string) {
       name: galleries.name,
       kind: galleries.kind,
       role: galleryMembers.role,
-      imageCount: sql<number>`(select count(*)::int from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id})`,
+      // Images being deleted are already hidden from the gallery page, so they aren't counted either.
+      imageCount: sql<number>`(select count(*)::int from ${galleryImages} gi join ${images} i on i.id = gi.image_id
+        where gi.gallery_id = ${galleries.id} and i.status = 'ok')`,
       memberCount: sql<number>`(select count(*)::int from ${galleryMembers} m where m.gallery_id = ${galleries.id})`,
     })
     .from(galleries)
