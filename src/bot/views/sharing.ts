@@ -81,35 +81,46 @@ export function leftView(galleryName: string, removed: number, kept: number): Vi
 const CHOICE_MAX = 100;
 
 /**
- * Gallery suggestions. Names can repeat, so galleries that share one also show when they were made (UTC), which matters
- * most for `/remove gallery`. Ones made in the same minute also show their ID, so no two labels are ever the same.
+ * Each entry's label from the first of `tiers` that no other label reads the same as (ignoring case). Labels that clash
+ * move on to the next tier together; the last tier ends with the entry's ID, so it never clashes.
  */
-export function galleryChoiceList(found: { id: string; name: string; createdAt: Date }[]): { name: string; value: string }[] {
-  const minute = (g: { createdAt: Date }) => g.createdAt.toISOString().slice(0, 16).replace('T', ' ');
-  const counts = new Map<string, number>();
-  const count = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
-  for (const g of found) {
-    count(g.name.toLowerCase());
-    count(`${g.name.toLowerCase()}\n${minute(g)}`);
+function distinctLabels<T>(items: T[], tiers: ((t: T) => string)[]): string[] {
+  const level = items.map(() => 0);
+  for (;;) {
+    const labels = items.map((t, i) => tiers[level[i]!]!(t));
+    const byLabel = new Map<string, number[]>();
+    labels.forEach((l, i) => byLabel.set(l.toLowerCase(), [...(byLabel.get(l.toLowerCase()) ?? []), i]));
+    const clashing = [...byLabel.values()].filter((g) => g.length > 1).flat().filter((i) => level[i]! < tiers.length - 1);
+    if (!clashing.length) return labels;
+    for (const i of clashing) level[i]!++;
   }
-  const shared = (key: string) => (counts.get(key) ?? 0) > 1;
-  return found.map((g) => {
-    if (!shared(g.name.toLowerCase())) return { name: g.name, value: g.id };
-    const suffix = ` · created ${minute(g)} UTC${shared(`${g.name.toLowerCase()}\n${minute(g)}`) ? ` · ${g.id}` : ''}`;
-    const room = CHOICE_MAX - suffix.length;
-    const name = g.name.length > room ? `${g.name.slice(0, room - 1).trimEnd()}…` : g.name;
-    return { name: name + suffix, value: g.id };
-  });
 }
 
-/** `/remove member` suggestions. People who share a display name also show their user ID, so the owner can tell them apart. */
+/** `name` followed by `suffix`, with the name cut short when both don't fit in a choice label. */
+function fitted(name: string, suffix: string): string {
+  const room = CHOICE_MAX - suffix.length;
+  return (name.length > room ? `${name.slice(0, room - 1).trimEnd()}…` : name) + suffix;
+}
+
+/**
+ * Gallery suggestions. Names can repeat, so labels that would read the same also show when the gallery was made (UTC),
+ * and then its ID, which matters most for `/remove gallery`.
+ */
+export function galleryChoiceList(found: { id: string; name: string; createdAt: Date }[]): { name: string; value: string }[] {
+  const created = (g: { createdAt: Date }) => ` · created ${g.createdAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const labels = distinctLabels(found, [
+    (g) => g.name,
+    (g) => fitted(g.name, created(g)),
+    (g) => fitted(g.name, `${created(g)} · ${g.id}`),
+  ]);
+  return found.map((g, i) => ({ name: labels[i]!, value: g.id }));
+}
+
+/** `/remove member` suggestions. Labels that would read the same, such as two people with one display name, show the user ID. */
 export function memberChoices(people: { userId: string; name: string; pending: boolean }[]): { name: string; value: string }[] {
-  const seen = new Map<string, number>();
-  for (const p of people) seen.set(p.name.toLowerCase(), (seen.get(p.name.toLowerCase()) ?? 0) + 1);
-  return people.map((p) => {
-    const label = (seen.get(p.name.toLowerCase()) ?? 0) > 1 ? `${p.name} · ID ${p.userId}` : p.name;
-    return { name: p.pending ? `${label} (invited)` : label, value: p.userId };
-  });
+  const label = (p: (typeof people)[number]) => (p.pending ? `${p.name} (invited)` : p.name);
+  const labels = distinctLabels(people, [label, (p) => `${label(p)} · ID ${p.userId}`]);
+  return people.map((p, i) => ({ name: labels[i]!, value: p.userId }));
 }
 
 export function removedMemberView(r: { galleryName: string; name: string; was: 'member' | 'invite'; frozen: number }): View {

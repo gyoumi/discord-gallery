@@ -89,16 +89,29 @@ describe('/remove views', () => {
 });
 
 describe('/remove member suggestions', () => {
-  it('marks invitees, and shows user IDs only for people who share a display name', () => {
+  it('marks invitees, and shows user IDs only where labels would read the same', () => {
     const choices = memberChoices([
       { userId: '111111111111111111', name: 'Max', pending: false },
-      { userId: '222222222222222222', name: 'max', pending: true },
-      { userId: '333333333333333333', name: 'Olive', pending: true },
+      { userId: '222222222222222222', name: 'max', pending: false },
+      { userId: '333333333333333333', name: 'Max', pending: true },
+      { userId: '444444444444444444', name: 'Olive', pending: true },
     ]);
     expect(choices).toEqual([
       { name: 'Max · ID 111111111111111111', value: '111111111111111111' },
-      { name: 'max · ID 222222222222222222 (invited)', value: '222222222222222222' },
-      { name: 'Olive (invited)', value: '333333333333333333' },
+      { name: 'max · ID 222222222222222222', value: '222222222222222222' },
+      { name: 'Max (invited)', value: '333333333333333333' },
+      { name: 'Olive (invited)', value: '444444444444444444' },
+    ]);
+  });
+
+  it("doesn't let a member whose name ends in (invited) pass for an invitee", () => {
+    const choices = memberChoices([
+      { userId: '111111111111111111', name: 'Max (invited)', pending: false },
+      { userId: '222222222222222222', name: 'Max', pending: true },
+    ]);
+    expect(choices.map((c) => c.name)).toEqual([
+      'Max (invited) · ID 111111111111111111',
+      'Max (invited) · ID 222222222222222222',
     ]);
   });
 });
@@ -136,5 +149,18 @@ describe('gallery suggestions', () => {
     expect(choices[1]!.name).toBe(`Kyoto · created 2026-11-14 08:03 UTC · ${two}`);
     expect(new Set(choices.map((c) => c.name)).size).toBe(4);
     expect(choices.every((c) => c.name.length <= 100)).toBe(true);
+  });
+
+  it("doesn't let a gallery named like another's label pass for it", () => {
+    const one = '01JCX0000000000000000000AB';
+    const two = '01JCX0000000000000000000CD';
+    const choices = galleryChoiceList([
+      { id: one, name: 'Kyoto', createdAt: new Date('2026-11-14T08:03:01Z') },
+      { id: 'B', name: 'Kyoto', createdAt: new Date('2026-11-15T09:00:00Z') },
+      { id: two, name: 'Kyoto · created 2026-11-14 08:03 UTC', createdAt: new Date('2026-11-14T08:03:30Z') },
+    ]);
+    expect(choices[1]!.name).toBe('Kyoto · created 2026-11-15 09:00 UTC');
+    expect(choices[0]!.name).toBe(`Kyoto · created 2026-11-14 08:03 UTC · ${one}`);
+    expect(new Set(choices.map((c) => c.name.toLowerCase())).size).toBe(3);
   });
 });
