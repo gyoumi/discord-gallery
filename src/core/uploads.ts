@@ -22,7 +22,7 @@ export async function uploadTargets(ex: Executor, userId: string, query = '', li
   const escaped = query.replace(/[\\%_]/g, (c) => `\\${c}`);
   const holdsImage = sql`exists (select 1 from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id} and ${galleryImages.imageId} = ${withoutImageId})`;
   const found = ex
-    .select({ id: galleries.id, name: galleries.name })
+    .select({ id: galleries.id, name: galleries.name, createdAt: galleries.createdAt })
     .from(galleries)
     .innerJoin(galleryMembers, and(eq(galleryMembers.galleryId, galleries.id), eq(galleryMembers.userId, userId)))
     .where(

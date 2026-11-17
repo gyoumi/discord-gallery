@@ -77,6 +77,25 @@ export function leftView(galleryName: string, removed: number, kept: number): Vi
   return view(container(text(lines.join('\n'))));
 }
 
+/** Discord's limit on an autocomplete choice's label. */
+const CHOICE_MAX = 100;
+
+/**
+ * Gallery suggestions. Names can repeat, so galleries that share one also show when they were made (UTC), which matters
+ * most for `/remove gallery`.
+ */
+export function galleryChoiceList(found: { id: string; name: string; createdAt: Date }[]): { name: string; value: string }[] {
+  const seen = new Map<string, number>();
+  for (const g of found) seen.set(g.name.toLowerCase(), (seen.get(g.name.toLowerCase()) ?? 0) + 1);
+  return found.map((g) => {
+    if ((seen.get(g.name.toLowerCase()) ?? 0) < 2) return { name: g.name, value: g.id };
+    const suffix = ` · created ${g.createdAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    const room = CHOICE_MAX - suffix.length;
+    const name = g.name.length > room ? `${g.name.slice(0, room - 1).trimEnd()}…` : g.name;
+    return { name: name + suffix, value: g.id };
+  });
+}
+
 /** `/remove member` suggestions. People who share a display name also show their user ID, so the owner can tell them apart. */
 export function memberChoices(people: { userId: string; name: string; pending: boolean }[]): { name: string; value: string }[] {
   const seen = new Map<string, number>();

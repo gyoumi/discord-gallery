@@ -14,7 +14,7 @@ const like = (query: string) => `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
  */
 export async function galleriesWithRole(ex: Executor, userId: string, role: Role, query = '', limit = 25) {
   const found = ex
-    .select({ id: galleries.id, name: galleries.name })
+    .select({ id: galleries.id, name: galleries.name, createdAt: galleries.createdAt })
     .from(galleries)
     .innerJoin(galleryMembers, and(eq(galleryMembers.galleryId, galleries.id), eq(galleryMembers.userId, userId)))
     .where(and(eq(galleries.kind, 'shared'), eq(galleryMembers.role, role), query ? ilike(galleries.name, like(query)) : undefined))

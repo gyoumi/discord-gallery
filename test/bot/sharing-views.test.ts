@@ -2,7 +2,7 @@ import { ComponentType } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import type { View } from '../../src/bot/ui.js';
 import {
-  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, memberChoices, removedMemberView,
+  confirmsName, galleryChoiceList, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, memberChoices, removedMemberView,
   removeGalleryForm, sharedView,
 } from '../../src/bot/views/sharing.js';
 
@@ -100,5 +100,26 @@ describe('/remove member suggestions', () => {
       { name: 'max · ID 222222222222222222 (invited)', value: '222222222222222222' },
       { name: 'Olive (invited)', value: '333333333333333333' },
     ]);
+  });
+});
+
+describe('gallery suggestions', () => {
+  it('shows when galleries were made only for ones that share a name, within the label limit', () => {
+    const at = (iso: string) => new Date(iso);
+    const long = 'k'.repeat(80);
+    const choices = galleryChoiceList([
+      { id: 'A', name: 'Kyoto', createdAt: at('2026-11-14T08:03:59Z') },
+      { id: 'B', name: 'kyoto', createdAt: at('2026-11-15T21:40:00Z') },
+      { id: 'C', name: 'Osaka', createdAt: at('2026-11-15T21:40:00Z') },
+      { id: 'D', name: long, createdAt: at('2026-11-15T21:40:00Z') },
+      { id: 'E', name: long, createdAt: at('2026-11-16T09:00:00Z') },
+    ]);
+    expect(choices.slice(0, 3)).toEqual([
+      { name: 'Kyoto · created 2026-11-14 08:03 UTC', value: 'A' },
+      { name: 'kyoto · created 2026-11-15 21:40 UTC', value: 'B' },
+      { name: 'Osaka', value: 'C' },
+    ]);
+    expect(choices[3]!.name).toMatch(/^k+… · created 2026-11-15 21:40 UTC$/);
+    expect(choices.every((c) => c.name.length <= 100)).toBe(true);
   });
 });

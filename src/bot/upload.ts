@@ -51,7 +51,7 @@ export async function openUploadForm(
   preselect: string | null,
 ): Promise<void> {
   const userId = interaction.user.id;
-  let targets = await uploadTargets(db, userId);
+  let targets: { id: string; name: string }[] = await uploadTargets(db, userId);
   if (preselect && !targets.some((t) => t.id === preselect)) {
     const access = await getAccess(db, userId, preselect);
     if (access?.gallery.kind === 'shared' && can.upload(access)) targets = [access.gallery, ...targets.slice(0, 24)];

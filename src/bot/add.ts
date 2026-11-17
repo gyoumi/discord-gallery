@@ -12,6 +12,7 @@ import { safe } from './ui.js';
 import { openUploadForm } from './upload.js';
 import { cdnUrl, signedUrls } from './urls.js';
 import { addedView, addNamingForm, addStartView, pickerView } from './views/add.js';
+import { galleryChoiceList } from './views/sharing.js';
 import { NAMES_PER_FORM } from './views/upload.js';
 
 /** A shared gallery the user is in. My uploads already holds everything they've uploaded. */
@@ -38,7 +39,7 @@ export const add: Command = {
   },
   async autocomplete(interaction) {
     const targets = await uploadTargets(db, interaction.user.id, interaction.options.getFocused());
-    await interaction.respond(targets.map((t) => ({ name: t.name, value: t.id })));
+    await interaction.respond(galleryChoiceList(targets));
   },
 };
 

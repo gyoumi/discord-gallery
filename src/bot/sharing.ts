@@ -17,11 +17,11 @@ import { pickOption, SNOWFLAKE, ULID } from './pick.js';
 import { safe } from './ui.js';
 import { galleryListView } from './views/galleries.js';
 import {
-  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, memberChoices, removedGalleryView,
+  confirmsName, galleryChoiceList, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, memberChoices, removedGalleryView,
   removedMemberView, removeGalleryForm, sharedView,
 } from './views/sharing.js';
 
-type Candidates = (query: string, limit: number) => Promise<{ id: string; name: string }[]>;
+type Candidates = (query: string, limit: number) => Promise<{ id: string; name: string; createdAt: Date }[]>;
 
 /** Autocomplete suggestions carry the gallery ID; typed text must name one gallery (see `pickOption`). */
 async function galleryOption(raw: string, candidates: Candidates, missing = "You're not in a gallery called {name}."): Promise<string> {
@@ -36,7 +36,7 @@ const profileOf = (user: User): Profile => ({ id: user.id, displayName: user.glo
 
 async function galleryChoices(interaction: AutocompleteInteraction, candidates: Candidates) {
   const found = await candidates(interaction.options.getFocused(), 25);
-  await interaction.respond(found.map((g) => ({ name: g.name, value: g.id })));
+  await interaction.respond(galleryChoiceList(found));
 }
 
 const galleryOptionFor = (description: string) => (o: SlashCommandStringOption) =>
