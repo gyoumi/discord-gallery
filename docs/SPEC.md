@@ -130,7 +130,7 @@ Lists pending invites first (each with **Accept** / **Decline**), then My upload
 ### Gallery view (≈11 of the 40 components a message allows)
 ```text
 Container
-  Text: "## Trip to Kyoto" + "-# Page 2 of 7 · Newest first"
+  Text: "## Trip to Kyoto" + "-# Page 2 of 7 · Newest first" + "-# Numbered left to right, top to bottom."
   Media Gallery: 9 items (alt text = name · caption · uploader)
   Action row: [◀] [2 / 7] [▶] [⇅ Newest]
   Action row: select "Image details…"
@@ -139,6 +139,7 @@ Container
 - `2 / 7` opens a "jump to page" form. `⇅` cycles Newest → Oldest → Name A–Z.
 - Full pages are a 3×3 of squares. A partial last page uses Discord's layout for that count (3 is one large plus two small, 4 is a 2×2) with no padding.
 - "Image details…" lists the page's images in grid order. Icon = uploader's avatar emoji, label = grid position and entry name (`4 · Golden hall`) so options can be matched to the unlabelled grid, description = caption · uploader (truncated to 100). Picking one opens `/image`.
+- Every grid that a numbered menu or list refers to (gallery view, `/upload` result, `/add` picker) has the fine-print line "Numbered left to right, top to bottom." under its header. Empty pages leave it out.
 
 ### `/upload`
 A form with:
@@ -154,7 +155,9 @@ The gallery picker shows the 25 most recently used galleries. `/upload` can also
 Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **Pick from my uploads**.
 
 - Pick from my uploads shows your My uploads grid with a multi-select "Add to *gallery*…" (up to 9, the current page).
-- Selecting up to 5 images opens a naming form prefilled with each image's global name. With more, the first 5 open in the form and the reply offers "Name images 6–9". Names are written only to the new entries.
+- Picking adds the images at once under their global names (`-2`… on a clash). The reply lists the new entries with "Name images 1–5" / "6–9" (forms prefilled with those names), **Add more** and **Open gallery**. Names are written only to the new entries. If some were removed since the list was shown, a Name button shows the list again with new numbers instead of opening a form. Opening a form never waits on database writes, so it stays inside Discord's 3 seconds.
+- The picker pages through only the uploads not already in the gallery (grid, page count and menu alike). Menu options are numbered by grid position.
+- The image view's **Add to gallery**: pick a gallery (ones you're in that don't hold it yet). The image is added under its global name and opens in that gallery, where **Rename** names it there.
 
 ### `/image name:`
 - Autocomplete searches entry names across every gallery you can access, shown as `Gallery › name · uploader`. My uploads entries appear only in your own results.
@@ -248,8 +251,8 @@ Each step ends with something to try in Discord.
 | 2 | `/create` and `/galleries`: create, list and open a gallery (empty view) | Done |
 | 3 | `/upload`: form, metadata stripping, posting to the bot DM, database records, naming step, avatar emoji | [PR #3](https://github.com/gyoumi/discord-gallery/pull/3) |
 | 4 | Gallery view: 3×3 grid, paging, sort, URL freshness, "Image details…" menu (opens a read-only image view; step 5 adds its buttons) | [PR #4](https://github.com/gyoumi/discord-gallery/pull/4) |
-| 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | In review |
-| 6 | `/add`: pick from My uploads with per-gallery naming | |
+| 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | [PR #5](https://github.com/gyoumi/discord-gallery/pull/5) |
+| 6 | `/add`: pick from My uploads with per-gallery naming | In review |
 | 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | |
 | 8 | Post here: public gallery and image posts that anyone in the channel can browse | |
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |

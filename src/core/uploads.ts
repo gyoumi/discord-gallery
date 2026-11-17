@@ -13,15 +13,25 @@ export const UPLOAD_NOT_FOUND = "Those images aren't available any more.";
 /** Image IDs sort in creation order even within one millisecond, so a batch keeps its upload order. */
 export const newImageId = monotonicFactory();
 
-/** Shared galleries the user can upload to, most recently used first. `query` filters by name for autocomplete. */
-export async function uploadTargets(ex: Executor, userId: string, query = '', limit = 25) {
+/**
+ * Shared galleries the user can upload to, most recently used first. `query` filters by name for autocomplete;
+ * `withoutImageId` leaves out galleries that already hold that image.
+ */
+export async function uploadTargets(ex: Executor, userId: string, query = '', limit = 25, withoutImageId?: string) {
   const lastUsed = sql`greatest(${galleries.createdAt}, (select max(${galleryImages.addedAt}) from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id}))`;
   const escaped = query.replace(/[\\%_]/g, (c) => `\\${c}`);
+  const holdsImage = sql`exists (select 1 from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id} and ${galleryImages.imageId} = ${withoutImageId})`;
   return ex
     .select({ id: galleries.id, name: galleries.name })
     .from(galleries)
     .innerJoin(galleryMembers, and(eq(galleryMembers.galleryId, galleries.id), eq(galleryMembers.userId, userId)))
-    .where(and(eq(galleries.kind, 'shared'), query ? ilike(galleries.name, `%${escaped}%`) : undefined))
+    .where(
+      and(
+        eq(galleries.kind, 'shared'),
+        query ? ilike(galleries.name, `%${escaped}%`) : undefined,
+        withoutImageId ? sql`not ${holdsImage}` : undefined,
+      ),
+    )
     .orderBy(desc(lastUsed), asc(galleries.id))
     .limit(limit);
 }
@@ -143,7 +153,7 @@ export type NamedImage = {
 };
 
 /**
- * The naming step after `/upload`: writes each name to every entry the uploader made for the image.
+ * The naming step after `/upload`: writes each name to every entry this upload created (not ones added later with `/add`).
  * Galleries the uploader has since left keep the old name, since their entries are frozen.
  * One transaction, so a second submission for the same images can't interleave and split names across galleries.
  */
@@ -156,6 +166,25 @@ export async function nameUpload(
   return ex.transaction((tx) => nameUploadIn(tx, userId, messageId, names));
 }
 
+/**
+ * The entries `recordUpload` made for these images. They share the image's `created_at` (Postgres `now()` is fixed
+ * per transaction), so entries added later with `/add`, which have their own per-gallery names, are left out.
+ */
+const uploadEntries = (ex: Executor, userId: string, imageIds: string[]) =>
+  ex
+    .select({ imageId: galleryImages.imageId, galleryId: galleries.id, gallery: galleries.name, kind: galleries.kind })
+    .from(galleryImages)
+    .innerJoin(galleries, eq(galleries.id, galleryImages.galleryId))
+    .innerJoin(images, eq(images.id, galleryImages.imageId))
+    .where(
+      and(
+        inArray(galleryImages.imageId, imageIds),
+        eq(galleryImages.addedBy, userId),
+        eq(galleryImages.addedAt, images.createdAt),
+      ),
+    )
+    .orderBy(desc(sql`${galleries.kind} = 'uploads'`), asc(galleries.id));
+
 async function nameUploadIn(
   ex: Executor,
   userId: string,
@@ -164,14 +193,13 @@ async function nameUploadIn(
 ): Promise<NamedImage[]> {
   const batch = new Set((await uploadBatch(ex, userId, messageId)).map((b) => b.id));
   if (names.some((n) => !batch.has(n.imageId))) deny(UPLOAD_NOT_FOUND);
-  const entries = await ex
-    .select({ imageId: galleryImages.imageId, galleryId: galleries.id, gallery: galleries.name, kind: galleries.kind })
-    .from(galleryImages)
-    .innerJoin(galleries, eq(galleries.id, galleryImages.galleryId))
-    .where(and(inArray(galleryImages.imageId, names.map((n) => n.imageId)), eq(galleryImages.addedBy, userId)))
-    .orderBy(desc(sql`${galleries.kind} = 'uploads'`), asc(galleries.id));
+  const imageIds = names.map((n) => n.imageId);
   // Same lock order as `recordUpload`: My uploads first, then shared galleries by ID.
-  for (const galleryId of new Set(entries.map((e) => e.galleryId))) await lockGallery(ex, galleryId);
+  for (const galleryId of new Set((await uploadEntries(ex, userId, imageIds)).map((e) => e.galleryId))) {
+    await lockGallery(ex, galleryId);
+  }
+  // Read again under the locks, so an entry removed and re-added by `/add` meanwhile isn't renamed.
+  const entries = await uploadEntries(ex, userId, imageIds);
 
   const result: NamedImage[] = [];
   for (const { imageId, name: wanted } of names) {

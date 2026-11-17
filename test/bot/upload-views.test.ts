@@ -55,6 +55,7 @@ describe('uploadResultView', () => {
     const nodes = walk(uploadResultView(summary(10)).components as Node[]);
     const gallery = nodes.find((n) => n.type === ComponentType.MediaGallery)!;
     expect(gallery.items!.map((i) => i.description).slice(0, 2)).toEqual(['1 · photo 1', '2 · photo 2']);
+    expect(nodes.find((n) => n.type === ComponentType.TextDisplay)!.content).toContain('\n-# Numbered left to right, top to bottom.');
     const buttons = nodes.filter((n) => n.type === ComponentType.Button);
     expect(buttons.map((b) => b.label)).toEqual(['Name images 1–5', 'Name images 6–10']);
     expect(buttons.every((b) => b.custom_id!.length <= 100)).toBe(true);

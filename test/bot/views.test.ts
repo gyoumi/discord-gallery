@@ -5,6 +5,7 @@ import type { GallerySummary } from '../../src/core/galleries.js';
 import type { GalleryAccess } from '../../src/core/permissions.js';
 import { galleryListView, galleryView, ids } from '../../src/bot/views/galleries.js';
 import { avatarUrl, deleteConfirmView, entryView, ids as imageIds } from '../../src/bot/views/image.js';
+import { addedView, addNamingForm, ids as addIds, imageTargetsView, pickerView } from '../../src/bot/views/add.js';
 import type { View } from '../../src/bot/ui.js';
 
 type Node = { type: number; components?: Node[]; content?: string; custom_id?: string; options?: { label: string }[] };
@@ -152,6 +153,7 @@ describe('galleryView', () => {
   it('shows the name and the empty state, with no buttons', () => {
     const v = galleryView({ access: access(), page: pageOf([]), sort: 'newest', urls: [], notice: 'Created.' });
     expect(textOf(v)).toMatch(/^Created\.\n## Kyoto\\_trip\n-# No images yet/);
+    expect(textOf(v)).not.toContain('Numbered');
     expect(buttonsOf(v)).toHaveLength(0);
   });
 
@@ -163,7 +165,7 @@ describe('galleryView', () => {
     });
     const nodes = walk(v);
     expect(nodes.length).toBeLessThanOrEqual(40);
-    expect(textOf(v)).toContain('-# Page 2 of 7 · Newest first');
+    expect(textOf(v)).toContain('-# Page 2 of 7 · Newest first\n-# Numbered left to right, top to bottom.');
     expect(gridOf(v)).toHaveLength(9);
     const customIds = nodes.flatMap((n) => (n.custom_id ? [n.custom_id] : []));
     expect(new Set(customIds).size).toBe(customIds.length);
@@ -256,12 +258,13 @@ describe('entryView', () => {
 
   it('gives the uploader every action, other members only Remove, and My uploads no Remove', () => {
     const labels = (v: View) => buttonsOf(v).map((b) => b.label);
-    expect(labels(show(UPLOADER))).toEqual(['Rename', 'Edit caption', 'Remove from gallery', 'Delete everywhere']);
+    expect(labels(show(UPLOADER))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Remove from gallery', 'Delete everywhere']);
     expect(labels(show('someone-else', { role: 'owner' }))).toEqual(['Remove from gallery']);
-    expect(labels(show(UPLOADER, { kind: 'uploads', role: 'owner' }))).toEqual(['Rename', 'Edit caption', 'Delete everywhere']);
+    expect(labels(show(UPLOADER, { kind: 'uploads', role: 'owner' }))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Delete everywhere']);
     expect(buttonsOf(show(UPLOADER)).map((b) => b.custom_id)).toEqual([
       imageIds.rename(GALLERY_ID, entry(1).imageId),
       imageIds.caption(GALLERY_ID, entry(1).imageId),
+      imageIds.addTo(GALLERY_ID, entry(1).imageId),
       imageIds.remove(GALLERY_ID, entry(1).imageId),
       imageIds.delete(GALLERY_ID, entry(1).imageId),
     ]);
@@ -285,5 +288,72 @@ describe('entryView', () => {
   it('uses the default avatar for users without one', () => {
     expect(avatarUrl('81431674457436160', null)).toMatch(/^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/[0-5]\.png$/);
     expect(avatarUrl('1', 'abc')).toBe('https://cdn.discordapp.com/avatars/1/abc.png?size=128');
+  });
+});
+
+describe('/add views', () => {
+  const target = { id: GALLERY_ID, name: 'Kyoto_trip' };
+  const picker = (entries: Entry[], hasUploads = true, page = pageOf(entries)) =>
+    pickerView({ target, page, urls: entries.map((e) => `https://cdn/${e.filename}`), hasUploads });
+  type Select = { custom_id: string; min_values: number; max_values: number; options: Option[] };
+  const selectOf = (v: View) => walk(v).find((n) => n.type === ComponentType.StringSelect) as unknown as Select | undefined;
+
+  it('offers every image on the page, numbered by grid position, and says how the numbers run', () => {
+    const entries = Array.from({ length: 9 }, (_, i) => entry(i + 1));
+    const v = picker(entries, true, pageOf(entries, 2, 3, 20));
+    expect(gridOf(v)).toHaveLength(9);
+    const s = selectOf(v)!;
+    expect(s).toMatchObject({ custom_id: addIds.picked(GALLERY_ID), min_values: 1, max_values: 9 });
+    expect(s.options.map((o) => o.label)).toEqual(entries.map((_, i) => `${i + 1} · Photo ${i + 1}`));
+    expect(textOf(v)).toContain("-# From My uploads that aren't here yet · Page 2 of 3\n-# Numbered left to right, top to bottom.");
+    expect(buttonsOf(v).map((b) => [b.label, !!b.disabled])).toEqual([['◀', false], ['2 / 3', true], ['▶', false]]);
+    expect(buttonsOf(v)[0]!.custom_id).toBe(addIds.pick(GALLERY_ID, 1));
+  });
+
+  it('tells apart an empty My uploads from one that is all in the gallery already', () => {
+    expect(textOf(picker([], true))).toContain('Everything in My uploads is already in Kyoto\\_trip.');
+    expect(textOf(picker([], false))).toContain('Nothing in My uploads yet.');
+    expect(selectOf(picker([]))).toBeUndefined();
+    expect(buttonsOf(picker([])).map((b) => b.custom_id)).toEqual([addIds.uploadNew(GALLERY_ID)]);
+  });
+
+  it('offers one naming button per 5 images, plus Add more and Open gallery, all within custom_id limits', () => {
+    const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: 'x.jpg' }));
+    const batch = '1794873600123456';
+    const v = addedView({ target, batch, images, clashes: [{ imageId: images[2]!.imageId, name: 'Photo 3-2' }], already: 2 });
+    expect(textOf(v)).toContain('## Added 7 images to Kyoto\\_trip\n1. Photo 1');
+    expect(textOf(v)).toContain('-# Image 3 is called Photo 3\\-2 (name taken).\n-# 2 images were already there.');
+    const buttons = buttonsOf(v);
+    expect(buttons.map((b) => b.label)).toEqual(['Name images 1–5', 'Name images 6–7', 'Add more', 'Open gallery']);
+    expect(buttons[1]!.custom_id).toBe(addIds.name(GALLERY_ID, batch, 7, 5));
+    for (const b of buttons) expect(b.custom_id.length).toBeLessThanOrEqual(100);
+  });
+
+  it('notes when removals since the list was shown changed its numbers', () => {
+    const images = [{ imageId: entry(2).imageId, name: 'Photo 2', originalFilename: 'x.jpg' }];
+    const v = addedView({ target, batch: '1', images, clashes: [], renumbered: true });
+    expect(textOf(v)).toContain('-# Some of these were removed from Kyoto\\_trip, so the numbers changed.');
+    expect(buttonsOf(v)[0]).toMatchObject({ label: 'Name image 1', custom_id: addIds.name(GALLERY_ID, '1', 1, 0) });
+  });
+
+  it('prefills the naming form with the current names, five at a time', () => {
+    const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: `IMG_${i + 1}.jpg` }));
+    const form = addNamingForm(GALLERY_ID, '1', 5, images);
+    expect(form.title).toBe('Name images 6–7');
+    expect(form.custom_id).toBe(addIds.name(GALLERY_ID, '1', 7, 5));
+    const fields = form.components as unknown as { label: string; component: { custom_id: string; value: string } }[];
+    expect(fields.map((f) => [f.label, f.component.custom_id, f.component.value])).toEqual([
+      ['Image 6', images[5]!.imageId, 'Photo 6'],
+      ['Image 7', images[6]!.imageId, 'Photo 7'],
+    ]);
+  });
+
+  it('explains when the image is already in every gallery', () => {
+    const v = imageTargetsView(GALLERY_ID, entry(1).imageId, 'Photo 1', []);
+    expect(textOf(v)).toContain("It's already in every gallery you're in");
+    expect(buttonsOf(v).map((b) => b.custom_id)).toEqual([imageIds.view(GALLERY_ID, entry(1).imageId)]);
+    const pick = imageTargetsView(GALLERY_ID, entry(1).imageId, 'Photo 1', [{ id: 'G2', name: 'Osaka' }]);
+    expect(textOf(pick)).toContain('It goes in under its My uploads name.');
+    expect(selectOf(pick)).toMatchObject({ custom_id: addIds.imageTarget(GALLERY_ID, entry(1).imageId), options: [{ label: 'Osaka', value: 'G2' }] });
   });
 });

@@ -60,9 +60,15 @@ export type Page = { entries: Entry[]; page: number; pages: number; total: numbe
 /**
  * One page of a gallery. Callers check access first. Out-of-range pages are clamped, so stale buttons still work.
  * The count and the page come from one snapshot, so a removal in between can't leave an empty page.
+ * `notInGalleryId` leaves out images that gallery already holds.
  */
-export async function galleryPage(ex: Executor, galleryId: string, page: number, sort: Sort): Promise<Page> {
-  const live = and(eq(galleryImages.galleryId, galleryId), eq(images.status, 'ok'));
+export async function galleryPage(ex: Executor, galleryId: string, page: number, sort: Sort, notInGalleryId?: string): Promise<Page> {
+  const elsewhere = sql`exists (select 1 from ${galleryImages} other where other.gallery_id = ${notInGalleryId} and other.image_id = ${galleryImages.imageId})`;
+  const live = and(
+    eq(galleryImages.galleryId, galleryId),
+    eq(images.status, 'ok'),
+    notInGalleryId ? sql`not ${elsewhere}` : undefined,
+  );
   return ex.transaction(
     async (tx) => {
       const [count] = await tx
