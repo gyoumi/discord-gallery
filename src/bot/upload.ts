@@ -241,6 +241,9 @@ function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
 
 async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
   if (!(await needsAvatarEmoji(db, user.id))) return;
+  // Gateway updates mutate the cached User, so read the hash and URL together (same tick) and record that hash:
+  // an avatar change mid-refresh then leaves the emoji marked stale rather than current.
+  const avatar = user.avatar;
   const res = await fetch(user.displayAvatarURL({ extension: 'png', size: 128, forceStatic: true }));
   if (!res.ok || !(res.headers.get('content-type') ?? '').startsWith('image/')) {
     throw new Error(`avatar download failed: HTTP ${res.status} ${res.headers.get('content-type')}`);
@@ -250,7 +253,7 @@ async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
   const emojis = client.application!.emojis;
   for (const old of (await emojis.fetch()).filter((e) => e.name === name).values()) await old.delete();
   const emoji = await emojis.create({ attachment: png, name });
-  await setAvatarEmoji(db, user.id, emoji.id, user.avatar);
+  await setAvatarEmoji(db, user.id, emoji.id, avatar);
 }
 
 /** Discord can finish content scanning after the message is sent, and reports it as an edit. */
