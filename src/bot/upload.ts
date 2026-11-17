@@ -215,11 +215,22 @@ const submitNames: ModalHandler = {
 export const uploadComponents: ComponentHandler[] = [openNamingForm];
 export const uploadModals: ModalHandler[] = [submitUpload, submitNames];
 
+const emojiRefreshes = new Map<string, Promise<void>>();
+
 /**
  * Makes the `u_<userId>` app emoji used to show who uploaded what. Runs after uploads, never while viewing, because
- * emoji routes are tightly rate limited.
+ * emoji routes are tightly rate limited. One refresh per user at a time, so concurrent uploads can't each create an
+ * emoji and orphan one of them.
  */
-async function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
+function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
+  const running = emojiRefreshes.get(user.id);
+  if (running) return running;
+  const refresh = replaceAvatarEmoji(client, user).finally(() => emojiRefreshes.delete(user.id));
+  emojiRefreshes.set(user.id, refresh);
+  return refresh;
+}
+
+async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
   if (!(await needsAvatarEmoji(db, user.id))) return;
   const res = await fetch(user.displayAvatarURL({ extension: 'png', size: 128, forceStatic: true }));
   if (!res.ok || !(res.headers.get('content-type') ?? '').startsWith('image/')) {

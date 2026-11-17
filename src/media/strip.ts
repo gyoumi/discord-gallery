@@ -366,8 +366,14 @@ function buildMpf(entries: MpfEntry[]): Buffer {
 const MPF_PLACEHOLDER = Symbol('mpf');
 type Chunk = Buffer | typeof MPF_PLACEHOLDER;
 
+/** The JFIF header without its thumbnail. Other APP0 segments (JFXX thumbnail extensions) are dropped. */
+function jfifWithoutThumbnail(p: JpegPart): Buffer | null {
+  const payload = p.payload!;
+  if (payload.length < 12 || payload.toString('latin1', 0, 5) !== 'JFIF\0') return null;
+  return appSegment(0xe0, Buffer.concat([payload.subarray(0, 12), Buffer.from([0, 0])]));
+}
+
 function keepSegment(p: JpegPart): boolean {
-  if (p.marker === 0xe0) return true; // JFIF
   if (p.marker === 0xee) return true; // Adobe colour transform
   if (p.marker === 0xe2) {
     const id = p.payload!.toString('latin1', 0, 28);
@@ -397,6 +403,9 @@ function rebuildJpeg(
       if (cleaned) out.push(appSegment(0xe1, Buffer.from(XMP_HEADER + cleaned, 'utf8')));
     } else if (isMpf(p)) {
       if (mpf) out.push(MPF_PLACEHOLDER);
+    } else if (p.marker === 0xe0) {
+      const jfif = jfifWithoutThumbnail(p);
+      if (jfif) out.push(jfif);
     } else if (p.marker >= 0xe0 && p.marker <= 0xef) {
       if (keepSegment(p)) out.push(p.raw);
     } else if (p.marker !== 0xfe) out.push(p.raw);

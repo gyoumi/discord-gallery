@@ -162,6 +162,18 @@ describe('naming step', () => {
     expect((await names(osaka.id)).get(file.id)!.name).toBe('Sunset');
   });
 
+  it('applies concurrent naming submissions one at a time, so every gallery ends up with the same name', async () => {
+    const { olive, kyoto, osaka } = await scene();
+    const file = posted('IMG_9.jpg');
+    await upload(olive.id, [file], [kyoto.id, osaka.id]);
+    const submissions = ['Lantern', 'Bridge', 'Lantern', 'Bridge'].map((name) =>
+      nameUpload(db, olive.id, `msg-${file.id}`, [{ imageId: file.id, name }]),
+    );
+    expect((await Promise.allSettled(submissions)).filter((r) => r.status === 'rejected')).toEqual([]);
+    const final = await Promise.all([olive.uploadsGalleryId, kyoto.id, osaka.id].map(async (g) => (await names(g)).get(file.id)!.name));
+    expect(new Set(final).size).toBe(1);
+  });
+
   it('reports a gallery whose name differs from the global name', async () => {
     const { olive, kyoto } = await scene();
     await upload(olive.id, [posted('Pagoda.jpg')], [kyoto.id]);

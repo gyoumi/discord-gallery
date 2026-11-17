@@ -145,8 +145,18 @@ export type NamedImage = {
 /**
  * The naming step after `/upload`: writes each name to every entry the uploader made for the image.
  * Galleries the uploader has since left keep the old name, since their entries are frozen.
+ * One transaction, so a second submission for the same images can't interleave and split names across galleries.
  */
 export async function nameUpload(
+  ex: Executor,
+  userId: string,
+  messageId: string,
+  names: { imageId: string; name: string }[],
+): Promise<NamedImage[]> {
+  return ex.transaction((tx) => nameUploadIn(tx, userId, messageId, names));
+}
+
+async function nameUploadIn(
   ex: Executor,
   userId: string,
   messageId: string,
@@ -160,6 +170,8 @@ export async function nameUpload(
     .innerJoin(galleries, eq(galleries.id, galleryImages.galleryId))
     .where(and(inArray(galleryImages.imageId, names.map((n) => n.imageId)), eq(galleryImages.addedBy, userId)))
     .orderBy(desc(sql`${galleries.kind} = 'uploads'`), asc(galleries.id));
+  // Same lock order as `recordUpload`: My uploads first, then shared galleries by ID.
+  for (const galleryId of new Set(entries.map((e) => e.galleryId))) await lockGallery(ex, galleryId);
 
   const result: NamedImage[] = [];
   for (const { imageId, name: wanted } of names) {

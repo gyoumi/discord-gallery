@@ -11,7 +11,33 @@ const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const XMP_FRAME_NS = new Set([META_NS, RDF_NS]);
 const NS_DECLARATION = /xmlns(?::[\w.-]+)?\s*=\s*(["'])(.*?)\1/g;
 // The wrapper carries attributes like x:xmptk; the RDF block holds the properties and can appear without a wrapper.
-const XMP_PACKET = /<([\w.-]+):xmpmeta\b(?:[^>]*?\/>|[\s\S]*?<\/\1:xmpmeta>)|<([\w.-]+):RDF\b[\s\S]*?<\/\2:RDF>/g;
+const XMP_OPENING = /<([\w.-]+):(xmpmeta|RDF)(?![\w.-])/g;
+
+/**
+ * XMP packets in the raw bytes, in one forward pass. A packet whose closing tag is missing makes the result null:
+ * it can't be inspected, and searching on from every later opening would take quadratic time.
+ */
+function xmpPackets(raw: string): string[] | null {
+  const packets: string[] = [];
+  XMP_OPENING.lastIndex = 0;
+  for (let m; (m = XMP_OPENING.exec(raw)); ) {
+    const [, prefix, kind] = m;
+    let end = -1;
+    if (kind === 'xmpmeta') {
+      const tagEnd = raw.indexOf('>', m.index);
+      if (tagEnd !== -1 && raw[tagEnd - 1] === '/') end = tagEnd + 1;
+    }
+    if (end === -1) {
+      const close = `</${prefix}:${kind}>`;
+      const at = raw.indexOf(close, m.index);
+      if (at === -1) return null;
+      end = at + close.length;
+    }
+    packets.push(raw.slice(m.index, end));
+    XMP_OPENING.lastIndex = end;
+  }
+  return packets;
+}
 // The only non-HDR names an XMP packet needs: its wrapper and RDF structure.
 const STRUCTURE = new Set([`${META_NS}xmpmeta`, ...['RDF', 'Description', 'Seq', 'Bag', 'Alt', 'li'].map((n) => RDF_NS + n)]);
 
@@ -82,9 +108,10 @@ async function exifProblems(tiff: Buffer, allowed: ReadonlySet<string>): Promise
 function heifItemProblems(buf: Buffer, items: HeifItem[]): string[] {
   const problems: string[] = [];
   if (items.some((item) => item.name.trim())) problems.push('HEIF item names');
+  if (items.some((item) => item.uriType?.trim())) problems.push('HEIF item URIs');
   for (const item of items) {
     if (isOtherMetadataItem(item) && heifItemBytes(buf, item).some((b) => b !== 0)) {
-      problems.push(`HEIF ${item.contentType ?? item.type} item`);
+      problems.push(`HEIF ${item.contentType ?? item.type.trim()} item`);
     }
   }
   return problems;
@@ -100,14 +127,22 @@ function heifExifBlocks(buf: Buffer, items: HeifItem[]): Buffer[] {
     });
 }
 
-function jpegHasComment(buf: Buffer): boolean {
+/** Comments and APP0 thumbnails (JFIF thumbnail pixels, JFXX extensions) in the header segments. */
+function jpegSegmentProblems(buf: Buffer): string[] {
+  const problems: string[] = [];
   for (let i = 2; i + 4 <= buf.length && buf[i] === 0xff; ) {
     const marker = buf[i + 1]!;
-    if (marker === 0xda || marker === 0xd9) return false;
-    if (marker === 0xfe) return true;
-    i += 2 + buf.readUInt16BE(i + 2);
+    if (marker === 0xda || marker === 0xd9) break;
+    const length = buf.readUInt16BE(i + 2);
+    if (marker === 0xfe) problems.push('a JPEG comment');
+    if (marker === 0xe0) {
+      const payload = buf.subarray(i + 4, i + 2 + length);
+      const jfif = payload.toString('latin1', 0, 5) === 'JFIF\0';
+      if (!jfif || payload.length > 14 || (payload.length >= 14 && (payload[12] || payload[13]))) problems.push('a JPEG thumbnail');
+    }
+    i += 2 + length;
   }
-  return false;
+  return problems;
 }
 
 /**
@@ -149,7 +184,9 @@ export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
   // skips. Any packet without the usual wrapper still declares its namespaces, which the second scan checks.
   const raw = buf.toString('latin1');
   let rdfInspected = 0;
-  for (const [packet] of raw.matchAll(XMP_PACKET)) {
+  const packets = xmpPackets(raw);
+  if (!packets) problems.push('XMP that could not be read');
+  for (const packet of packets ?? []) {
     problems.push(...xmpPacketProblems(packet));
     rdfInspected += packet.split(RDF_NS).length - 1;
   }
@@ -160,7 +197,7 @@ export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
   }
   if (format === 'jpeg') {
     if (buf.includes('Photoshop 3.0')) problems.push('IPTC');
-    if (jpegHasComment(buf)) problems.push('a JPEG comment');
+    problems.push(...jpegSegmentProblems(buf));
   }
   return [...new Set(problems)];
 }

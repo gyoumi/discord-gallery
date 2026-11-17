@@ -24,11 +24,11 @@ const u32 = (n: number) => {
 const HEIC_FTYP = box('ftyp', Buffer.from('heic\0\0\0\0mif1heic', 'latin1'));
 
 /** A minimal HEIC whose first item is primary, with each item's data in `mdat`. Not decodable, like real HEIC here. */
-function craftedHeic(items: { type: string; name: string; contentType?: string; data: Buffer }[]) {
+function craftedHeic(items: { type: string; name: string; contentType?: string; uriType?: string; data: Buffer }[]) {
   const cstr = (s: string) => Buffer.from(`${s}\0`, 'utf8');
   const infes = items.map((item, i) =>
     box('infe', Buffer.from([2, 0, 0, 0]), u16(i + 1), u16(0), Buffer.from(item.type, 'latin1'), cstr(item.name),
-      item.contentType ? cstr(item.contentType) : Buffer.alloc(0)),
+      item.contentType ? cstr(item.contentType) : Buffer.alloc(0), item.uriType ? cstr(item.uriType) : Buffer.alloc(0)),
   );
   const meta = (offsets: number[]) =>
     box('meta', Buffer.alloc(4),
@@ -92,6 +92,14 @@ describe('leftoverMetadata', () => {
     expect(await leftoverMetadata(insertAfterSoi(data, [app1(bare)]))).toEqual(['XMP tool']);
     const unclosed = '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description tool="x"/>';
     expect(await leftoverMetadata(insertAfterSoi(data, [app1(unclosed)]))).toEqual(['XMP that could not be read']);
+  });
+
+  it('rejects unterminated XMP in linear time', async () => {
+    const { data } = await prepareImage(await phoneJpeg(upright, 1));
+    const openings = Buffer.from('<a:RDF '.repeat(300_000), 'latin1');
+    const started = performance.now();
+    expect(await leftoverMetadata(Buffer.concat([data, openings]))).toContain('XMP that could not be read');
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it('rejects files the image library cannot read', async () => {
@@ -180,15 +188,37 @@ describe('prepareImage', () => {
       { type: 'hvc1', name: 'IMG_1234.HEIC', data: Buffer.from('PIXELS') },
       { type: 'mime', name: '', contentType: 'application/x-iptc', data: Buffer.from('PRIVATE-BYLINE Olive, Kyoto') },
       { type: 'mime', name: 'xmp', contentType: 'application/rdf+xml', data: Buffer.from(EMPTY_XMP) },
+      { type: 'uri ', name: '', uriType: 'https://example.com/PRIVATE-ALBUM', data: Buffer.from('x') },
     ]);
-    expect(await leftoverMetadata(heic)).toEqual(['HEIF item names', 'HEIF application/x-iptc item']);
+    expect(await leftoverMetadata(heic)).toEqual([
+      'HEIF item names', 'HEIF item URIs', 'HEIF application/x-iptc item', 'HEIF uri item',
+    ]);
     const { data, ext } = await prepareImage(heic);
     expect(ext).toBe('heic');
     expect(await leftoverMetadata(data)).toEqual([]);
     expect(data.includes('IMG_1234')).toBe(false);
     expect(data.includes('PRIVATE')).toBe(false);
     expect(data.includes('PIXELS')).toBe(true);
-    expect(readHeifItems(data).map((i) => i.contentType ?? i.type)).toEqual(['hvc1', 'application/x-iptc', 'application/rdf+xml']);
+    expect(readHeifItems(data).map((i) => i.contentType ?? i.type)).toEqual(['hvc1', 'application/x-iptc', 'application/rdf+xml', 'uri ']);
+  });
+
+  it('bounds the HEIF brand scan by the bytes present, whatever size the ftyp box claims', async () => {
+    const lying = Buffer.concat([u32(0xffffffff), Buffer.from('ftypisomxxxx', 'latin1'), Buffer.alloc(8)]);
+    const started = performance.now();
+    await expect(prepareImage(lying)).rejects.toThrow(Rejected);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it('removes JFIF and JFXX thumbnails, and flags any left behind', async () => {
+    const original = await phoneJpeg(upright, 1);
+    const thumb = Buffer.from('THUMB-PIXELS');
+    const jfif = jpegSegment(0xe0, Buffer.concat([Buffer.from('JFIF\0\x01\x02\0\0\x01\0\x01', 'latin1'), Buffer.from([2, 2]), thumb]));
+    const jfxx = jpegSegment(0xe0, Buffer.concat([Buffer.from('JFXX\0\x10', 'latin1'), thumb]));
+    const withThumbs = insertAfterSoi(original, [jfif, jfxx]);
+    const { data } = await prepareImage(withThumbs);
+    expect(data.includes('THUMB')).toBe(false);
+    expect(await leftoverMetadata(data)).toEqual([]);
+    expect(await leftoverMetadata(insertAfterSoi(data, [jfxx]))).toContain('a JPEG thumbnail');
   });
 
   it('rejects images it cannot parse instead of posting them unstripped', async () => {

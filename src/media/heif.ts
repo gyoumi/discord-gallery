@@ -12,6 +12,9 @@ export type HeifItem = {
   /** `item_name` from the `infe` box: free text that some writers fill with the original filename. */
   name: string;
   nameRange: Extent;
+  /** `item_uri_type` of a `uri ` item, which sits in the header rather than the item data. */
+  uriType?: string;
+  uriTypeRange?: Extent;
   contentType?: string;
   contentEncoding?: string;
   extents: Extent[];
@@ -19,9 +22,10 @@ export type HeifItem = {
 
 export function isHeifImage(buf: Buffer): boolean {
   if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return false;
-  const size = buf.readUInt32BE(0);
+  // The declared box size is untrusted; never scan past the bytes we actually have.
+  const end = Math.min(buf.readUInt32BE(0), buf.length);
   const brands = [buf.toString('latin1', 8, 12)];
-  for (let i = 16; i + 4 <= size; i += 4) brands.push(buf.toString('latin1', i, i + 4));
+  for (let i = 16; i + 4 <= end; i += 4) brands.push(buf.toString('latin1', i, i + 4));
   return brands.some((b) => IMAGE_BRANDS.has(b));
 }
 
@@ -71,6 +75,11 @@ function parseIinf(buf: Buffer, box: Box) {
     const name = cString(buf, at, infe.end);
     const nameLength = Buffer.byteLength(name.value);
     const item: Omit<HeifItem, 'extents'> = { id, type, name: name.value, nameRange: { start: at, length: nameLength } };
+    if (type === 'uri ') {
+      const uriType = cString(buf, name.next, infe.end);
+      item.uriType = uriType.value;
+      item.uriTypeRange = { start: name.next, length: Buffer.byteLength(uriType.value) };
+    }
     if (type === 'mime') {
       const contentType = cString(buf, name.next, infe.end);
       item.contentType = contentType.value;
@@ -190,14 +199,14 @@ export function heifHasGainMap(buf: Buffer): string | null {
 }
 
 /**
- * Replaces Exif items with `tiff`, XMP items with HDR-only XMP, other metadata items with zeros, and item names with
- * spaces, keeping every byte offset.
+ * Replaces Exif items with `tiff`, XMP items with HDR-only XMP, other metadata items with zeros, and item names and
+ * URI types with spaces, keeping every byte offset.
  */
 export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
   const out = Buffer.from(buf);
   for (const item of readHeifItems(buf)) {
     // Spaces, not NULs: the name is NUL-terminated and a MIME item's content type follows it.
-    out.fill(0x20, item.nameRange.start, item.nameRange.start + item.nameRange.length);
+    for (const range of [item.nameRange, item.uriTypeRange]) if (range) out.fill(0x20, range.start, range.start + range.length);
     const length = item.extents.reduce((sum, e) => sum + e.length, 0);
     if (!length) continue;
     if (item.type === 'Exif') {
