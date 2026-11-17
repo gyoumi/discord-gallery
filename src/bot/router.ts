@@ -38,7 +38,10 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
   } else if (interaction.isModalSubmit()) {
     const [prefix, ...args] = interaction.customId.split(':');
     const handler = modalsByPrefix.get(prefix!);
-    if (handler) run = () => handler.run(interaction, args);
+    if (handler) {
+      run = () => handler.run(interaction, args);
+      defer = handler.defer ?? 'reply';
+    }
   }
   // Ignore interactions this bot doesn't own, so another process on the same app can answer them.
   if (!run || !interaction.isRepliable()) return;
@@ -47,7 +50,8 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     // Acknowledge within Discord's 3 seconds before any database work; handlers then edit this response.
     // Form openers skip this and the user record update, which their form's submission does instead.
     if (defer !== 'form') {
-      if (defer === 'update' && interaction.isMessageComponent()) await interaction.deferUpdate();
+      const fromMessage = interaction.isMessageComponent() || (interaction.isModalSubmit() && interaction.isFromMessage());
+      if (defer === 'update' && fromMessage) await interaction.deferUpdate();
       else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const { user } = interaction;
       await ensureUser(db, { id: user.id, displayName: user.globalName ?? user.username, avatarHash: user.avatar });

@@ -26,9 +26,11 @@ export type ComponentHandler = {
   run(interaction: MessageComponentInteraction, args: string[]): Promise<void>;
 };
 
-/** Same as ComponentHandler, for form submissions. The router always opens a private reply first. */
+/** Same as ComponentHandler, for form submissions. `'update'` edits the message whose button opened the form. */
 export type ModalHandler = {
   prefix: string;
+  /** Defaults to `'reply'`. */
+  defer?: 'reply' | 'update';
   run(interaction: ModalSubmitInteraction, args: string[]): Promise<void>;
 };
 
