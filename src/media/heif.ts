@@ -163,32 +163,51 @@ const METADATA_ITEMS = new Set(['Exif', 'mime', 'uri ']);
 const TOP_KEEP = new Set(['ftyp', 'meta', 'mdat', 'moov']);
 const META_KEEP = new Set(['hdlr', 'pitm', 'iloc', 'iinf', 'iref', 'iprp', 'idat', 'dinf', 'grpl']);
 
+const SEQUENCE_CONTAINERS = new Set(['trak', 'mdia', 'minf', 'edts']);
+const TIMED_HEADERS = new Set(['mvhd', 'tkhd', 'mdhd']);
+export type HeifRange = { label: string; start: number; end: number; zero?: boolean };
+
 /**
  * Byte ranges that can hold free-form data but aren't items: boxes outside the allowlists, any `meta` after the first,
- * the `hdlr` name, `udes` user descriptions
- * (name, description, tags), and `udta` user data in image sequences (which can hold a location). Stripping blanks
- * them in place and verification checks they're blank.
+ * the `hdlr` name, `udes` user descriptions (name, description, tags), data reference URLs, and in image sequences
+ * user data (which can hold a location), nested meta and creation times. Stripping blanks them in place (`zero`
+ * ranges with zeros) and verification checks they're blank.
  */
-export function heifFreeformRanges(buf: Buffer): { label: string; start: number; end: number }[] {
-  const ranges: { label: string; start: number; end: number }[] = [];
+export function heifFreeformRanges(buf: Buffer): HeifRange[] {
+  const ranges: HeifRange[] = [];
   const drop = (b: Box, start = b.body) => ranges.push({ label: `HEIF ${b.type.trim()} box`, start, end: b.end });
-  const userData = (parent: Box) => {
+  // `url `/`urn ` entries name where external data lives; self-contained ones hold nothing after their flags.
+  const dataReferences = (dinf: Box) => {
+    for (const dref of boxes(buf, dinf.body, dinf.end)) {
+      if (dref.type !== 'dref') continue;
+      for (const entry of boxes(buf, dref.body + 8, dref.end)) drop(entry, entry.body + 4);
+    }
+  };
+  // Image sequences: user data and nested meta can hold anything, and movie, track and media headers carry the
+  // creation and modification times (version 1: two 64-bit fields, else two 32-bit) after version and flags.
+  const sequence = (parent: Box) => {
     for (const b of boxes(buf, parent.body, parent.end)) {
-      if (b.type === 'udta') drop(b);
-      else if (b.type === 'trak') userData(b);
+      if (b.type === 'udta' || b.type === 'meta') drop(b);
+      else if (SEQUENCE_CONTAINERS.has(b.type)) sequence(b);
+      else if (b.type === 'dinf') dataReferences(b);
+      else if (TIMED_HEADERS.has(b.type)) {
+        const timesEnd = b.body + 4 + (buf[b.body] === 1 ? 16 : 8);
+        ranges.push({ label: `HEIF ${b.type} times`, start: b.body + 4, end: timesEnd, zero: true });
+      }
     }
   };
   let metaSeen = false;
   for (const top of boxes(buf, 0, buf.length)) {
     // Items are read from the first `meta` only, so any other one is metadata nothing would strip or check.
     if (!TOP_KEEP.has(top.type) || (top.type === 'meta' && metaSeen)) drop(top);
-    else if (top.type === 'moov') userData(top);
+    else if (top.type === 'moov') sequence(top);
     else if (top.type === 'meta') {
       metaSeen = true;
       for (const child of boxes(buf, top.body + 4, top.end)) {
         if (!META_KEEP.has(child.type)) drop(child);
         // The handler's free-text name (often the writing software) follows version, pre_defined, type and reserved.
         else if (child.type === 'hdlr' && child.body + 24 < child.end) drop(child, child.body + 24);
+        else if (child.type === 'dinf') dataReferences(child);
         else if (child.type === 'iprp') {
           for (const ipco of boxes(buf, child.body, child.end)) {
             if (ipco.type !== 'ipco') continue;
@@ -273,6 +292,9 @@ export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
       writeItem(out, item, Buffer.alloc(length));
     }
   }
-  for (const { start, end } of heifFreeformRanges(buf)) blankRange(out, start, end);
+  for (const { start, end, zero } of heifFreeformRanges(buf)) {
+    if (zero) out.fill(0, start, end);
+    else blankRange(out, start, end);
+  }
   return out;
 }

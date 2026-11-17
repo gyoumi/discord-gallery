@@ -242,6 +242,28 @@ describe('prepareImage', () => {
     expect(data.includes(Buffer.from('pict', 'latin1'))).toBe(true);
   });
 
+  it('blanks image sequence timestamps, user data, nested meta and data reference URLs', async () => {
+    const taken = u32(0xe5a1b2c3); // seconds since 1904, as movie headers count
+    const header = (type: string, version: number) =>
+      box(type, Buffer.from([version, 0, 0, 0]), ...(version === 1 ? [u32(0), taken, u32(0), taken] : [taken, taken]), Buffer.alloc(20, 1));
+    const url = box('url ', Buffer.from([0, 0, 0, 0]), Buffer.from('file:///Users/isaac/PRIVATE-FOLDER/\0', 'latin1'));
+    const moov = box('moov',
+      header('mvhd', 0),
+      box('udta', box('\xa9xyz', Buffer.from('+35.0394+135.7292/', 'latin1'))),
+      box('trak',
+        header('tkhd', 0),
+        box('meta', Buffer.alloc(4), box('xml ', Buffer.alloc(4), Buffer.from('<PRIVATE-NESTED/>'))),
+        box('mdia', header('mdhd', 1), box('minf', box('dinf', box('dref', Buffer.alloc(4), u32(1), url))))));
+    const heic = Buffer.concat([craftedHeic([{ type: 'hvc1', name: '', data: Buffer.from('PIXELS') }]), moov]);
+    expect(await leftoverMetadata(heic)).toEqual(expect.arrayContaining([
+      'HEIF mvhd times', 'HEIF udta box', 'HEIF tkhd times', 'HEIF meta box', 'HEIF mdhd times', 'HEIF url box',
+    ]));
+    const { data } = await prepareImage(heic);
+    expect(await leftoverMetadata(data)).toEqual([]);
+    expect(data.length).toBe(heic.length);
+    for (const leak of ['PRIVATE', '135.7292', taken]) expect(data.includes(leak)).toBe(false);
+  });
+
   it('bounds the HEIF brand scan by the bytes present, whatever size the ftyp box claims', async () => {
     const lying = Buffer.concat([u32(0xffffffff), Buffer.from('ftypisomxxxx', 'latin1'), Buffer.alloc(8)]);
     const started = performance.now();

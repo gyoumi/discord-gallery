@@ -154,7 +154,9 @@ function heifItemProblems(buf: Buffer, items: HeifItem[]): string[] {
       problems.push(`HEIF ${item.contentType ?? item.type.trim()} item`);
     }
   }
-  for (const { label, start, end } of heifFreeformRanges(buf)) if (!isBlank(buf, start, end)) problems.push(label);
+  for (const { label, start, end, zero } of heifFreeformRanges(buf)) {
+    if (zero ? buf.subarray(start, end).some((b) => b !== 0) : !isBlank(buf, start, end)) problems.push(label);
+  }
   if (EXIF_HEADERS.some((h) => buf.includes(h))) problems.push('unstripped EXIF');
   return problems;
 }
