@@ -122,4 +122,19 @@ describe('gallery suggestions', () => {
     expect(choices[3]!.name).toMatch(/^k+… · created 2026-11-15 21:40 UTC$/);
     expect(choices.every((c) => c.name.length <= 100)).toBe(true);
   });
+
+  it('adds the gallery ID when same-named galleries were made in the same minute', () => {
+    const one = '01JCX0000000000000000000AB';
+    const two = '01JCX0000000000000000000CD';
+    const choices = galleryChoiceList([
+      { id: one, name: 'Kyoto', createdAt: new Date('2026-11-14T08:03:01Z') },
+      { id: two, name: 'Kyoto', createdAt: new Date('2026-11-14T08:03:59Z') },
+      { id: 'C', name: 'k'.repeat(80), createdAt: new Date('2026-11-14T08:03:01Z') },
+      { id: '01JCX0000000000000000000EF', name: 'k'.repeat(80), createdAt: new Date('2026-11-14T08:03:30Z') },
+    ]);
+    expect(choices[0]!.name).toBe(`Kyoto · created 2026-11-14 08:03 UTC · ${one}`);
+    expect(choices[1]!.name).toBe(`Kyoto · created 2026-11-14 08:03 UTC · ${two}`);
+    expect(new Set(choices.map((c) => c.name)).size).toBe(4);
+    expect(choices.every((c) => c.name.length <= 100)).toBe(true);
+  });
 });

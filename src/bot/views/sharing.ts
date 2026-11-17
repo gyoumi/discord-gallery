@@ -82,14 +82,20 @@ const CHOICE_MAX = 100;
 
 /**
  * Gallery suggestions. Names can repeat, so galleries that share one also show when they were made (UTC), which matters
- * most for `/remove gallery`.
+ * most for `/remove gallery`. Ones made in the same minute also show their ID, so no two labels are ever the same.
  */
 export function galleryChoiceList(found: { id: string; name: string; createdAt: Date }[]): { name: string; value: string }[] {
-  const seen = new Map<string, number>();
-  for (const g of found) seen.set(g.name.toLowerCase(), (seen.get(g.name.toLowerCase()) ?? 0) + 1);
+  const minute = (g: { createdAt: Date }) => g.createdAt.toISOString().slice(0, 16).replace('T', ' ');
+  const counts = new Map<string, number>();
+  const count = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const g of found) {
+    count(g.name.toLowerCase());
+    count(`${g.name.toLowerCase()}\n${minute(g)}`);
+  }
+  const shared = (key: string) => (counts.get(key) ?? 0) > 1;
   return found.map((g) => {
-    if ((seen.get(g.name.toLowerCase()) ?? 0) < 2) return { name: g.name, value: g.id };
-    const suffix = ` · created ${g.createdAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    if (!shared(g.name.toLowerCase())) return { name: g.name, value: g.id };
+    const suffix = ` · created ${minute(g)} UTC${shared(`${g.name.toLowerCase()}\n${minute(g)}`) ? ` · ${g.id}` : ''}`;
     const room = CHOICE_MAX - suffix.length;
     const name = g.name.length > room ? `${g.name.slice(0, room - 1).trimEnd()}…` : g.name;
     return { name: name + suffix, value: g.id };
