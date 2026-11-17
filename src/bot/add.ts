@@ -82,13 +82,18 @@ const addPicked: ComponentHandler = {
 const openAddNaming: ComponentHandler = {
   prefix: 'an',
   defer: 'form',
-  async run(interaction, [galleryId, batch, startArg]) {
+  async run(interaction, [galleryId, batch, sizeArg, startArg]) {
+    const size = Number(sizeArg);
     const start = Number(startArg);
-    if (!galleryId || !batch || !Number.isInteger(start) || !interaction.isButton()) return;
+    if (!galleryId || !batch || !Number.isInteger(size) || !Number.isInteger(start) || !interaction.isButton()) return;
     const userId = interaction.user.id;
-    await addTarget(userId, galleryId);
+    const target = await addTarget(userId, galleryId);
     const images = await addedBatch(db, userId, galleryId, batch);
-    if (start >= images.length) deny("Those images aren't in this gallery any more.");
+    // Entries were removed since this list was shown, so its numbers no longer match: show the list again instead.
+    if (images.length !== size) {
+      await interaction.update(addedView({ target, batch, images, clashes: [], renumbered: true }));
+      return;
+    }
     await interaction.showModal(addNamingForm(galleryId, batch, start, images));
   },
 };

@@ -325,14 +325,22 @@ describe('/add views', () => {
     expect(textOf(v)).toContain('-# Image 3 is called Photo 3\\-2 (name taken).\n-# 2 images were already there.');
     const buttons = buttonsOf(v);
     expect(buttons.map((b) => b.label)).toEqual(['Name images 1–5', 'Name images 6–7', 'Add more', 'Open gallery']);
-    expect(buttons[1]!.custom_id).toBe(addIds.name(GALLERY_ID, batch, 5));
+    expect(buttons[1]!.custom_id).toBe(addIds.name(GALLERY_ID, batch, 7, 5));
     for (const b of buttons) expect(b.custom_id.length).toBeLessThanOrEqual(100);
+  });
+
+  it('notes when removals since the list was shown changed its numbers', () => {
+    const images = [{ imageId: entry(2).imageId, name: 'Photo 2', originalFilename: 'x.jpg' }];
+    const v = addedView({ target, batch: '1', images, clashes: [], renumbered: true });
+    expect(textOf(v)).toContain('-# Some of these were removed from Kyoto\\_trip, so the numbers changed.');
+    expect(buttonsOf(v)[0]).toMatchObject({ label: 'Name image 1', custom_id: addIds.name(GALLERY_ID, '1', 1, 0) });
   });
 
   it('prefills the naming form with the current names, five at a time', () => {
     const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: `IMG_${i + 1}.jpg` }));
     const form = addNamingForm(GALLERY_ID, '1', 5, images);
     expect(form.title).toBe('Name images 6–7');
+    expect(form.custom_id).toBe(addIds.name(GALLERY_ID, '1', 7, 5));
     const fields = form.components as unknown as { label: string; component: { custom_id: string; value: string } }[];
     expect(fields.map((f) => [f.label, f.component.custom_id, f.component.value])).toEqual([
       ['Image 6', images[5]!.imageId, 'Photo 6'],

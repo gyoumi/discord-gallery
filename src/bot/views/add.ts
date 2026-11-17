@@ -14,8 +14,11 @@ export const ids = {
   uploadNew: (galleryId: string) => `au:${galleryId}`,
   pick: (galleryId: string, page: number) => `ap:${galleryId}:${page}`,
   picked: (galleryId: string) => `as:${galleryId}`,
-  /** Button and form share the ID; the batch is found again from when its entries were added. */
-  name: (galleryId: string, batch: string, start: number) => `an:${galleryId}:${batch}:${start}`,
+  /**
+   * Button and form share the ID; the batch is found again from when its entries were added. `size` is how many
+   * images the numbered reply listed, so a button left stale by a removal refreshes the list instead of renumbering.
+   */
+  name: (galleryId: string, batch: string, size: number, start: number) => `an:${galleryId}:${batch}:${size}:${start}`,
   /** The image view's Add to gallery: which gallery to add it to. */
   imageTarget: (fromGalleryId: string, imageId: string) => `ig:${fromGalleryId}:${imageId}`,
 };
@@ -75,7 +78,7 @@ const range = (start: number, count: number) =>
 export function addNamingForm(galleryId: string, batch: string, start: number, images: AddedImage[]): APIModalInteractionResponseCallbackData {
   const slice = images.slice(start, start + NAMES_PER_FORM);
   return {
-    custom_id: ids.name(galleryId, batch, start),
+    custom_id: ids.name(galleryId, batch, images.length, start),
     title: `Name ${range(start, slice.length)}`,
     components: slice.map((img, i) => ({
       type: ComponentType.Label,
@@ -100,21 +103,24 @@ export type AddedInput = {
   /** Names that came out different from what was typed, because they were taken. */
   clashes: { imageId: string; name: string }[];
   already?: number;
+  /** Some were removed since the list was shown, so its numbers changed. */
+  renumbered?: boolean;
 };
 
 /** After adding (and after each naming form): the new entries, buttons to name them, and a way back. */
-export function addedView({ target, batch, images, clashes, already = 0 }: AddedInput): View {
+export function addedView({ target, batch, images, clashes, already = 0, renumbered = false }: AddedInput): View {
   const position = new Map(images.map((img, i) => [img.imageId, i + 1]));
   const lines = [`## Added ${plural(images.length, 'image')} to ${safe(target.name)}`];
   lines.push(images.map((img, i) => `${i + 1}. ${safe(img.name)}`).join('\n'));
   const notes = clashes.map((c) => `-# Image ${position.get(c.imageId)} is called ${safe(c.name)} (name taken).`);
+  if (renumbered) notes.push(`-# Some of these were removed from ${safe(target.name)}, so the numbers changed.`);
   if (already) notes.push(`-# ${plural(already, 'image')} ${already === 1 ? 'was' : 'were'} already there.`);
   if (notes.length) lines.push(notes.join('\n'));
 
   const naming = [];
   for (let start = 0; start < images.length; start += NAMES_PER_FORM) {
     const count = Math.min(NAMES_PER_FORM, images.length - start);
-    naming.push(button(ids.name(target.id, batch, start), `Name ${range(start, count)}`, ButtonStyle.Primary));
+    naming.push(button(ids.name(target.id, batch, images.length, start), `Name ${range(start, count)}`, ButtonStyle.Primary));
   }
   return view(
     container(

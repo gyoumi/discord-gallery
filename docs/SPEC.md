@@ -155,7 +155,7 @@ The gallery picker shows the 25 most recently used galleries. `/upload` can also
 Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **Pick from my uploads**.
 
 - Pick from my uploads shows your My uploads grid with a multi-select "Add to *gallery*…" (up to 9, the current page).
-- Picking adds the images at once under their global names (`-2`… on a clash). The reply lists the new entries with "Name images 1–5" / "6–9" (forms prefilled with those names), **Add more** and **Open gallery**. Names are written only to the new entries. Opening a form never waits on database writes, so it stays inside Discord's 3 seconds.
+- Picking adds the images at once under their global names (`-2`… on a clash). The reply lists the new entries with "Name images 1–5" / "6–9" (forms prefilled with those names), **Add more** and **Open gallery**. Names are written only to the new entries. If some were removed since the list was shown, a Name button shows the list again with new numbers instead of opening a form. Opening a form never waits on database writes, so it stays inside Discord's 3 seconds.
 - The picker pages through only the uploads not already in the gallery (grid, page count and menu alike). Menu options are numbered by grid position.
 - The image view's **Add to gallery**: pick a gallery (ones you're in that don't hold it yet). The image is added under its global name and opens in that gallery, where **Rename** names it there.
 
