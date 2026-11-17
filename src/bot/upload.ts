@@ -161,6 +161,11 @@ const submitUpload: ModalHandler = {
       await message.delete().catch(() => {});
       throw error;
     }
+    // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do.
+    message
+      .fetch()
+      .then(onStorageMessageUpdate)
+      .catch((error) => console.warn('Scan flag reconcile failed', message.id, error));
 
     const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
     await interaction.editReply(

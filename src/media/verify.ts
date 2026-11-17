@@ -1,7 +1,7 @@
 import exifr from 'exifr';
 import { XMLParser } from 'fast-xml-parser';
 import sharp from 'sharp';
-import { heifItemBytes, readHeifItems } from './heif.js';
+import { heifHasImageData, heifItemBytes, readHeifItems } from './heif.js';
 import { detectFormat } from './strip.js';
 import { KEEP_NS } from './xmp.js';
 
@@ -110,6 +110,14 @@ export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
 
   const meta = await sharp(buf).metadata().catch(() => null);
   if (!meta && format !== 'heif') return ['a file the image library could not read'];
+  // Without a decoder for HEIC, at least make sure the container holds an image.
+  if (!meta && format === 'heif') {
+    let hasImage = false;
+    try {
+      hasImage = heifHasImageData(buf);
+    } catch {}
+    if (!hasImage) return ['a HEIF file with no image in it'];
+  }
   if (meta?.iptc) problems.push('IPTC');
   if (meta?.comments?.length) problems.push('text comments');
 

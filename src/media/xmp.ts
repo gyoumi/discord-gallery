@@ -135,8 +135,11 @@ export function sanitizeXmp(xml: string, { itemLengths = [] as number[] } = {}):
       const local = withDeclarations(scope, attrs);
       if (!isRdf(tag, local, new Set(['Description']))) {
         if (nsOf(tag, local) !== XMPMETA_NS && !isRdf(tag, local, new Set(['RDF']))) return [];
-        // Wrappers like x:xmpmeta carry attributes such as x:xmptk (the writing software); keep only declarations.
-        const declarations = Object.fromEntries(Object.entries(attrs).filter(([k]) => k.startsWith('xmlns:')));
+        // Wrappers like x:xmpmeta carry attributes such as x:xmptk (the writing software); keep only the declarations
+        // the kept properties and structure can use.
+        const declarations = Object.fromEntries(
+          Object.entries(attrs).filter(([k, v]) => k.startsWith('xmlns:') && (KEEP_NS.has(v) || v === RDF_NS || v === XMPMETA_NS)),
+        );
         return [{ [tag]: walk(childrenOf(node), local), ':@': declarations }];
       }
 

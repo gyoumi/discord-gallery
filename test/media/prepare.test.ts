@@ -87,6 +87,18 @@ describe('prepareImage', () => {
     expect(cleaned).not.toContain('xmptk');
   });
 
+  it('drops non-HDR namespace declarations from the wrappers, so the cleaned packet passes verification', async () => {
+    const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+<rdf:Description rdf:about="" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0" exif:Make="PRIVATE"/></rdf:RDF></x:xmpmeta>`;
+    const cleaned = sanitizeXmp(xml)!;
+    expect(cleaned).toContain('hdrgm:Version="1.0"');
+    expect(cleaned).not.toContain('purl.org');
+    expect(cleaned).not.toContain('ns.adobe.com/exif');
+    const { data } = await prepareImage(await phoneJpeg(upright, 1));
+    const app1 = jpegSegment(0xe1, Buffer.from(`http://ns.adobe.com/xap/1.0/\0${cleaned}`, 'utf8'));
+    expect(await leftoverMetadata(insertAfterSoi(data, [app1]))).toEqual([]);
+  });
+
   it('drops non-HDR attributes nested inside kept properties', () => {
     const xml = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
 <rdf:Description rdf:about="" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/">
@@ -120,6 +132,19 @@ describe('prepareImage', () => {
 
   it('rejects files that are not supported images', async () => {
     await expect(prepareImage(Buffer.from('%PDF-1.7 not an image'))).rejects.toThrow(Rejected);
+  });
+
+  it('rejects a HEIC container with no image in it', async () => {
+    const box = (type: string, body: Buffer) => {
+      const head = Buffer.alloc(8);
+      head.writeUInt32BE(8 + body.length);
+      head.write(type, 4, 'latin1');
+      return Buffer.concat([head, body]);
+    };
+    const ftyp = box('ftyp', Buffer.from('heic\0\0\0\0mif1heic', 'latin1'));
+    const emptyHeic = Buffer.concat([ftyp, box('meta', Buffer.alloc(4))]);
+    await expect(prepareImage(emptyHeic)).rejects.toThrow(Rejected);
+    expect(await leftoverMetadata(emptyHeic)).toEqual(['a HEIF file with no image in it']);
   });
 
   it('rejects images it cannot parse instead of posting them unstripped', async () => {

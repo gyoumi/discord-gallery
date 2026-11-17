@@ -118,6 +118,24 @@ describe('recordUpload', () => {
     expect(result.uploads).toHaveLength(1);
     expect((await names(kyoto.id)).size).toBe(0);
   });
+
+  it('lets two uploaders pick the same galleries in opposite orders without deadlocking', async () => {
+    const { olive, max, kyoto, osaka } = await scene();
+    await invite(db, olive.id, osaka.id, { id: max.id, displayName: 'Max', avatarHash: null });
+    await respondToInvite(db, max.id, osaka.id, true);
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, (_, i) =>
+        i % 2
+          ? upload(olive.id, [posted(`p${i}.jpg`)], [kyoto.id, osaka.id])
+          : upload(max.id, [posted(`p${i}.jpg`)], [osaka.id, kyoto.id]),
+      ),
+    );
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+    expect((await names(kyoto.id)).size).toBe(6);
+    expect(results.map((r) => r.status === 'fulfilled' && r.value.galleries.map((g) => g.name))).toEqual(
+      Array.from({ length: 6 }, (_, i) => (i % 2 ? ['Kyoto', 'Osaka'] : ['Osaka', 'Kyoto'])),
+    );
+  });
 });
 
 describe('naming step', () => {

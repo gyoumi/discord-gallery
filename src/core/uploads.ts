@@ -3,7 +3,7 @@ import { monotonicFactory } from 'ulid';
 import type { Executor } from '../db/connect.js';
 import { galleries, galleryImages, galleryMembers, images } from '../db/schema.js';
 import { Denied, deny } from './errors.js';
-import { getAccess, requireAccess } from './galleries.js';
+import { getAccess, lockGallery, requireAccess } from './galleries.js';
 import { placeImages, renameEntry, type Placed } from './entries.js';
 import { defaultName } from './names.js';
 import { can, type GalleryAccess } from './permissions.js';
@@ -102,7 +102,11 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
       galleries: [],
       skipped: [],
     };
-    for (const id of new Set(upload.galleryIds)) {
+    const targets = [...new Set(upload.galleryIds)];
+    // Lock every target up front, in ID order, so concurrent uploads can't deadlock on each other's galleries,
+    // then check access under the lock so a concurrent leave or removal can't slip in between.
+    for (const id of [...targets].sort()) await lockGallery(tx, id);
+    for (const id of targets) {
       const access = await getAccess(tx, upload.uploaderId, id);
       if (!access || access.gallery.kind !== 'shared' || !can.upload(access)) {
         if (access) result.skipped.push(access.gallery.name);

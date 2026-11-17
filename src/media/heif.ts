@@ -110,11 +110,15 @@ function parseIloc(buf: Buffer, box: Box, idat: Box | undefined) {
   return locations;
 }
 
-/** Lists items with their absolute byte ranges. */
-export function readHeifItems(buf: Buffer): HeifItem[] {
+function metaChildren(buf: Buffer): Box[] {
   const meta = [...boxes(buf, 0, buf.length)].find((b) => b.type === 'meta');
   if (!meta) throw new Error('HEIF file has no meta box');
-  const children = [...boxes(buf, meta.body + 4, meta.end)];
+  return [...boxes(buf, meta.body + 4, meta.end)];
+}
+
+/** Lists items with their absolute byte ranges. */
+export function readHeifItems(buf: Buffer): HeifItem[] {
+  const children = metaChildren(buf);
   const iinf = children.find((b) => b.type === 'iinf');
   const iloc = children.find((b) => b.type === 'iloc');
   const idat = children.find((b) => b.type === 'idat');
@@ -132,6 +136,26 @@ function writeItem(out: Buffer, item: HeifItem, data: Buffer) {
     data.copy(out, e.start, from, from + e.length);
     from += e.length;
   }
+}
+
+const METADATA_ITEMS = new Set(['Exif', 'mime', 'uri ']);
+
+/**
+ * Structural check for HEIF files the image library can't decode (HEIC without an HEVC decoder): the primary item
+ * must be declared, and at least one image item must have data inside the file. Throws if the structure is unreadable.
+ */
+export function heifHasImageData(buf: Buffer): boolean {
+  const pitm = metaChildren(buf).find((b) => b.type === 'pitm');
+  if (!pitm || pitm.end - pitm.body < 6) return false;
+  const primaryId = buf[pitm.body] === 0 ? buf.readUInt16BE(pitm.body + 4) : buf.readUInt32BE(pitm.body + 4);
+  const items = readHeifItems(buf);
+  if (!items.some((item) => item.id === primaryId)) return false;
+  return items.some(
+    (item) =>
+      !METADATA_ITEMS.has(item.type) &&
+      item.extents.length > 0 &&
+      item.extents.every((e) => e.length > 0 && e.start + e.length <= buf.length),
+  );
 }
 
 const isXmpItem = (item: HeifItem) => item.type === 'mime' && item.contentType === 'application/rdf+xml';
