@@ -82,6 +82,11 @@ export function galleryListView(list: GalleryList, notice?: string): View {
 
 export const SORT_NAMES: Record<Sort, string> = { newest: 'Newest first', oldest: 'Oldest first', name: 'Name A–Z' };
 const SORT_BUTTONS: Record<Sort, string> = { newest: '⇅ Newest', oldest: '⇅ Oldest', name: '⇅ A–Z' };
+/**
+ * Grid descriptions (alt text) count toward Discord's 4,000 text characters per message. Nine at this length plus the
+ * header stay under it; the details view shows the full caption.
+ */
+const GRID_DESCRIPTION = 360;
 const nextSort = (s: Sort) => SORTS[(SORTS.indexOf(s) + 1) % SORTS.length]!;
 
 /** Scan-flagged images are blurred wherever other people can see them; the uploader sees My uploads as-is. */
@@ -103,7 +108,7 @@ export function galleryView({ access, page, sort, urls, notice }: GalleryPageVie
     type: ComponentType.MediaGallery,
     items: entries.map((e, i) => ({
       media: { url: urls[i]! },
-      description: plain([e.name, e.caption, e.uploaderName].filter(Boolean).join(' · '), 500),
+      description: plain([e.name, e.caption, e.uploaderName].filter(Boolean).join(' · '), GRID_DESCRIPTION),
       spoiler: spoilered(kind, e),
     })),
   };

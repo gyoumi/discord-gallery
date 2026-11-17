@@ -3,6 +3,7 @@ import {
   type Attachment, type Client, type Message, type ModalSubmitInteraction, type PartialMessage, type User,
 } from 'discord.js';
 import sharp from 'sharp';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { deny } from '../core/errors.js';
 import { getAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
@@ -224,6 +225,7 @@ const submitNames: ModalHandler = {
 export const uploadComponents: ComponentHandler[] = [openNamingForm];
 export const uploadModals: ModalHandler[] = [submitUpload, submitNames];
 
+const EMOJI_DELETE_GRACE_MS = 10_000;
 const emojiRefreshes = new Map<string, Promise<void>>();
 
 /**
@@ -252,8 +254,12 @@ async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
   const name = `u_${user.id}`;
   const emojis = client.application!.emojis;
   const old = (await emojis.fetch()).filter((e) => e.name === name);
-  // Discord rejects a whole message that uses a deleted emoji, so views must drop it before it goes.
-  if (old.size) await clearAvatarEmoji(db, user.id);
+  // Discord rejects a whole message that uses a deleted emoji, so views must drop it before it goes. The wait lets
+  // renders that read the old ID before it was cleared finish sending; this runs in the background after an upload.
+  if (old.size) {
+    await clearAvatarEmoji(db, user.id);
+    await sleep(EMOJI_DELETE_GRACE_MS);
+  }
   for (const e of old.values()) await e.delete();
   const emoji = await emojis.create({ attachment: png, name });
   await setAvatarEmoji(db, user.id, emoji.id, avatar);

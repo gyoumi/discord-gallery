@@ -180,6 +180,24 @@ describe('galleryView', () => {
     }
   });
 
+  it('keeps a full page under 4,000 text characters, counting grid descriptions, with the longest header', () => {
+    const name = '_'.repeat(100);
+    const v = galleryView({
+      access: { ...access(), gallery: { ...access().gallery, name } },
+      page: pageOf(
+        Array.from({ length: 9 }, (_, i) => entry(i + 1, { name: '*'.repeat(80), caption: 'c'.repeat(500), uploaderName: 'u'.repeat(32) })),
+        999_999,
+        999_999,
+        9_000_000,
+      ),
+      sort: 'newest',
+      urls: Array.from({ length: 9 }, (_, i) => `https://cdn/${i}.jpg`),
+      notice: `Created **${'\\_'.repeat(50)}**. Invite people with \`/share\`.`,
+    });
+    const descriptions = gridOf(v).reduce((n, item) => n + item.description.length, 0);
+    expect(textOf(v).length + descriptions).toBeLessThan(4000);
+  });
+
   it('labels details options by grid position, with the uploader avatar emoji, and has no labels on the grid itself', () => {
     const v = render([entry(1, { name: 'Golden hall', caption: 'Kinkaku-ji' }), entry(2, { uploaderEmojiId: null })]);
     expect(textOf(v)).not.toContain('Golden hall');
