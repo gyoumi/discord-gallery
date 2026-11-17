@@ -245,7 +245,7 @@ Each step ends with something to try in Discord.
 |---|---|---|
 | 0 | Repo scaffold: Postgres + Drizzle schema and migration, metadata stripping with tests, minimal bot with `/ping` and command registration | Done |
 | 1 | Data and permissions: user records, galleries, members, invites, the automatic My uploads gallery, and the §5 rules, tested against Postgres (`src/core/`, `test/db/`) | Done |
-| 2 | `/create` and `/galleries`: create, list and open a gallery (empty view) | |
+| 2 | `/create` and `/galleries`: create, list and open a gallery (empty view) | Done |
 | 3 | `/upload`: form, metadata stripping, posting to the bot DM, database records, naming step, avatar emoji | |
 | 4 | Gallery view: 3×3 grid, paging, sort, URL freshness, "Image details…" menu | |
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | |
