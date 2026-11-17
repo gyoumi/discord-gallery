@@ -4,7 +4,7 @@ import type { Entry, Page, Sort } from '../../src/core/browse.js';
 import type { GallerySummary } from '../../src/core/galleries.js';
 import type { GalleryAccess } from '../../src/core/permissions.js';
 import { galleryListView, galleryView, ids } from '../../src/bot/views/galleries.js';
-import { avatarUrl, entryView } from '../../src/bot/views/image.js';
+import { avatarUrl, deleteConfirmView, entryView, ids as imageIds } from '../../src/bot/views/image.js';
 import type { View } from '../../src/bot/ui.js';
 
 type Node = { type: number; components?: Node[]; content?: string; custom_id?: string; options?: { label: string }[] };
@@ -236,12 +236,50 @@ describe('galleryView', () => {
 });
 
 describe('entryView', () => {
-  it('shows name, caption and uploader, and the original filename only to the uploader', () => {
+  const show = (viewerId: string, over: { kind?: 'shared' | 'uploads'; role?: 'owner' | 'member'; e?: Entry; galleries?: string[] } = {}) =>
+    entryView({
+      access: { ...access(over.kind), role: over.role ?? 'member' },
+      entry: over.e ?? entry(1),
+      url: 'https://cdn/1.jpg',
+      viewerId,
+      galleries: over.galleries ?? ['My uploads', 'Kyoto'],
+    });
+  const UPLOADER = entry(1).uploaderId;
+
+  it('shows name, caption, uploader and galleries, and the original filename only to the uploader', () => {
     const e = entry(1, { name: 'Golden_hall', caption: 'Kinkaku-ji' });
-    const other = textOf(entryView(access(), e, 'https://cdn/1.jpg', 'someone-else'));
-    expect(other).toContain('## Golden\\_hall\nKinkaku\\-ji\n-# Uploaded by Max · <t:1794873600:D> · 2.4 MB');
+    const other = textOf(show('someone-else', { e, galleries: ['Kyoto'] }));
+    expect(other).toContain('## Golden\\_hall\nKinkaku\\-ji\n-# Uploaded by Max · <t:1794873600:D> · 2.4 MB\n-# In: Kyoto');
     expect(other).not.toContain('IMG_1');
-    expect(textOf(entryView(access(), e, 'https://cdn/1.jpg', e.uploaderId))).toContain('-# Original file: IMG\\_1.jpg');
+    expect(textOf(show(UPLOADER, { e }))).toContain('-# Original file: IMG\\_1.jpg');
+  });
+
+  it('gives the uploader every action, other members only Remove, and My uploads no Remove', () => {
+    const labels = (v: View) => buttonsOf(v).map((b) => b.label);
+    expect(labels(show(UPLOADER))).toEqual(['Rename', 'Edit caption', 'Remove from gallery', 'Delete everywhere']);
+    expect(labels(show('someone-else', { role: 'owner' }))).toEqual(['Remove from gallery']);
+    expect(labels(show(UPLOADER, { kind: 'uploads', role: 'owner' }))).toEqual(['Rename', 'Edit caption', 'Delete everywhere']);
+    expect(buttonsOf(show(UPLOADER)).map((b) => b.custom_id)).toEqual([
+      imageIds.rename(GALLERY_ID, entry(1).imageId),
+      imageIds.caption(GALLERY_ID, entry(1).imageId),
+      imageIds.remove(GALLERY_ID, entry(1).imageId),
+      imageIds.delete(GALLERY_ID, entry(1).imageId),
+    ]);
+  });
+
+  it('caps the gallery list', () => {
+    const names = Array.from({ length: 8 }, (_, i) => `G${i}`);
+    expect(textOf(show(UPLOADER, { galleries: names }))).toContain('-# In: G0, G1, G2, G3, G4 and 3 more');
+  });
+
+  it('asks before deleting everywhere, with Cancel going back to the image', () => {
+    const v = deleteConfirmView(GALLERY_ID, entry(1), 3);
+    expect(textOf(v)).toContain("## Delete Photo 1 everywhere?\nIt's removed from all 3 galleries it's in");
+    expect(buttonsOf(v).map((b) => [b.label, b.custom_id])).toEqual([
+      ['Delete everywhere', imageIds.confirmDelete(GALLERY_ID, entry(1).imageId)],
+      ['Cancel', imageIds.view(GALLERY_ID, entry(1).imageId)],
+    ]);
+    expect(textOf(deleteConfirmView(GALLERY_ID, entry(1), 1))).toContain("It's removed from My uploads");
   });
 
   it('uses the default avatar for users without one', () => {

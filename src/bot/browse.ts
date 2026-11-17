@@ -1,12 +1,12 @@
 import type { REST } from 'discord.js';
-import { galleryEntry, galleryPage, isSort, type Sort } from '../core/browse.js';
+import { galleryPage, isSort, type Sort } from '../core/browse.js';
 import { requireAccess } from '../core/galleries.js';
 import { can, type GalleryAccess } from '../core/permissions.js';
 import { db } from '../db/client.js';
 import type { ComponentHandler, ModalHandler } from './handlers.js';
+import { renderEntry } from './image.js';
 import { cdnUrl, signedUrls } from './urls.js';
 import { galleryView, ids, jumpForm } from './views/galleries.js';
-import { entryView } from './views/image.js';
 
 const DEFAULT_SORT: Sort = 'newest';
 
@@ -67,9 +67,7 @@ const showDetails: ComponentHandler = {
   async run(interaction, [galleryId]) {
     if (!galleryId || !interaction.isStringSelectMenu()) return;
     const access = await viewable(interaction.user.id, galleryId);
-    const entry = await galleryEntry(db, galleryId, interaction.values[0]!);
-    const [url] = await signedUrls(interaction.client.rest, [cdnUrl(entry)]);
-    await interaction.editReply(entryView(access, entry, url!, interaction.user.id));
+    await interaction.editReply(await renderEntry(interaction.client.rest, interaction.user.id, access, interaction.values[0]!));
   },
 };
 

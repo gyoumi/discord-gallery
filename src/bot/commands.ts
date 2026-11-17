@@ -4,6 +4,7 @@ import { respondToInvite } from '../core/sharing.js';
 import { db, sql } from '../db/client.js';
 import { browseComponents, browseModals, renderGallery } from './browse.js';
 import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { image, imageComponents, imageModals } from './image.js';
 import { safe } from './ui.js';
 import { upload, uploadComponents, uploadModals } from './upload.js';
 import { galleryListView, ids } from './views/galleries.js';
@@ -36,7 +37,7 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, create, galleries, upload];
+export const commands: Command[] = [ping, create, galleries, upload, image];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
@@ -64,5 +65,7 @@ const answerInvite: ComponentHandler = {
   },
 };
 
-export const components: ComponentHandler[] = [openGallery, answerInvite, ...uploadComponents, ...browseComponents];
-export const modals: ModalHandler[] = [...uploadModals, ...browseModals];
+export const components: ComponentHandler[] = [
+  openGallery, answerInvite, ...uploadComponents, ...browseComponents, ...imageComponents,
+];
+export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals];

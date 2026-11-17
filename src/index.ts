@@ -1,4 +1,5 @@
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
+import { startJobWorker } from './bot/deletes.js';
 import { handleInteraction } from './bot/router.js';
 import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
@@ -10,13 +11,18 @@ const client = new Client({
   partials: [Partials.Channel, Partials.Message],
 });
 
-client.once(Events.ClientReady, (c) => console.log(`Logged in as ${c.user.tag}`));
+let stopJobs = () => {};
+client.once(Events.ClientReady, (c) => {
+  console.log(`Logged in as ${c.user.tag}`);
+  stopJobs = startJobWorker(c.rest);
+});
 client.on(Events.InteractionCreate, handleInteraction);
 client.on(Events.MessageUpdate, (_, message) => {
   onStorageMessageUpdate(message).catch((error) => console.error('Scan flag update failed', message.id, error));
 });
 
 async function shutdown() {
+  stopJobs();
   await client.destroy();
   await sql.end();
   process.exit(0);
