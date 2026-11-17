@@ -13,7 +13,7 @@ import {
 import { needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
-import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import {
   formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary,
 } from './views/upload.js';
@@ -34,6 +34,7 @@ export const upload: Command = {
   data: command('upload', 'Upload images to My uploads and your galleries').addStringOption((o) =>
     o.setName('gallery').setDescription('Gallery to add them to').setAutocomplete(true),
   ),
+  defer: 'form',
   async run(interaction) {
     const userId = interaction.user.id;
     const preselect = interaction.options.getString('gallery');
@@ -110,7 +111,6 @@ const selectValues = (interaction: ModalSubmitInteraction, id: string) =>
 const submitUpload: ModalHandler = {
   prefix: ids.form,
   async run(interaction) {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const { user } = interaction;
     const galleryIds = selectValues(interaction, ids.galleries);
     const accesses = await requireUploadTargets(db, user.id, galleryIds);
@@ -182,6 +182,7 @@ const submitUpload: ModalHandler = {
 
 const openNamingForm: ComponentHandler = {
   prefix: 'nm',
+  defer: 'form',
   async run(interaction, [messageId, startArg]) {
     const start = Number(startArg);
     if (!messageId || !Number.isInteger(start) || !interaction.isButton()) return;
@@ -203,7 +204,7 @@ const submitNames: ModalHandler = {
     });
     const named = await nameUpload(db, interaction.user.id, messageId, changes);
     const positions = new Map(changes.map((c) => [c.imageId, c.position]));
-    await interaction.reply(ephemeral(namedView(named.map((n) => ({ ...n, position: positions.get(n.imageId)! })))));
+    await interaction.editReply(namedView(named.map((n) => ({ ...n, position: positions.get(n.imageId)! }))));
   },
 };
 

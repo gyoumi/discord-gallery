@@ -71,7 +71,7 @@ describe('uploadResultView', () => {
     );
     const text = walk(view.components as Node[]).map((n) => n.content ?? '').join('\n');
     expect(text).toContain('doc.pdf: not a supported image type');
-    expect(text).toContain('In Kyoto, image 1 is called photo 1-2');
+    expect(text).toContain('In Kyoto, image 1 is called photo 1\\-2');
     expect(text).toContain("Not added to Osaka: you're no longer a member.");
     expect(walk(view.components as Node[]).filter((n) => n.type === ComponentType.Button).map((b) => b.label)).toEqual([
       'Name images 1–5',
@@ -99,6 +99,6 @@ describe('namedView', () => {
     const view = namedView([{ imageId: 'a', name: 'Shrine', position: 2, differs: [{ gallery: 'Kyoto', name: 'Shrine-2' }] }]);
     const text = walk(view.components as Node[]).map((n) => n.content ?? '').join('\n');
     expect(text).toContain('3. Shrine');
-    expect(text).toContain('In Kyoto, image 3 is called Shrine-2');
+    expect(text).toContain('In Kyoto, image 3 is called Shrine\\-2');
   });
 });

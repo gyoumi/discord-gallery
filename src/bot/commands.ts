@@ -1,4 +1,3 @@
-import { MessageFlags } from 'discord.js';
 import { countImages, createGallery, getAccess, listGalleries, requireAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { respondToInvite } from '../core/sharing.js';
@@ -13,7 +12,7 @@ const ping: Command = {
   async run(interaction) {
     const started = Date.now();
     await sql`select 1`;
-    await interaction.reply({ content: `Pong. Database ${Date.now() - started} ms.`, flags: MessageFlags.Ephemeral });
+    await interaction.editReply(`Pong. Database ${Date.now() - started} ms.`);
   },
 };
 
@@ -24,16 +23,14 @@ const create: Command = {
   async run(interaction) {
     const gallery = await createGallery(db, interaction.user.id, interaction.options.getString('name', true));
     const access = await requireAccess(db, interaction.user.id, gallery.id, can.view, '');
-    await interaction.reply(
-      ephemeral(galleryView(access, `Created **${safe(gallery.name)}**. Invite people with \`/share\`.`)),
-    );
+    await interaction.editReply(galleryView(access, `Created **${safe(gallery.name)}**. Invite people with \`/share\`.`));
   },
 };
 
 const galleries: Command = {
   data: command('galleries', 'Show your galleries and invites'),
   async run(interaction) {
-    await interaction.reply(ephemeral(galleryListView(await listGalleries(db, interaction.user.id))));
+    await interaction.editReply(galleryListView(await listGalleries(db, interaction.user.id)));
   },
 };
 
@@ -41,21 +38,23 @@ export const commands: Command[] = [ping, create, galleries, upload];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
+  defer: 'reply',
   async run(interaction) {
     if (!interaction.isStringSelectMenu() || interaction.customId !== ids.open) return;
     const access = await requireAccess(db, interaction.user.id, interaction.values[0]!, can.view, '');
-    await interaction.reply(ephemeral(galleryView(access, undefined, await countImages(db, access.gallery.id))));
+    await interaction.editReply(galleryView(access, undefined, await countImages(db, access.gallery.id)));
   },
 };
 
 const answerInvite: ComponentHandler = {
   prefix: 'inv',
+  defer: 'update',
   async run(interaction, [choice, galleryId]) {
     if (!galleryId || (choice !== 'a' && choice !== 'd')) return;
     const accept = choice === 'a';
     const { galleryName } = await respondToInvite(db, interaction.user.id, galleryId, accept);
     const notice = accept ? `You joined **${safe(galleryName)}**.` : `Declined the invite to **${safe(galleryName)}**.`;
-    await interaction.update(galleryListView(await listGalleries(db, interaction.user.id), notice));
+    await interaction.editReply(galleryListView(await listGalleries(db, interaction.user.id), notice));
     if (accept) {
       const access = await getAccess(db, interaction.user.id, galleryId);
       if (access) await interaction.followUp(ephemeral(galleryView(access, undefined, await countImages(db, galleryId))));

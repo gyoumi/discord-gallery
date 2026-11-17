@@ -4,7 +4,8 @@ import { deny } from './errors.js';
 export const NAME_MAX = 80;
 export const CAPTION_MAX = 500;
 
-const collapse = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim();
+/** Whitespace (including newlines and tabs) becomes single spaces; other control and format characters go. */
+const collapse = (s: string) => s.replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/ {2,}/g, ' ').trim();
 
 export function cleanName(raw: string, what = 'Name'): string {
   const name = collapse(raw).slice(0, NAME_MAX).trim();

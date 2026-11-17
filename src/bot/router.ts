@@ -3,6 +3,7 @@ import { Denied } from '../core/errors.js';
 import { ensureUser } from '../core/users.js';
 import { db } from '../db/client.js';
 import { commands, components, modals } from './commands.js';
+import type { Defer } from './handlers.js';
 
 const commandsByName = new Map(commands.map((c) => [c.data.name, c]));
 const componentsByPrefix = new Map(components.map((c) => [c.prefix, c]));
@@ -20,13 +21,20 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
   }
 
   let run: (() => Promise<void>) | undefined;
+  let defer: Defer = 'reply';
   if (interaction.isChatInputCommand()) {
     const command = commandsByName.get(interaction.commandName);
-    if (command) run = () => command.run(interaction);
+    if (command) {
+      run = () => command.run(interaction);
+      defer = command.defer ?? 'reply';
+    }
   } else if (interaction.isMessageComponent()) {
     const [prefix, ...args] = interaction.customId.split(':');
     const handler = componentsByPrefix.get(prefix!);
-    if (handler) run = () => handler.run(interaction, args);
+    if (handler) {
+      run = () => handler.run(interaction, args);
+      defer = handler.defer;
+    }
   } else if (interaction.isModalSubmit()) {
     const [prefix, ...args] = interaction.customId.split(':');
     const handler = modalsByPrefix.get(prefix!);
@@ -36,8 +44,14 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
   if (!run || !interaction.isRepliable()) return;
 
   try {
-    const { user } = interaction;
-    await ensureUser(db, { id: user.id, displayName: user.globalName ?? user.username, avatarHash: user.avatar });
+    // Acknowledge within Discord's 3 seconds before any database work; handlers then edit this response.
+    // Form openers skip this and the user record update, which their form's submission does instead.
+    if (defer !== 'form') {
+      if (defer === 'update' && interaction.isMessageComponent()) await interaction.deferUpdate();
+      else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const { user } = interaction;
+      await ensureUser(db, { id: user.id, displayName: user.globalName ?? user.username, avatarHash: user.avatar });
+    }
     await run();
   } catch (error) {
     const denied = error instanceof Denied;
@@ -47,8 +61,13 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     } as const;
-    await (interaction.replied || interaction.deferred ? interaction.followUp(reply) : interaction.reply(reply)).catch(
-      () => {},
-    );
+    const followUp = () => interaction.followUp(reply);
+    // A deferred reply still shows "thinking…" unless the handler already answered; replace it if we can.
+    const sent = !interaction.deferred && !interaction.replied
+      ? interaction.reply(reply)
+      : defer === 'reply' && interaction.deferred
+        ? interaction.editReply({ content: reply.content, allowedMentions: reply.allowedMentions }).catch(followUp)
+        : followUp();
+    await sent.catch(() => {});
   }
 }

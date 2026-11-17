@@ -27,6 +27,7 @@ describe('defaultName', () => {
 describe('cleanName and cleanCaption', () => {
   it('collapses whitespace, drops control characters and clamps', () => {
     expect(cleanName('  Golden \n\t hall\u200b ')).toBe('Golden hall');
+    expect(cleanName('Golden\nhall\tpath\u0000x')).toBe('Golden hall pathx');
     expect(cleanName('x'.repeat(100))).toHaveLength(NAME_MAX);
   });
 

@@ -4,8 +4,17 @@ import {
   type ModalSubmitInteraction, type RESTPostAPIChatInputApplicationCommandsJSONBody,
 } from 'discord.js';
 
+/**
+ * How the router acknowledges within Discord's 3 seconds, before any database work. `'reply'` opens a private reply
+ * and `'update'` edits the clicked message; either way the handler answers with `editReply`. `'form'` doesn't
+ * acknowledge, because opening a form must be the first response: the handler calls `showModal` quickly.
+ */
+export type Defer = 'reply' | 'update' | 'form';
+
 export type Command = {
   data: { name: string; toJSON(): RESTPostAPIChatInputApplicationCommandsJSONBody };
+  /** Defaults to `'reply'`. */
+  defer?: 'reply' | 'form';
   run(interaction: ChatInputCommandInteraction): Promise<void>;
   autocomplete?(interaction: AutocompleteInteraction): Promise<void>;
 };
@@ -13,10 +22,11 @@ export type Command = {
 /** Handles components whose custom ID starts with `prefix:`; `args` are the remaining `:`-separated parts. */
 export type ComponentHandler = {
   prefix: string;
+  defer: Defer;
   run(interaction: MessageComponentInteraction, args: string[]): Promise<void>;
 };
 
-/** Same as ComponentHandler, for form submissions. */
+/** Same as ComponentHandler, for form submissions. The router always opens a private reply first. */
 export type ModalHandler = {
   prefix: string;
   run(interaction: ModalSubmitInteraction, args: string[]): Promise<void>;
