@@ -115,6 +115,8 @@ describe('leftoverMetadata', () => {
     expect(data.includes('iPhone')).toBe(false);
     expect(await leftoverMetadata(data)).toEqual([]);
     expect(await leftoverMetadata(Buffer.concat([data, box('mdat', exif)]))).toEqual(['unstripped EXIF']);
+    // Without the `Exif\0\0` prefix, nested where items aren't read: still caught by the TIFF header.
+    expect(await leftoverMetadata(Buffer.concat([data, box('mdat', phoneTiff(6))]))).toEqual(['unstripped EXIF']);
     expect(await leftoverMetadata(Buffer.concat([data, second]))).toEqual(['HEIF meta box', 'unstripped EXIF']);
   });
 
@@ -247,16 +249,17 @@ describe('prepareImage', () => {
     const header = (type: string, version: number) =>
       box(type, Buffer.from([version, 0, 0, 0]), ...(version === 1 ? [u32(0), taken, u32(0), taken] : [taken, taken]), Buffer.alloc(20, 1));
     const url = box('url ', Buffer.from([0, 0, 0, 0]), Buffer.from('file:///Users/isaac/PRIVATE-FOLDER/\0', 'latin1'));
+    const handler = box('hdlr', Buffer.alloc(8), Buffer.from('vide', 'latin1'), Buffer.alloc(12), Buffer.from('PRIVATE-HANDLER\0', 'latin1'));
     const moov = box('moov',
       header('mvhd', 0),
       box('udta', box('\xa9xyz', Buffer.from('+35.0394+135.7292/', 'latin1'))),
       box('trak',
         header('tkhd', 0),
         box('meta', Buffer.alloc(4), box('xml ', Buffer.alloc(4), Buffer.from('<PRIVATE-NESTED/>'))),
-        box('mdia', header('mdhd', 1), box('minf', box('dinf', box('dref', Buffer.alloc(4), u32(1), url))))));
+        box('mdia', header('mdhd', 1), handler, box('minf', box('dinf', box('dref', Buffer.alloc(4), u32(1), url))))));
     const heic = Buffer.concat([craftedHeic([{ type: 'hvc1', name: '', data: Buffer.from('PIXELS') }]), moov]);
     expect(await leftoverMetadata(heic)).toEqual(expect.arrayContaining([
-      'HEIF mvhd times', 'HEIF udta box', 'HEIF tkhd times', 'HEIF meta box', 'HEIF mdhd times', 'HEIF url box',
+      'HEIF mvhd times', 'HEIF udta box', 'HEIF tkhd times', 'HEIF meta box', 'HEIF mdhd times', 'HEIF hdlr box', 'HEIF url box',
     ]));
     const { data } = await prepareImage(heic);
     expect(await leftoverMetadata(data)).toEqual([]);

@@ -176,6 +176,10 @@ export type HeifRange = { label: string; start: number; end: number; zero?: bool
 export function heifFreeformRanges(buf: Buffer): HeifRange[] {
   const ranges: HeifRange[] = [];
   const drop = (b: Box, start = b.body) => ranges.push({ label: `HEIF ${b.type.trim()} box`, start, end: b.end });
+  // The handler's free-text name (often the writing software) follows version, pre_defined, type and reserved.
+  const handlerName = (hdlr: Box) => {
+    if (hdlr.body + 24 < hdlr.end) drop(hdlr, hdlr.body + 24);
+  };
   // `url `/`urn ` entries name where external data lives; self-contained ones hold nothing after their flags.
   const dataReferences = (dinf: Box) => {
     for (const dref of boxes(buf, dinf.body, dinf.end)) {
@@ -188,6 +192,7 @@ export function heifFreeformRanges(buf: Buffer): HeifRange[] {
   const sequence = (parent: Box) => {
     for (const b of boxes(buf, parent.body, parent.end)) {
       if (b.type === 'udta' || b.type === 'meta') drop(b);
+      else if (b.type === 'hdlr') handlerName(b);
       else if (SEQUENCE_CONTAINERS.has(b.type)) sequence(b);
       else if (b.type === 'dinf') dataReferences(b);
       else if (TIMED_HEADERS.has(b.type)) {
@@ -205,8 +210,7 @@ export function heifFreeformRanges(buf: Buffer): HeifRange[] {
       metaSeen = true;
       for (const child of boxes(buf, top.body + 4, top.end)) {
         if (!META_KEEP.has(child.type)) drop(child);
-        // The handler's free-text name (often the writing software) follows version, pre_defined, type and reserved.
-        else if (child.type === 'hdlr' && child.body + 24 < child.end) drop(child, child.body + 24);
+        else if (child.type === 'hdlr') handlerName(child);
         else if (child.type === 'dinf') dataReferences(child);
         else if (child.type === 'iprp') {
           for (const ipco of boxes(buf, child.body, child.end)) {
