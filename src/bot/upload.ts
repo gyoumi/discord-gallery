@@ -238,6 +238,7 @@ export async function onStorageMessageUpdate(message: Message | PartialMessage):
   if (!message.channel.isDMBased() || !message.attachments.size) return;
   await updateScanFlags(
     db,
+    { channelId: message.channelId, messageId: message.id },
     message.attachments.map((a) => ({ attachmentId: a.id, scanFlags: a.flags.bitfield & SCAN_FLAGS })),
   );
 }

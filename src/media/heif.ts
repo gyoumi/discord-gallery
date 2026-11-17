@@ -6,7 +6,16 @@ const IMAGE_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'm
 
 type Box = { type: string; start: number; body: number; end: number };
 type Extent = { start: number; length: number };
-export type HeifItem = { id: number; type: string; contentType?: string; contentEncoding?: string; extents: Extent[] };
+export type HeifItem = {
+  id: number;
+  type: string;
+  /** `item_name` from the `infe` box: free text that some writers fill with the original filename. */
+  name: string;
+  nameRange: Extent;
+  contentType?: string;
+  contentEncoding?: string;
+  extents: Extent[];
+};
 
 export function isHeifImage(buf: Buffer): boolean {
   if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return false;
@@ -60,7 +69,8 @@ function parseIinf(buf: Buffer, box: Box) {
     const type = buf.toString('latin1', at, at + 4);
     at += 4;
     const name = cString(buf, at, infe.end);
-    const item: Omit<HeifItem, 'extents'> = { id, type };
+    const nameLength = Buffer.byteLength(name.value);
+    const item: Omit<HeifItem, 'extents'> = { id, type, name: name.value, nameRange: { start: at, length: nameLength } };
     if (type === 'mime') {
       const contentType = cString(buf, name.next, infe.end);
       item.contentType = contentType.value;
@@ -139,26 +149,31 @@ function writeItem(out: Buffer, item: HeifItem, data: Buffer) {
 }
 
 const METADATA_ITEMS = new Set(['Exif', 'mime', 'uri ']);
+// Coded and derived image item types from HEIF (ISO 23008-12) and the codec specs it hosts.
+const IMAGE_ITEMS = new Set(['hvc1', 'av01', 'avc1', 'vvc1', 'jpeg', 'j2k1', 'unci', 'grid', 'iden', 'iovl', 'tmap']);
 
 /**
  * Structural check for HEIF files the image library can't decode (HEIC without an HEVC decoder): the primary item
- * must be declared, and at least one image item must have data inside the file. Throws if the structure is unreadable.
+ * must be a declared image item, and at least one image item must have data inside the file. Throws if the structure
+ * is unreadable.
  */
 export function heifHasImageData(buf: Buffer): boolean {
   const pitm = metaChildren(buf).find((b) => b.type === 'pitm');
   if (!pitm || pitm.end - pitm.body < 6) return false;
   const primaryId = buf[pitm.body] === 0 ? buf.readUInt16BE(pitm.body + 4) : buf.readUInt32BE(pitm.body + 4);
   const items = readHeifItems(buf);
-  if (!items.some((item) => item.id === primaryId)) return false;
+  if (!items.some((item) => item.id === primaryId && IMAGE_ITEMS.has(item.type))) return false;
   return items.some(
     (item) =>
-      !METADATA_ITEMS.has(item.type) &&
+      IMAGE_ITEMS.has(item.type) &&
       item.extents.length > 0 &&
       item.extents.every((e) => e.length > 0 && e.start + e.length <= buf.length),
   );
 }
 
-const isXmpItem = (item: HeifItem) => item.type === 'mime' && item.contentType === 'application/rdf+xml';
+export const isXmpItem = (item: HeifItem) => item.type === 'mime' && item.contentType === 'application/rdf+xml';
+/** MIME and URI items other than XMP: IPTC, comments and the like, which we can't inspect, so they're blanked. */
+export const isOtherMetadataItem = (item: HeifItem) => (item.type === 'mime' || item.type === 'uri ') && !isXmpItem(item);
 
 /** TIFF block from the first Exif item, for reading date taken / GPS / orientation. */
 export function heifExifTiff(buf: Buffer): Buffer | null {
@@ -174,10 +189,15 @@ export function heifHasGainMap(buf: Buffer): string | null {
   return null;
 }
 
-/** Replaces Exif items with `tiff` and XMP items with HDR-only XMP, keeping every byte offset. */
+/**
+ * Replaces Exif items with `tiff`, XMP items with HDR-only XMP, other metadata items with zeros, and item names with
+ * spaces, keeping every byte offset.
+ */
 export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
   const out = Buffer.from(buf);
   for (const item of readHeifItems(buf)) {
+    // Spaces, not NULs: the name is NUL-terminated and a MIME item's content type follows it.
+    out.fill(0x20, item.nameRange.start, item.nameRange.start + item.nameRange.length);
     const length = item.extents.reduce((sum, e) => sum + e.length, 0);
     if (!length) continue;
     if (item.type === 'Exif') {
@@ -189,6 +209,8 @@ export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
       const cleaned = item.contentEncoding ? null : sanitizeXmp(heifItemBytes(buf, item).toString('utf8'));
       const data = padXmp(cleaned ?? EMPTY_XMP, length) ?? padXmp(EMPTY_XMP, length) ?? Buffer.alloc(length, 0x20);
       writeItem(out, item, data);
+    } else if (isOtherMetadataItem(item)) {
+      writeItem(out, item, Buffer.alloc(length));
     }
   }
   return out;

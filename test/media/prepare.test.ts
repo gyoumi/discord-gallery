@@ -2,11 +2,44 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareImage, Rejected } from '../../src/media/prepare.js';
 import { extractMetadata } from '../../src/media/strip.js';
 import { leftoverMetadata } from '../../src/media/verify.js';
-import { sanitizeXmp } from '../../src/media/xmp.js';
+import { readHeifItems } from '../../src/media/heif.js';
+import { EMPTY_XMP, sanitizeXmp } from '../../src/media/xmp.js';
 import {
   HDR_LEAKS, insertAfterSoi, jpegSegment, LAT, LEAKS, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, TAKEN_AT, ultraHdrJpeg,
   uprightPng, XMP,
 } from './fixtures.js';
+
+const box = (type: string, ...body: Buffer[]) => {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + Buffer.concat(body).length);
+  head.write(type, 4, 'latin1');
+  return Buffer.concat([head, ...body]);
+};
+const u16 = (n: number) => Buffer.from([n >> 8, n & 0xff]);
+const u32 = (n: number) => {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n);
+  return b;
+};
+const HEIC_FTYP = box('ftyp', Buffer.from('heic\0\0\0\0mif1heic', 'latin1'));
+
+/** A minimal HEIC whose first item is primary, with each item's data in `mdat`. Not decodable, like real HEIC here. */
+function craftedHeic(items: { type: string; name: string; contentType?: string; data: Buffer }[]) {
+  const cstr = (s: string) => Buffer.from(`${s}\0`, 'utf8');
+  const infes = items.map((item, i) =>
+    box('infe', Buffer.from([2, 0, 0, 0]), u16(i + 1), u16(0), Buffer.from(item.type, 'latin1'), cstr(item.name),
+      item.contentType ? cstr(item.contentType) : Buffer.alloc(0)),
+  );
+  const meta = (offsets: number[]) =>
+    box('meta', Buffer.alloc(4),
+      box('pitm', Buffer.alloc(4), u16(1)),
+      box('iinf', Buffer.alloc(4), u16(items.length), ...infes),
+      box('iloc', Buffer.alloc(4), Buffer.from([0x44, 0]), u16(items.length),
+        ...items.map((item, i) => Buffer.concat([u16(i + 1), u16(0), u16(1), u32(offsets[i]!), u32(item.data.length)]))));
+  const mdatStart = HEIC_FTYP.length + meta(items.map(() => 0)).length + 8;
+  const offsets = items.map((_, i) => mdatStart + items.slice(0, i).reduce((n, it) => n + it.data.length, 0));
+  return Buffer.concat([HEIC_FTYP, meta(offsets), box('mdat', ...items.map((i) => i.data))]);
+}
 
 let upright: Buffer;
 beforeAll(async () => {
@@ -135,16 +168,27 @@ describe('prepareImage', () => {
   });
 
   it('rejects a HEIC container with no image in it', async () => {
-    const box = (type: string, body: Buffer) => {
-      const head = Buffer.alloc(8);
-      head.writeUInt32BE(8 + body.length);
-      head.write(type, 4, 'latin1');
-      return Buffer.concat([head, body]);
-    };
-    const ftyp = box('ftyp', Buffer.from('heic\0\0\0\0mif1heic', 'latin1'));
-    const emptyHeic = Buffer.concat([ftyp, box('meta', Buffer.alloc(4))]);
+    const emptyHeic = Buffer.concat([HEIC_FTYP, box('meta', Buffer.alloc(4))]);
     await expect(prepareImage(emptyHeic)).rejects.toThrow(Rejected);
     expect(await leftoverMetadata(emptyHeic)).toEqual(['a HEIF file with no image in it']);
+    const junkPrimary = craftedHeic([{ type: 'junk', name: '', data: Buffer.from('x') }]);
+    expect(await leftoverMetadata(junkPrimary)).toEqual(['a HEIF file with no image in it']);
+  });
+
+  it('blanks HEIF item names and metadata items it cannot inspect', async () => {
+    const heic = craftedHeic([
+      { type: 'hvc1', name: 'IMG_1234.HEIC', data: Buffer.from('PIXELS') },
+      { type: 'mime', name: '', contentType: 'application/x-iptc', data: Buffer.from('PRIVATE-BYLINE Olive, Kyoto') },
+      { type: 'mime', name: 'xmp', contentType: 'application/rdf+xml', data: Buffer.from(EMPTY_XMP) },
+    ]);
+    expect(await leftoverMetadata(heic)).toEqual(['HEIF item names', 'HEIF application/x-iptc item']);
+    const { data, ext } = await prepareImage(heic);
+    expect(ext).toBe('heic');
+    expect(await leftoverMetadata(data)).toEqual([]);
+    expect(data.includes('IMG_1234')).toBe(false);
+    expect(data.includes('PRIVATE')).toBe(false);
+    expect(data.includes('PIXELS')).toBe(true);
+    expect(readHeifItems(data).map((i) => i.contentType ?? i.type)).toEqual(['hvc1', 'application/x-iptc', 'application/rdf+xml']);
   });
 
   it('rejects images it cannot parse instead of posting them unstripped', async () => {

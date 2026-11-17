@@ -195,13 +195,19 @@ describe('naming step', () => {
 });
 
 describe('scan flags and avatar emoji', () => {
-  it('updates scan flags by attachment', async () => {
+  it('adds scan flags by attachment, and a stale snapshot never clears them', async () => {
     const { olive } = await scene();
     const file = posted('x.jpg');
     await upload(olive.id, [file]);
-    await updateScanFlags(db, [{ attachmentId: file.attachmentId, scanFlags: 16 }]);
-    const [row] = await db.select({ scanFlags: images.scanFlags }).from(images).where(eq(images.id, file.id));
-    expect(row!.scanFlags).toBe(16);
+    const message = { channelId: 'dm-1', messageId: `msg-${file.id}` };
+    const flagsOf = async () =>
+      (await db.select({ scanFlags: images.scanFlags }).from(images).where(eq(images.id, file.id)))[0]!.scanFlags;
+    await updateScanFlags(db, { ...message, channelId: 'other' }, [{ attachmentId: file.attachmentId, scanFlags: 16 }]);
+    expect(await flagsOf()).toBe(0);
+    await updateScanFlags(db, message, [{ attachmentId: file.attachmentId, scanFlags: 16 }]);
+    await updateScanFlags(db, message, [{ attachmentId: file.attachmentId, scanFlags: 0 }]);
+    await updateScanFlags(db, message, [{ attachmentId: file.attachmentId, scanFlags: 32 }]);
+    expect(await flagsOf()).toBe(48);
   });
 
   it('marks the emoji stale until made, and again when the avatar changes', async () => {

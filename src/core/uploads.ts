@@ -179,9 +179,27 @@ export async function nameUpload(
   return result;
 }
 
-/** Discord sets content-scan flags on attachments, sometimes after the message is sent. */
-export async function updateScanFlags(ex: Executor, flags: { attachmentId: string; scanFlags: number }[]) {
+/**
+ * Discord sets content-scan flags on attachments, sometimes after the message is sent. Flags are only ever added,
+ * so a stale snapshot (a live update and the post-upload re-read can land in either order) can't clear a newer one.
+ * Scoped by channel and message to use `images_message_idx`.
+ */
+export async function updateScanFlags(
+  ex: Executor,
+  message: { channelId: string; messageId: string },
+  flags: { attachmentId: string; scanFlags: number }[],
+) {
   for (const { attachmentId, scanFlags } of flags) {
-    await ex.update(images).set({ scanFlags }).where(eq(images.attachmentId, attachmentId));
+    if (!scanFlags) continue;
+    await ex
+      .update(images)
+      .set({ scanFlags: sql`${images.scanFlags} | ${scanFlags}` })
+      .where(
+        and(
+          eq(images.storageChannelId, message.channelId),
+          eq(images.messageId, message.messageId),
+          eq(images.attachmentId, attachmentId),
+        ),
+      );
   }
 }

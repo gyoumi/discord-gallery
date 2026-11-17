@@ -1,7 +1,7 @@
 import exifr from 'exifr';
 import { XMLParser } from 'fast-xml-parser';
 import sharp from 'sharp';
-import { heifHasImageData, heifItemBytes, readHeifItems } from './heif.js';
+import { heifHasImageData, heifItemBytes, isOtherMetadataItem, readHeifItems, type HeifItem } from './heif.js';
 import { detectFormat } from './strip.js';
 import { KEEP_NS } from './xmp.js';
 
@@ -78,9 +78,21 @@ async function exifProblems(tiff: Buffer, allowed: ReadonlySet<string>): Promise
     .map((tag) => `EXIF ${tag}`);
 }
 
+// Item names and metadata items other than Exif and XMP can carry text such as the original filename or IPTC.
+function heifItemProblems(buf: Buffer, items: HeifItem[]): string[] {
+  const problems: string[] = [];
+  if (items.some((item) => item.name.trim())) problems.push('HEIF item names');
+  for (const item of items) {
+    if (isOtherMetadataItem(item) && heifItemBytes(buf, item).some((b) => b !== 0)) {
+      problems.push(`HEIF ${item.contentType ?? item.type} item`);
+    }
+  }
+  return problems;
+}
+
 // libvips reports only the primary image's EXIF, and HEIF files can hold several Exif items.
-function heifExifBlocks(buf: Buffer): Buffer[] {
-  return readHeifItems(buf)
+function heifExifBlocks(buf: Buffer, items: HeifItem[]): Buffer[] {
+  return items
     .filter((item) => item.type === 'Exif')
     .map((item) => {
       const data = heifItemBytes(buf, item);
@@ -123,7 +135,11 @@ export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
 
   let exifBlocks: Buffer[];
   try {
-    exifBlocks = format === 'heif' ? heifExifBlocks(buf) : meta?.exif ? [tiffOf(meta.exif)] : [];
+    if (format === 'heif') {
+      const items = readHeifItems(buf);
+      problems.push(...heifItemProblems(buf, items));
+      exifBlocks = heifExifBlocks(buf, items);
+    } else exifBlocks = meta?.exif ? [tiffOf(meta.exif)] : [];
   } catch {
     return ['a HEIF structure that could not be read'];
   }
