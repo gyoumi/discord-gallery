@@ -81,11 +81,18 @@ async function prepareAll(files: Attachment[], sizeLimit: number) {
   return { ready, rejected };
 }
 
+/**
+ * Text on each storage message. The spoilered `gimg:v1 u=<uploaderId>` tag, with the image IDs in the filenames, lets the
+ * index be rebuilt by scanning storage; a rebuild matches the tag anywhere in the message.
+ */
+export const storageNote = (uploaderId: string) =>
+  `-# Gallery storage. The hidden tag lets the bot rebuild your galleries if its database is lost: ||gimg:v1 u=${uploaderId}||`;
+
 async function postToDm(user: User, ready: Ready[]): Promise<Message> {
   try {
     const dm = await user.createDM();
     return await dm.send({
-      content: `gimg:v1 u=${user.id}`,
+      content: storageNote(user.id),
       files: ready.map((r) => ({ attachment: r.prepared.data, name: `${r.id}.${r.prepared.ext}` })),
       flags: MessageFlags.SuppressNotifications,
       allowedMentions: { parse: [] },
