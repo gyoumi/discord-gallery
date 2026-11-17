@@ -144,7 +144,7 @@ export function imageTargetsView(fromGalleryId: string, imageId: string, name: s
   const options = targets.map((t) => ({ label: plain(t.name), value: t.id }));
   return view(
     container(
-      text(`## Add ${safe(name)} to a gallery\nIt keeps this name there unless you rename it.`),
+      text(`## Add ${safe(name)} to a gallery\nIt goes in under its My uploads name. Use Rename there to call it something else.`),
       row(select(ids.imageTarget(fromGalleryId, imageId), 'Pick a gallery…', options)),
       row(back),
     ),

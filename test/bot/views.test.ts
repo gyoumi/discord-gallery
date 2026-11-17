@@ -353,6 +353,7 @@ describe('/add views', () => {
     expect(textOf(v)).toContain("It's already in every gallery you're in");
     expect(buttonsOf(v).map((b) => b.custom_id)).toEqual([imageIds.view(GALLERY_ID, entry(1).imageId)]);
     const pick = imageTargetsView(GALLERY_ID, entry(1).imageId, 'Photo 1', [{ id: 'G2', name: 'Osaka' }]);
+    expect(textOf(pick)).toContain('It goes in under its My uploads name.');
     expect(selectOf(pick)).toMatchObject({ custom_id: addIds.imageTarget(GALLERY_ID, entry(1).imageId), options: [{ label: 'Osaka', value: 'G2' }] });
   });
 });
