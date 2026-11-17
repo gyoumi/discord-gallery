@@ -85,7 +85,9 @@ export async function addImages(
   });
 }
 
+/** Locks the gallery, then checks the actor may edit the entry. Call inside a transaction. */
 async function editableEntry(tx: Executor, actorId: string, galleryId: string, imageId: string, action: string) {
+  await lockGallery(tx, galleryId);
   const access = await requireAccess(tx, actorId, galleryId, () => true, '');
   const [entry] = await tx
     .select({ uploaderId: images.uploaderId })
@@ -107,7 +109,6 @@ export async function renameEntry(
   const wanted = cleanName(rawName);
   return ex.transaction(async (tx) => {
     await editableEntry(tx, actorId, galleryId, imageId, 'rename');
-    await lockGallery(tx, galleryId);
     const name = freeName(wanted, await takenNames(tx, galleryId, imageId));
     await tx
       .update(galleryImages)
@@ -126,22 +127,27 @@ export async function setCaption(
   rawCaption: string | null,
 ): Promise<{ caption: string | null }> {
   const caption = cleanCaption(rawCaption);
-  await editableEntry(ex, actorId, galleryId, imageId, 'edit the caption of');
-  await ex
-    .update(galleryImages)
-    .set({ caption })
-    .where(and(eq(galleryImages.galleryId, galleryId), eq(galleryImages.imageId, imageId)));
-  return { caption };
+  return ex.transaction(async (tx) => {
+    await editableEntry(tx, actorId, galleryId, imageId, 'edit the caption of');
+    await tx
+      .update(galleryImages)
+      .set({ caption })
+      .where(and(eq(galleryImages.galleryId, galleryId), eq(galleryImages.imageId, imageId)));
+    return { caption };
+  });
 }
 
 /** Any member. The file and its other entries are untouched. */
 export async function removeEntry(ex: Executor, actorId: string, galleryId: string, imageId: string): Promise<void> {
-  await requireAccess(ex, actorId, galleryId, can.removeEntry, 'To remove an image from My uploads, use Delete everywhere.');
-  const removed = await ex
-    .delete(galleryImages)
-    .where(and(eq(galleryImages.galleryId, galleryId), eq(galleryImages.imageId, imageId)))
-    .returning({ imageId: galleryImages.imageId });
-  if (!removed.length) deny(ENTRY_NOT_FOUND);
+  await ex.transaction(async (tx) => {
+    await lockGallery(tx, galleryId);
+    await requireAccess(tx, actorId, galleryId, can.removeEntry, 'To remove an image from My uploads, use Delete everywhere.');
+    const removed = await tx
+      .delete(galleryImages)
+      .where(and(eq(galleryImages.galleryId, galleryId), eq(galleryImages.imageId, imageId)))
+      .returning({ imageId: galleryImages.imageId });
+    if (!removed.length) deny(ENTRY_NOT_FOUND);
+  });
 }
 
 /** The uploader, or a member of any gallery containing the image. */
