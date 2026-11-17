@@ -1,9 +1,22 @@
-import { ComponentType } from 'discord.js';
+import { ButtonStyle, ComponentType, TextInputStyle, type APIModalInteractionResponseCallbackData } from 'discord.js';
 import type { Entry } from '../../core/browse.js';
-import type { GalleryAccess } from '../../core/permissions.js';
-import { container, plain, safe, text, view, type View } from '../ui.js';
+import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
+import { can, type GalleryAccess } from '../../core/permissions.js';
+import { button, container, plain, plural, row, safe, text, view, type View } from '../ui.js';
 import { spoilered } from './galleries.js';
 import { formatSize } from './upload.js';
+
+export const ids = {
+  /** Re-renders the image view; also Cancel on the delete confirmation. */
+  view: (galleryId: string, imageId: string) => `im:vw:${galleryId}:${imageId}`,
+  remove: (galleryId: string, imageId: string) => `im:rm:${galleryId}:${imageId}`,
+  delete: (galleryId: string, imageId: string) => `im:dl:${galleryId}:${imageId}`,
+  confirmDelete: (galleryId: string, imageId: string) => `im:dx:${galleryId}:${imageId}`,
+  /** Buttons and the forms they open share the ID. */
+  rename: (galleryId: string, imageId: string) => `imf:rn:${galleryId}:${imageId}`,
+  caption: (galleryId: string, imageId: string) => `imf:cp:${galleryId}:${imageId}`,
+  field: 'value',
+};
 
 /** Users without an avatar get one of Discord's default ones, picked from their ID. */
 export function avatarUrl(userId: string, hash: string | null): string {
@@ -12,13 +25,45 @@ export function avatarUrl(userId: string, hash: string | null): string {
   return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
 }
 
-/** One image with its entry name, caption and uploader. The original filename is shown only to the uploader. */
-export function entryView(access: GalleryAccess, e: Entry, url: string, viewerId: string): View {
-  const lines = [`## ${safe(e.name)}`];
+const MAX_LISTED_GALLERIES = 5;
+
+function listed(names: string[]): string {
+  const shown = names.slice(0, MAX_LISTED_GALLERIES).map((n) => safe(n, 60)).join(', ');
+  const more = names.length - MAX_LISTED_GALLERIES;
+  return more > 0 ? `${shown} and ${more} more` : shown;
+}
+
+export type EntryViewInput = {
+  access: GalleryAccess;
+  entry: Entry;
+  url: string;
+  viewerId: string;
+  /** Galleries holding this image that the viewer can open. */
+  galleries: string[];
+  notice?: string;
+};
+
+/**
+ * One image with its entry name, caption and uploader, plus the actions this viewer may take. The original filename is
+ * shown only to the uploader.
+ */
+export function entryView({ access, entry: e, url, viewerId, galleries, notice }: EntryViewInput): View {
+  const g = access.gallery.id;
+  const lines = notice ? [notice] : [];
+  lines.push(`## ${safe(e.name)}`);
   if (e.caption) lines.push(safe(e.caption, 1000));
   const uploaded = Math.floor(e.uploadedAt.getTime() / 1000);
   lines.push(`-# Uploaded by ${safe(e.uploaderName, 40)} · <t:${uploaded}:D> · ${formatSize(e.size)}`);
+  if (galleries.length) lines.push(`-# In: ${listed(galleries)}`);
   if (e.uploaderId === viewerId) lines.push(`-# Original file: ${safe(e.originalFilename)}`);
+
+  const actions = [];
+  if (can.editEntry(access, viewerId, e.uploaderId)) {
+    actions.push(button(ids.rename(g, e.imageId), 'Rename'), button(ids.caption(g, e.imageId), 'Edit caption'));
+  }
+  if (can.removeEntry(access)) actions.push(button(ids.remove(g, e.imageId), 'Remove from gallery'));
+  if (e.uploaderId === viewerId) actions.push(button(ids.delete(g, e.imageId), 'Delete everywhere', ButtonStyle.Danger));
+
   return view(
     container(
       {
@@ -30,6 +75,68 @@ export function entryView(access: GalleryAccess, e: Entry, url: string, viewerId
         type: ComponentType.MediaGallery,
         items: [{ media: { url }, description: plain(e.name, 500), spoiler: spoilered(access.gallery.kind, e) }],
       },
+      ...(actions.length ? [row(...actions)] : []),
     ),
   );
+}
+
+export function deleteConfirmView(galleryId: string, e: Entry, galleryCount: number): View {
+  const where = galleryCount > 1 ? `all ${plural(galleryCount, 'gallery', 'galleries')} it's in` : 'My uploads';
+  return view(
+    container(
+      text(`## Delete ${safe(e.name)} everywhere?\nIt's removed from ${where}, and the file is deleted from your DMs. This can't be undone.`),
+      row(
+        button(ids.confirmDelete(galleryId, e.imageId), 'Delete everywhere', ButtonStyle.Danger),
+        button(ids.view(galleryId, e.imageId), 'Cancel'),
+      ),
+    ),
+  );
+}
+
+export const doneView = (message: string): View => view(container(text(message)));
+
+export function renameForm(galleryId: string, e: Entry, inUploads: boolean): APIModalInteractionResponseCallbackData {
+  return {
+    custom_id: ids.rename(galleryId, e.imageId),
+    title: 'Rename image',
+    components: [
+      {
+        type: ComponentType.Label,
+        label: 'Name',
+        description: inUploads
+          ? 'Your name for this image. Galleries keep the names they have.'
+          : 'The name in this gallery only. Other galleries keep theirs.',
+        component: {
+          type: ComponentType.TextInput,
+          custom_id: ids.field,
+          style: TextInputStyle.Short,
+          min_length: 1,
+          max_length: NAME_MAX,
+          value: e.name,
+        },
+      },
+    ],
+  };
+}
+
+export function captionForm(galleryId: string, e: Entry): APIModalInteractionResponseCallbackData {
+  return {
+    custom_id: ids.caption(galleryId, e.imageId),
+    title: 'Edit caption',
+    components: [
+      {
+        type: ComponentType.Label,
+        label: 'Caption',
+        description: 'In this gallery only. Leave empty to remove it.',
+        component: {
+          type: ComponentType.TextInput,
+          custom_id: ids.field,
+          style: TextInputStyle.Paragraph,
+          required: false,
+          max_length: CAPTION_MAX,
+          ...(e.caption ? { value: e.caption } : {}),
+        },
+      },
+    ],
+  };
 }

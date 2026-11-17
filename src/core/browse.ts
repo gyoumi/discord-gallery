@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, sql } from 'drizzle-orm';
 import type { Executor } from '../db/connect.js';
-import { galleryImages, images, users } from '../db/schema.js';
+import { galleries, galleryImages, galleryMembers, images, users } from '../db/schema.js';
 import { deny } from './errors.js';
 import { ENTRY_NOT_FOUND } from './entries.js';
 
@@ -86,6 +86,61 @@ export async function galleryPage(ex: Executor, galleryId: string, page: number,
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
+}
+
+/** Galleries the user can open: ones they're a member of, and their own My uploads. */
+const accessibleTo = (userId: string) =>
+  sql`((${galleries.kind} = 'uploads' and ${galleries.ownerId} = ${userId}) or exists (
+    select 1 from ${galleryMembers} where ${galleryMembers.galleryId} = ${galleries.id} and ${galleryMembers.userId} = ${userId}))`;
+
+export type EntryMatch = {
+  galleryId: string;
+  galleryName: string;
+  galleryKind: 'shared' | 'uploads';
+  imageId: string;
+  name: string;
+  uploaderName: string;
+};
+
+/** `/image` autocomplete: entries in galleries the user can open, names starting with `query` first, then newest. */
+export async function searchEntries(ex: Executor, userId: string, query: string, limit = 25): Promise<EntryMatch[]> {
+  const pattern = query.replace(/[\\%_]/g, (c) => `\\${c}`);
+  return ex
+    .select({
+      galleryId: galleries.id,
+      galleryName: galleries.name,
+      galleryKind: galleries.kind,
+      imageId: galleryImages.imageId,
+      name: galleryImages.name,
+      uploaderName: users.displayName,
+    })
+    .from(galleryImages)
+    .innerJoin(galleries, eq(galleries.id, galleryImages.galleryId))
+    .innerJoin(images, eq(images.id, galleryImages.imageId))
+    .innerJoin(users, eq(users.id, images.uploaderId))
+    .where(and(accessibleTo(userId), eq(images.status, 'ok'), query ? ilike(galleryImages.name, `%${pattern}%`) : undefined))
+    .orderBy(desc(sql`${galleryImages.name} ilike ${`${pattern}%`}`), desc(galleryImages.addedAt), asc(galleryImages.imageId))
+    .limit(limit);
+}
+
+/** Names of the galleries holding the image that the user can open, My uploads first. */
+export async function imageGalleries(ex: Executor, userId: string, imageId: string): Promise<string[]> {
+  const rows = await ex
+    .select({ name: galleries.name, kind: galleries.kind })
+    .from(galleryImages)
+    .innerJoin(galleries, eq(galleries.id, galleryImages.galleryId))
+    .where(and(eq(galleryImages.imageId, imageId), accessibleTo(userId)))
+    .orderBy(desc(sql`${galleries.kind} = 'uploads'`), asc(sql`lower(${galleries.name})`));
+  return rows.map((r) => (r.kind === 'uploads' ? 'My uploads' : r.name));
+}
+
+/** How many galleries hold the image, including ones the viewer can't open. */
+export async function countEntries(ex: Executor, imageId: string): Promise<number> {
+  const [row] = await ex
+    .select({ n: sql<number>`count(*)::int` })
+    .from(galleryImages)
+    .where(eq(galleryImages.imageId, imageId));
+  return row!.n;
 }
 
 /** One entry of a gallery. Callers check access first. */
