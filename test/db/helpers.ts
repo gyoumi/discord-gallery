@@ -3,8 +3,9 @@ import { ulid } from 'ulid';
 import { connect } from '../../src/db/connect.js';
 import { images } from '../../src/db/schema.js';
 import { ensureUser } from '../../src/core/users.js';
+import { TEST_DATABASE_URL } from './url.js';
 
-export const TEST_DATABASE_URL = 'postgres://gallery:gallery@localhost:54329/gallery_test';
+export { TEST_DATABASE_URL };
 
 /** A connection to the test database, emptied before each test. */
 export function useTestDb() {

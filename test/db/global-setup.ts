@@ -2,7 +2,7 @@
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { connect } from '../../src/db/connect.js';
-import { TEST_DATABASE_URL } from './helpers.js';
+import { TEST_DATABASE_URL } from './url.js';
 
 export default async function setup() {
   const admin = postgres(TEST_DATABASE_URL.replace(/\/gallery_test$/, '/gallery'), { onnotice: () => {} });
