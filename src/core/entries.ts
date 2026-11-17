@@ -1,8 +1,8 @@
 import { and, eq, exists, inArray, ne, or, sql } from 'drizzle-orm';
 import type { Executor } from '../db/connect.js';
-import { galleries, galleryImages, galleryMembers, images } from '../db/schema.js';
+import { galleryImages, galleryMembers, images } from '../db/schema.js';
 import { deny } from './errors.js';
-import { requireAccess } from './galleries.js';
+import { lockGallery, requireAccess } from './galleries.js';
 import { cleanCaption, cleanName, freeName } from './names.js';
 import { can } from './permissions.js';
 
@@ -10,10 +10,6 @@ export const ENTRY_NOT_FOUND = "That image isn't in this gallery any more.";
 
 export type Placement = { imageId: string; name: string };
 export type Placed = Placement & { added: boolean };
-
-async function lockGallery(tx: Executor, galleryId: string) {
-  await tx.select({ id: galleries.id }).from(galleries).where(eq(galleries.id, galleryId)).for('update');
-}
 
 async function takenNames(tx: Executor, galleryId: string, exceptImageId?: string): Promise<Set<string>> {
   const rows = await tx
@@ -71,18 +67,22 @@ export async function addImages(
   galleryId: string,
   items: Placement[],
 ): Promise<Placed[]> {
-  const access = await requireAccess(ex, actorId, galleryId, () => true, '');
-  const found = await ex
-    .select({ id: images.id, uploaderId: images.uploaderId })
-    .from(images)
-    .where(and(inArray(images.id, items.map((i) => i.imageId)), eq(images.status, 'ok')));
-  const uploaderOf = new Map(found.map((i) => [i.id, i.uploaderId]));
-  for (const item of items) {
-    const uploaderId = uploaderOf.get(item.imageId);
-    if (!uploaderId) deny('One of the images you picked no longer exists.');
-    if (!can.addImage(access, actorId, uploaderId)) deny('You can only add images you uploaded.');
-  }
-  return placeImages(ex, galleryId, actorId, items);
+  return ex.transaction(async (tx) => {
+    // Check membership under the gallery lock so a concurrent leave or removal can't slip in between.
+    await lockGallery(tx, galleryId);
+    const access = await requireAccess(tx, actorId, galleryId, () => true, '');
+    const found = await tx
+      .select({ id: images.id, uploaderId: images.uploaderId })
+      .from(images)
+      .where(and(inArray(images.id, items.map((i) => i.imageId)), eq(images.status, 'ok')));
+    const uploaderOf = new Map(found.map((i) => [i.id, i.uploaderId]));
+    for (const item of items) {
+      const uploaderId = uploaderOf.get(item.imageId);
+      if (!uploaderId) deny('One of the images you picked no longer exists.');
+      if (!can.addImage(access, actorId, uploaderId)) deny('You can only add images you uploaded.');
+    }
+    return placeImages(tx, galleryId, actorId, items);
+  });
 }
 
 async function editableEntry(tx: Executor, actorId: string, galleryId: string, imageId: string, action: string) {

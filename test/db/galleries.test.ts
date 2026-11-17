@@ -7,7 +7,7 @@ import { Denied } from '../../src/core/errors.js';
 import { createGallery, GALLERY_NOT_FOUND, getAccess, listGalleries, removeGallery } from '../../src/core/galleries.js';
 import { countOwnEntries, invite, leaveGallery, removeMember, respondToInvite } from '../../src/core/sharing.js';
 import { ensureUser } from '../../src/core/users.js';
-import { galleries, galleryImages, images, users } from '../../src/db/schema.js';
+import { galleries, galleryImages, galleryInvites, images, users } from '../../src/db/schema.js';
 import { image, user, useTestDb } from './helpers.js';
 
 const db = useTestDb();
@@ -270,6 +270,14 @@ describe('leaving and removing members', () => {
     await invite(db, olive.id, kyoto.id, profile(xia));
     expect((await removeMember(db, olive.id, kyoto.id, xia.id)).was).toBe('invite');
     await denied(respondToInvite(db, xia.id, kyoto.id, true), 'no longer available');
+  });
+
+  it('removing a member also clears a leftover invite, so it cannot restore access', async () => {
+    const { olive, max, kyoto } = await scene();
+    await db.insert(galleryInvites).values({ galleryId: kyoto.id, userId: max.id, invitedBy: olive.id });
+    expect((await removeMember(db, olive.id, kyoto.id, max.id)).was).toBe('member');
+    await denied(respondToInvite(db, max.id, kyoto.id, true), 'no longer available');
+    expect((await getAccess(db, max.id, kyoto.id))?.role).toBeNull();
   });
 });
 

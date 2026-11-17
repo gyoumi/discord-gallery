@@ -18,6 +18,14 @@ export async function createGallery(ex: Executor, ownerId: string, rawName: stri
   return { id, name };
 }
 
+/**
+ * Row-locks the gallery for the rest of the transaction. Membership changes and entry placement all take
+ * this lock first, so they run one at a time per gallery.
+ */
+export async function lockGallery(tx: Executor, galleryId: string) {
+  await tx.select({ id: galleries.id }).from(galleries).where(eq(galleries.id, galleryId)).for('update');
+}
+
 export async function getAccess(ex: Executor, userId: string, galleryId: string): Promise<GalleryAccess | null> {
   const [row] = await ex
     .select({
