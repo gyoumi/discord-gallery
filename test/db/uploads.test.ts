@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { placeImages } from '../../src/core/entries.js';
+import { addFromUploads, nameAdded } from '../../src/core/add.js';
+import { placeImages, removeEntry } from '../../src/core/entries.js';
 import { Denied } from '../../src/core/errors.js';
 import { createGallery } from '../../src/core/galleries.js';
 import { invite, leaveGallery, respondToInvite } from '../../src/core/sharing.js';
@@ -160,6 +161,22 @@ describe('naming step', () => {
     expect(named).toEqual({ imageId: file.id, name: 'Sunset-2', differs: [{ gallery: 'Osaka', name: 'Sunset' }] });
     expect((await names(kyoto.id)).get(file.id)!.name).toBe('Sunset-2');
     expect((await names(osaka.id)).get(file.id)!.name).toBe('Sunset');
+  });
+
+  it("leaves entries added later with /add alone, even after a remove and re-add, keeping their gallery's name", async () => {
+    const { olive, kyoto, osaka } = await scene();
+    const file = posted('IMG_5.jpg');
+    await upload(olive.id, [file], [kyoto.id]);
+    const added = await addFromUploads(db, olive.id, osaka.id, [file.id]);
+    await nameAdded(db, olive.id, osaka.id, added.batch!, [{ imageId: file.id, name: 'Castle' }]);
+    await removeEntry(db, olive.id, kyoto.id, file.id);
+    await addFromUploads(db, olive.id, kyoto.id, [file.id]);
+
+    const [named] = await nameUpload(db, olive.id, `msg-${file.id}`, [{ imageId: file.id, name: 'Sunset' }]);
+    expect(named).toEqual({ imageId: file.id, name: 'Sunset', differs: [] });
+    expect((await names(olive.uploadsGalleryId)).get(file.id)!.name).toBe('Sunset');
+    expect((await names(osaka.id)).get(file.id)!.name).toBe('Castle');
+    expect((await names(kyoto.id)).get(file.id)!.name).toBe('IMG_5');
   });
 
   it('applies concurrent naming submissions one at a time, so every gallery ends up with the same name', async () => {
