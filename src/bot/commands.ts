@@ -14,9 +14,14 @@ export type Command = {
   run(interaction: ChatInputCommandInteraction): Promise<void>;
 };
 
-/** Handles components whose custom ID starts with `prefix:`; `args` are the remaining `:`-separated parts. */
+/**
+ * Handles components whose custom ID starts with `prefix:`; `args` are the remaining `:`-separated parts.
+ * The router acknowledges first: `defer: 'reply'` opens a private reply, `'update'` edits the clicked message.
+ * Either way the handler answers with `editReply`. Commands always get a private reply.
+ */
 export type ComponentHandler = {
   prefix: string;
+  defer: 'reply' | 'update';
   run(interaction: MessageComponentInteraction, args: string[]): Promise<void>;
 };
 
@@ -35,7 +40,7 @@ const ping: Command = {
   async run(interaction) {
     const started = Date.now();
     await sql`select 1`;
-    await interaction.reply({ content: `Pong. Database ${Date.now() - started} ms.`, flags: MessageFlags.Ephemeral });
+    await interaction.editReply(`Pong. Database ${Date.now() - started} ms.`);
   },
 };
 
@@ -46,16 +51,14 @@ const create: Command = {
   async run(interaction) {
     const gallery = await createGallery(db, interaction.user.id, interaction.options.getString('name', true));
     const access = await requireAccess(db, interaction.user.id, gallery.id, can.view, '');
-    await interaction.reply(
-      ephemeral(galleryView(access, `Created **${safe(gallery.name)}**. Invite people with \`/share\`.`)),
-    );
+    await interaction.editReply(galleryView(access, `Created **${safe(gallery.name)}**. Invite people with \`/share\`.`));
   },
 };
 
 const galleries: Command = {
   data: command('galleries', 'Show your galleries and invites'),
   async run(interaction) {
-    await interaction.reply(ephemeral(galleryListView(await listGalleries(db, interaction.user.id))));
+    await interaction.editReply(galleryListView(await listGalleries(db, interaction.user.id)));
   },
 };
 
@@ -63,21 +66,23 @@ export const commands: Command[] = [ping, create, galleries];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
+  defer: 'reply',
   async run(interaction) {
     if (!interaction.isStringSelectMenu() || interaction.customId !== ids.open) return;
     const access = await requireAccess(db, interaction.user.id, interaction.values[0]!, can.view, '');
-    await interaction.reply(ephemeral(galleryView(access)));
+    await interaction.editReply(galleryView(access));
   },
 };
 
 const answerInvite: ComponentHandler = {
   prefix: 'inv',
+  defer: 'update',
   async run(interaction, [choice, galleryId]) {
     if (!galleryId || (choice !== 'a' && choice !== 'd')) return;
     const accept = choice === 'a';
     const { galleryName } = await respondToInvite(db, interaction.user.id, galleryId, accept);
     const notice = accept ? `You joined **${safe(galleryName)}**.` : `Declined the invite to **${safe(galleryName)}**.`;
-    await interaction.update(galleryListView(await listGalleries(db, interaction.user.id), notice));
+    await interaction.editReply(galleryListView(await listGalleries(db, interaction.user.id), notice));
     if (accept) {
       const access = await getAccess(db, interaction.user.id, galleryId);
       if (access) await interaction.followUp(ephemeral(galleryView(access)));
