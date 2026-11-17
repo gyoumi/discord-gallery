@@ -1,8 +1,8 @@
 import exifr from 'exifr';
 import sharp, { type Sharp } from 'sharp';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { heifExifTiff, heifItemBytes, readHeifItems } from '../src/media/heif.js';
-import { describeHdr, extractMetadata, jpegPrimaryLength, readAppleHdr, stripMetadata } from '../src/media/strip.js';
+import { heifExifTiff, heifItemBytes, readHeifItems } from '../../src/media/heif.js';
+import { describeHdr, extractMetadata, jpegPrimaryLength, readAppleHdr, stripMetadata } from '../../src/media/strip.js';
 import {
   HDR_LEAKS, LAT, LEAKS, LON, TAKEN_AT, meanDiff, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, rawOf,
   storedFor, ultraHdrJpeg, uprightPng, type Raw,

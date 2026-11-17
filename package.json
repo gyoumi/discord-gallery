@@ -10,7 +10,7 @@
     "db:migrate": "drizzle-kit migrate",
     "register": "tsx --env-file=.env src/register.ts"
   },
-  "private": "true",
+  "private": true,
   "type": "module",
   "engines": {
     "node": ">=22"
