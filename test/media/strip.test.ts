@@ -1,7 +1,7 @@
 import exifr from 'exifr';
 import sharp, { type Sharp } from 'sharp';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { heifExifTiff, heifItemBytes, readHeifItems } from '../../src/media/heif.js';
+import { heifExifTiff, heifHasImageData, heifItemBytes, readHeifItems } from '../../src/media/heif.js';
 import { describeHdr, extractMetadata, jpegPrimaryLength, readAppleHdr, stripMetadata } from '../../src/media/strip.js';
 import {
   HDR_LEAKS, LAT, LEAKS, LON, TAKEN_AT, meanDiff, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, rawOf,
@@ -188,6 +188,11 @@ describe('AVIF (HEIF container, same code path as iPhone HEIC)', () => {
   beforeAll(async () => {
     original = await phoneAvif(upright);
     stripped = await stripMetadata(original);
+  });
+
+  it('passes the structural image check used when HEIC cannot be decoded', () => {
+    expect(heifHasImageData(original)).toBe(true);
+    expect(heifHasImageData(stripped)).toBe(true);
   });
 
   it('has Exif and XMP items to strip', () => {

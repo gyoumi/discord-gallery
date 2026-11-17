@@ -1,12 +1,20 @@
-import { Client, Events, GatewayIntentBits } from 'discord.js';
+import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { handleInteraction } from './bot/router.js';
+import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
 import { sql } from './db/client.js';
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+// DM channels and older messages aren't cached after a restart; the partials let their update events through.
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
+  partials: [Partials.Channel, Partials.Message],
+});
 
 client.once(Events.ClientReady, (c) => console.log(`Logged in as ${c.user.tag}`));
 client.on(Events.InteractionCreate, handleInteraction);
+client.on(Events.MessageUpdate, (_, message) => {
+  onStorageMessageUpdate(message).catch((error) => console.error('Scan flag update failed', message.id, error));
+});
 
 async function shutdown() {
   await client.destroy();

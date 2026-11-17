@@ -6,13 +6,26 @@ const IMAGE_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'm
 
 type Box = { type: string; start: number; body: number; end: number };
 type Extent = { start: number; length: number };
-export type HeifItem = { id: number; type: string; contentType?: string; contentEncoding?: string; extents: Extent[] };
+export type HeifItem = {
+  id: number;
+  type: string;
+  /** `item_name` from the `infe` box: free text that some writers fill with the original filename. */
+  name: string;
+  nameRange: Extent;
+  /** `item_uri_type` of a `uri ` item, which sits in the header rather than the item data. */
+  uriType?: string;
+  uriTypeRange?: Extent;
+  contentType?: string;
+  contentEncoding?: string;
+  extents: Extent[];
+};
 
 export function isHeifImage(buf: Buffer): boolean {
   if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return false;
-  const size = buf.readUInt32BE(0);
+  // The declared box size is untrusted; never scan past the bytes we actually have.
+  const end = Math.min(buf.readUInt32BE(0), buf.length);
   const brands = [buf.toString('latin1', 8, 12)];
-  for (let i = 16; i + 4 <= size; i += 4) brands.push(buf.toString('latin1', i, i + 4));
+  for (let i = 16; i + 4 <= end; i += 4) brands.push(buf.toString('latin1', i, i + 4));
   return brands.some((b) => IMAGE_BRANDS.has(b));
 }
 
@@ -60,7 +73,13 @@ function parseIinf(buf: Buffer, box: Box) {
     const type = buf.toString('latin1', at, at + 4);
     at += 4;
     const name = cString(buf, at, infe.end);
-    const item: Omit<HeifItem, 'extents'> = { id, type };
+    const nameLength = Buffer.byteLength(name.value);
+    const item: Omit<HeifItem, 'extents'> = { id, type, name: name.value, nameRange: { start: at, length: nameLength } };
+    if (type === 'uri ') {
+      const uriType = cString(buf, name.next, infe.end);
+      item.uriType = uriType.value;
+      item.uriTypeRange = { start: name.next, length: Buffer.byteLength(uriType.value) };
+    }
     if (type === 'mime') {
       const contentType = cString(buf, name.next, infe.end);
       item.contentType = contentType.value;
@@ -110,11 +129,15 @@ function parseIloc(buf: Buffer, box: Box, idat: Box | undefined) {
   return locations;
 }
 
-/** Lists items with their absolute byte ranges. */
-export function readHeifItems(buf: Buffer): HeifItem[] {
+function metaChildren(buf: Buffer): Box[] {
   const meta = [...boxes(buf, 0, buf.length)].find((b) => b.type === 'meta');
   if (!meta) throw new Error('HEIF file has no meta box');
-  const children = [...boxes(buf, meta.body + 4, meta.end)];
+  return [...boxes(buf, meta.body + 4, meta.end)];
+}
+
+/** Lists items with their absolute byte ranges. */
+export function readHeifItems(buf: Buffer): HeifItem[] {
+  const children = metaChildren(buf);
   const iinf = children.find((b) => b.type === 'iinf');
   const iloc = children.find((b) => b.type === 'iloc');
   const idat = children.find((b) => b.type === 'idat');
@@ -134,7 +157,106 @@ function writeItem(out: Buffer, item: HeifItem, data: Buffer) {
   }
 }
 
-const isXmpItem = (item: HeifItem) => item.type === 'mime' && item.contentType === 'application/rdf+xml';
+const METADATA_ITEMS = new Set(['Exif', 'mime', 'uri ']);
+
+// Boxes needed to find and render the images. Others (C2PA `uuid`, `free`, `xml `, vendor boxes) can hold anything.
+const TOP_KEEP = new Set(['ftyp', 'meta', 'mdat', 'moov']);
+const META_KEEP = new Set(['hdlr', 'pitm', 'iloc', 'iinf', 'iref', 'iprp', 'idat', 'dinf', 'grpl']);
+
+const SEQUENCE_CONTAINERS = new Set(['trak', 'mdia', 'minf', 'edts']);
+const TIMED_HEADERS = new Set(['mvhd', 'tkhd', 'mdhd']);
+export type HeifRange = { label: string; start: number; end: number; zero?: boolean };
+
+/**
+ * Byte ranges that can hold free-form data but aren't items: boxes outside the allowlists, any `meta` after the first,
+ * the `hdlr` name, `udes` user descriptions (name, description, tags), data reference URLs, and in image sequences
+ * user data (which can hold a location), nested meta and creation times. Stripping blanks them in place (`zero`
+ * ranges with zeros) and verification checks they're blank.
+ */
+export function heifFreeformRanges(buf: Buffer): HeifRange[] {
+  const ranges: HeifRange[] = [];
+  const drop = (b: Box, start = b.body) => ranges.push({ label: `HEIF ${b.type.trim()} box`, start, end: b.end });
+  // The handler's free-text name (often the writing software) follows version, pre_defined, type and reserved.
+  const handlerName = (hdlr: Box) => {
+    if (hdlr.body + 24 < hdlr.end) drop(hdlr, hdlr.body + 24);
+  };
+  // `url `/`urn ` entries name where external data lives; self-contained ones hold nothing after their flags.
+  const dataReferences = (dinf: Box) => {
+    for (const dref of boxes(buf, dinf.body, dinf.end)) {
+      if (dref.type !== 'dref') continue;
+      for (const entry of boxes(buf, dref.body + 8, dref.end)) drop(entry, entry.body + 4);
+    }
+  };
+  // Image sequences: user data and nested meta can hold anything, and movie, track and media headers carry the
+  // creation and modification times (version 1: two 64-bit fields, else two 32-bit) after version and flags.
+  const sequence = (parent: Box) => {
+    for (const b of boxes(buf, parent.body, parent.end)) {
+      if (b.type === 'udta' || b.type === 'meta') drop(b);
+      else if (b.type === 'hdlr') handlerName(b);
+      else if (SEQUENCE_CONTAINERS.has(b.type)) sequence(b);
+      else if (b.type === 'dinf') dataReferences(b);
+      else if (TIMED_HEADERS.has(b.type)) {
+        const timesEnd = b.body + 4 + (buf[b.body] === 1 ? 16 : 8);
+        ranges.push({ label: `HEIF ${b.type} times`, start: b.body + 4, end: timesEnd, zero: true });
+      }
+    }
+  };
+  let metaSeen = false;
+  for (const top of boxes(buf, 0, buf.length)) {
+    // Items are read from the first `meta` only, so any other one is metadata nothing would strip or check.
+    if (!TOP_KEEP.has(top.type) || (top.type === 'meta' && metaSeen)) drop(top);
+    else if (top.type === 'moov') sequence(top);
+    else if (top.type === 'meta') {
+      metaSeen = true;
+      for (const child of boxes(buf, top.body + 4, top.end)) {
+        if (!META_KEEP.has(child.type)) drop(child);
+        else if (child.type === 'hdlr') handlerName(child);
+        else if (child.type === 'dinf') dataReferences(child);
+        else if (child.type === 'iprp') {
+          for (const ipco of boxes(buf, child.body, child.end)) {
+            if (ipco.type !== 'ipco') continue;
+            for (const property of boxes(buf, ipco.body, ipco.end)) if (property.type === 'udes') drop(property, property.body + 4);
+          }
+        }
+      }
+    }
+  }
+  return ranges;
+}
+
+/** Spaces over every non-NUL byte: text stays NUL-terminated where it was, and nothing is left to read. */
+export const blankRange = (out: Buffer, start: number, end: number) => {
+  for (let i = start; i < end; i++) if (out[i] !== 0) out[i] = 0x20;
+};
+export const isBlank = (buf: Buffer, start: number, end: number) => {
+  for (let i = start; i < end; i++) if (buf[i] !== 0 && buf[i] !== 0x20) return false;
+  return true;
+};
+// Coded and derived image item types from HEIF (ISO 23008-12) and the codec specs it hosts.
+const IMAGE_ITEMS = new Set(['hvc1', 'av01', 'avc1', 'vvc1', 'jpeg', 'j2k1', 'unci', 'grid', 'iden', 'iovl', 'tmap']);
+
+/**
+ * Structural check for HEIF files the image library can't decode (HEIC without an HEVC decoder): the primary item
+ * must be a declared image item, and at least one image item must have data inside the file. Throws if the structure
+ * is unreadable.
+ */
+export function heifHasImageData(buf: Buffer): boolean {
+  const pitm = metaChildren(buf).find((b) => b.type === 'pitm');
+  if (!pitm || pitm.end - pitm.body < 6) return false;
+  const primaryId = buf[pitm.body] === 0 ? buf.readUInt16BE(pitm.body + 4) : buf.readUInt32BE(pitm.body + 4);
+  const items = readHeifItems(buf);
+  if (!items.some((item) => item.id === primaryId && IMAGE_ITEMS.has(item.type))) return false;
+  return items.some(
+    (item) =>
+      IMAGE_ITEMS.has(item.type) &&
+      item.extents.length > 0 &&
+      item.extents.every((e) => e.length > 0 && e.start + e.length <= buf.length),
+  );
+}
+
+export const isXmpItem = (item: HeifItem) => item.type === 'mime' && item.contentType === 'application/rdf+xml';
+/** MIME and URI items other than XMP: IPTC, comments and the like, which we can't inspect, so they're blanked. */
+export const isOtherMetadataItem = (item: HeifItem) => (item.type === 'mime' || item.type === 'uri ') && !isXmpItem(item);
 
 /** TIFF block from the first Exif item, for reading date taken / GPS / orientation. */
 export function heifExifTiff(buf: Buffer): Buffer | null {
@@ -150,10 +272,15 @@ export function heifHasGainMap(buf: Buffer): string | null {
   return null;
 }
 
-/** Replaces Exif items with `tiff` and XMP items with HDR-only XMP, keeping every byte offset. */
+/**
+ * Replaces Exif items with `tiff`, XMP items with HDR-only XMP, other metadata items with zeros, and item names,
+ * URI types and free-form boxes with spaces, keeping every byte offset.
+ */
 export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
   const out = Buffer.from(buf);
   for (const item of readHeifItems(buf)) {
+    // Spaces, not NULs: the name is NUL-terminated and a MIME item's content type follows it.
+    for (const range of [item.nameRange, item.uriTypeRange]) if (range) out.fill(0x20, range.start, range.start + range.length);
     const length = item.extents.reduce((sum, e) => sum + e.length, 0);
     if (!length) continue;
     if (item.type === 'Exif') {
@@ -165,7 +292,13 @@ export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
       const cleaned = item.contentEncoding ? null : sanitizeXmp(heifItemBytes(buf, item).toString('utf8'));
       const data = padXmp(cleaned ?? EMPTY_XMP, length) ?? padXmp(EMPTY_XMP, length) ?? Buffer.alloc(length, 0x20);
       writeItem(out, item, data);
+    } else if (isOtherMetadataItem(item)) {
+      writeItem(out, item, Buffer.alloc(length));
     }
+  }
+  for (const { start, end, zero } of heifFreeformRanges(buf)) {
+    if (zero) out.fill(0, start, end);
+    else blankRange(out, start, end);
   }
   return out;
 }

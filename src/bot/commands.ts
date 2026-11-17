@@ -1,39 +1,11 @@
-import {
-  ApplicationIntegrationType, InteractionContextType, MessageFlags, SlashCommandBuilder,
-  type ChatInputCommandInteraction, type MessageComponentInteraction, type RESTPostAPIChatInputApplicationCommandsJSONBody,
-} from 'discord.js';
-import { createGallery, getAccess, listGalleries, requireAccess } from '../core/galleries.js';
+import { countImages, createGallery, getAccess, listGalleries, requireAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { respondToInvite } from '../core/sharing.js';
 import { db, sql } from '../db/client.js';
+import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { safe } from './ui.js';
+import { upload, uploadComponents, uploadModals } from './upload.js';
 import { galleryListView, galleryView, ids } from './views/galleries.js';
-
-export type Command = {
-  data: { name: string; toJSON(): RESTPostAPIChatInputApplicationCommandsJSONBody };
-  run(interaction: ChatInputCommandInteraction): Promise<void>;
-};
-
-/**
- * Handles components whose custom ID starts with `prefix:`; `args` are the remaining `:`-separated parts.
- * The router acknowledges first: `defer: 'reply'` opens a private reply, `'update'` edits the clicked message.
- * Either way the handler answers with `editReply`. Commands always get a private reply.
- */
-export type ComponentHandler = {
-  prefix: string;
-  defer: 'reply' | 'update';
-  run(interaction: MessageComponentInteraction, args: string[]): Promise<void>;
-};
-
-const ephemeral = <T extends { flags: number }>(v: T) => ({ ...v, flags: v.flags | MessageFlags.Ephemeral });
-
-/** Works in servers, the bot's DM and other DMs, whether the app is installed to a server or a user. */
-const command = (name: string, description: string) =>
-  new SlashCommandBuilder()
-    .setName(name)
-    .setDescription(description)
-    .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel)
-    .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall);
 
 const ping: Command = {
   data: command('ping', 'Check the bot and database are up'),
@@ -62,7 +34,7 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, create, galleries];
+export const commands: Command[] = [ping, create, galleries, upload];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
@@ -70,7 +42,7 @@ const openGallery: ComponentHandler = {
   async run(interaction) {
     if (!interaction.isStringSelectMenu() || interaction.customId !== ids.open) return;
     const access = await requireAccess(db, interaction.user.id, interaction.values[0]!, can.view, '');
-    await interaction.editReply(galleryView(access));
+    await interaction.editReply(galleryView(access, undefined, await countImages(db, access.gallery.id)));
   },
 };
 
@@ -85,9 +57,10 @@ const answerInvite: ComponentHandler = {
     await interaction.editReply(galleryListView(await listGalleries(db, interaction.user.id), notice));
     if (accept) {
       const access = await getAccess(db, interaction.user.id, galleryId);
-      if (access) await interaction.followUp(ephemeral(galleryView(access)));
+      if (access) await interaction.followUp(ephemeral(galleryView(access, undefined, await countImages(db, galleryId))));
     }
   },
 };
 
-export const components: ComponentHandler[] = [openGallery, answerInvite];
+export const components: ComponentHandler[] = [openGallery, answerInvite, ...uploadComponents];
+export const modals: ModalHandler[] = [...uploadModals];

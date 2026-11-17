@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "avatar_emoji_hash" text;

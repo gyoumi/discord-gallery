@@ -78,24 +78,32 @@ export async function extractMetadata(input: Buffer): Promise<PhotoMetadata> {
   };
 }
 
-/** Removes all metadata except orientation and HDR rendering data, without re-encoding image data where possible. */
-export async function stripMetadata(buf: Buffer): Promise<Buffer> {
+/**
+ * Removes all metadata except orientation and HDR rendering data, without re-encoding image data where possible.
+ * A PNG or WebP whose rotated pixels would exceed `maxBytes` keeps its orientation tag instead.
+ */
+export async function stripMetadata(buf: Buffer, { maxBytes = Infinity } = {}): Promise<Buffer> {
   const format = detectFormat(buf);
   const tiff = exifTiff(buf, format);
   const { orientation, makerNote } = tiff ? readTiffInfo(tiff) : { orientation: 1, makerNote: null };
+  const rotatedOrTagged = (rotated: Buffer, tagged: () => Buffer) => (rotated.length <= maxBytes ? rotated : tagged());
   switch (format) {
     case 'jpeg':
       // Discord deletes JPEG EXIF that holds anything but Orientation, so the Apple maker note can't survive there.
       return stripJpeg(buf, orientation);
     case 'png':
       // Discord's Android app ignores PNG orientation; rotating PNG pixels is lossless.
-      if (orientation !== 1) return stripPng(await sharp(buf).rotate().keepIccProfile().png({ compressionLevel: 9 }).toBuffer());
+      if (orientation !== 1) {
+        const rotated = stripPng(await sharp(buf).rotate().keepIccProfile().png({ compressionLevel: 9 }).toBuffer());
+        return rotatedOrTagged(rotated, () => stripPng(buf, orientation));
+      }
       return stripPng(buf);
     case 'webp':
       // Discord's Android app ignores WebP orientation too. Saving the rotated pixels as lossless WebP adds no quality loss,
       // at the cost of a larger file. Animated WebPs keep the tag.
       if (orientation !== 1 && !isAnimatedWebp(buf)) {
-        return stripWebp(await sharp(buf).rotate().keepIccProfile().webp({ lossless: true, effort: 6 }).toBuffer());
+        const rotated = stripWebp(await sharp(buf).rotate().keepIccProfile().webp({ lossless: true, effort: 6 }).toBuffer());
+        return rotatedOrTagged(rotated, () => stripWebp(buf, orientation));
       }
       return stripWebp(buf, orientation);
     case 'gif':
@@ -358,8 +366,14 @@ function buildMpf(entries: MpfEntry[]): Buffer {
 const MPF_PLACEHOLDER = Symbol('mpf');
 type Chunk = Buffer | typeof MPF_PLACEHOLDER;
 
+/** The JFIF header without its thumbnail. Other APP0 segments (JFXX thumbnail extensions) are dropped. */
+function jfifWithoutThumbnail(p: JpegPart): Buffer | null {
+  const payload = p.payload!;
+  if (payload.length < 12 || payload.toString('latin1', 0, 5) !== 'JFIF\0') return null;
+  return appSegment(0xe0, Buffer.concat([payload.subarray(0, 12), Buffer.from([0, 0])]));
+}
+
 function keepSegment(p: JpegPart): boolean {
-  if (p.marker === 0xe0) return true; // JFIF
   if (p.marker === 0xee) return true; // Adobe colour transform
   if (p.marker === 0xe2) {
     const id = p.payload!.toString('latin1', 0, 28);
@@ -389,6 +403,9 @@ function rebuildJpeg(
       if (cleaned) out.push(appSegment(0xe1, Buffer.from(XMP_HEADER + cleaned, 'utf8')));
     } else if (isMpf(p)) {
       if (mpf) out.push(MPF_PLACEHOLDER);
+    } else if (p.marker === 0xe0) {
+      const jfif = jfifWithoutThumbnail(p);
+      if (jfif) out.push(jfif);
     } else if (p.marker >= 0xe0 && p.marker <= 0xef) {
       if (keepSegment(p)) out.push(p.raw);
     } else if (p.marker !== 0xfe) out.push(p.raw);
@@ -438,7 +455,11 @@ export function stripJpeg(buf: Buffer, orientation = 1): Buffer {
 
 // ---------- PNG ----------
 
-const PNG_DROP = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME']);
+// Image data and how to render it. Everything else (text, eXIf, tIME, C2PA caBX, vendor chunks) is dropped.
+export const PNG_KEEP = new Set([
+  'IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'cHRM', 'gAMA', 'iCCP', 'sBIT', 'sRGB', 'cICP', 'mDCv', 'cLLi', 'bKGD', 'pHYs',
+  'acTL', 'fcTL', 'fdAT',
+]);
 
 function pngChunk(type: string, data: Buffer): Buffer {
   const head = Buffer.alloc(8);
@@ -458,7 +479,7 @@ export function stripPng(buf: Buffer, orientation = 1): Buffer {
     const type = buf.toString('latin1', i + 4, i + 8);
     const chunk = buf.subarray(i, i + 12 + length);
     i += 12 + length;
-    if (PNG_DROP.has(type)) continue;
+    if (!PNG_KEEP.has(type)) continue;
     if (!exifWritten && type === 'IDAT') {
       out.push(pngChunk('eXIf', buildTiff({ orientation })!));
       exifWritten = true;
@@ -484,6 +505,9 @@ function riffChunk(fourcc: string, data: Buffer): Buffer {
   return Buffer.concat([head, data, data.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0)]);
 }
 
+// Image data and how to render it. EXIF, XMP, C2PA and vendor chunks are dropped.
+export const WEBP_KEEP = new Set(['VP8 ', 'VP8L', 'VP8X', 'ALPH', 'ANIM', 'ANMF', 'ICCP']);
+
 export function stripWebp(buf: Buffer, orientation = 1): Buffer {
   const chunks: { fourcc: string; data: Buffer }[] = [];
   let i = 12;
@@ -495,7 +519,7 @@ export function stripWebp(buf: Buffer, orientation = 1): Buffer {
   }
   const vp8x = chunks.find((c) => c.fourcc === 'VP8X');
   const keepExif = orientation !== 1 && Boolean(vp8x);
-  const kept = chunks.filter((c) => c.fourcc !== 'EXIF' && c.fourcc !== 'XMP ');
+  const kept = chunks.filter((c) => WEBP_KEEP.has(c.fourcc));
   if (vp8x) vp8x.data[0] = (vp8x.data[0]! & ~(VP8X_EXIF | VP8X_XMP)) | (keepExif ? VP8X_EXIF : 0);
   if (keepExif) kept.push({ fourcc: 'EXIF', data: buildTiff({ orientation })! });
   const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), ...kept.map((c) => riffChunk(c.fourcc, c.data))]);

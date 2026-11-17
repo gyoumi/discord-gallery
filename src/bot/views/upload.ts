@@ -1,0 +1,169 @@
+import {
+  ButtonStyle, ComponentType, TextInputStyle,
+  type APIComponentInContainer, type APIModalInteractionResponseCallbackData,
+} from 'discord.js';
+import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
+import type { BatchImage, NamedImage } from '../../core/uploads.js';
+import { button, container, plural, row, safe, text, view, type View } from '../ui.js';
+
+export const ids = {
+  form: 'up',
+  files: 'files',
+  galleries: 'galleries',
+  caption: 'caption',
+  /** Button and form share the ID; the batch is found again from the storage message. */
+  name: (messageId: string, start: number) => `nm:${messageId}:${start}`,
+};
+
+export const NAMES_PER_FORM = 5;
+
+/** Plain-text label for selects and form fields, which don't render markdown. */
+const label = (s: string, max = 100) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+export const formatSize = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${+(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+
+export function uploadForm(
+  targets: { id: string; name: string }[],
+  preselect: string | null,
+  sizeLimit: number,
+): APIModalInteractionResponseCallbackData {
+  return {
+    custom_id: ids.form,
+    title: 'Upload images',
+    components: [
+      { type: ComponentType.TextDisplay, content: `-# Saving to: your DMs with the bot · up to ${formatSize(sizeLimit)} per file` },
+      {
+        type: ComponentType.Label,
+        label: 'Images',
+        description: 'Up to 10. Original quality; private metadata like location is removed.',
+        component: { type: ComponentType.FileUpload, custom_id: ids.files, min_values: 1, max_values: 10, file_types: ['image'] },
+      },
+      ...(targets.length
+        ? [
+            {
+              type: ComponentType.Label as const,
+              label: 'Also add to',
+              description: 'Your My uploads always gets them.',
+              component: {
+                type: ComponentType.StringSelect as const,
+                custom_id: ids.galleries,
+                placeholder: 'Pick galleries (optional)',
+                required: false,
+                min_values: 0,
+                max_values: targets.length,
+                options: targets.map((t) => ({ label: label(t.name), value: t.id, default: t.id === preselect })),
+              },
+            },
+          ]
+        : []),
+      {
+        type: ComponentType.Label,
+        label: 'Caption',
+        description: 'Optional. Added to every image in this upload.',
+        component: {
+          type: ComponentType.TextInput,
+          custom_id: ids.caption,
+          style: TextInputStyle.Paragraph,
+          required: false,
+          max_length: CAPTION_MAX,
+        },
+      },
+    ],
+  };
+}
+
+export type UploadSummary = {
+  messageId: string;
+  /** Global names in upload order, with each stored file's URL for the preview strip. */
+  images: { name: string; url: string }[];
+  galleries: string[];
+  /** Names that came out different in a gallery because of a clash there. */
+  differs: { gallery: string; image: number; name: string }[];
+  rejected: { filename: string; reason: string }[];
+  skipped: string[];
+};
+
+const numbered = (names: string[], from = 0) => names.map((n, i) => `${from + i + 1}. ${safe(n)}`).join('\n');
+
+/** One upload can clash in up to 25 galleries per image, so only the first few are listed, to stay under 4,000 characters. */
+const MAX_CLASH_NOTES = 5;
+
+function clashNotes(clashes: { gallery: string; image: number; name: string }[]): string[] {
+  const lines = clashes
+    .slice(0, MAX_CLASH_NOTES)
+    .map((d) => `-# In ${safe(d.gallery, 60)}, image ${d.image + 1} is called ${safe(d.name)} (name taken).`);
+  const more = clashes.length - MAX_CLASH_NOTES;
+  if (more > 0) lines.push(`-# …and ${plural(more, 'more name')} changed because of clashes.`);
+  return lines;
+}
+
+function rejectedLines(rejected: UploadSummary['rejected']): string | null {
+  if (!rejected.length) return null;
+  return `**Not uploaded**\n${rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`).join('\n')}`;
+}
+
+const listed = (galleries: string[], max = 3) => {
+  const shown = galleries.slice(0, max).map((g) => safe(g, 60)).join(', ');
+  return galleries.length > max ? `${shown} and ${galleries.length - max} more` : shown;
+};
+
+export function uploadResultView(s: UploadSummary): View {
+  const where = listed(['My uploads', ...s.galleries], 4);
+  const parts: APIComponentInContainer[] = [
+    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to your DMs · in ${where}`),
+    {
+      type: ComponentType.MediaGallery,
+      items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`) })),
+    },
+    text(numbered(s.images.map((i) => i.name))),
+  ];
+  const notes = [
+    ...clashNotes(s.differs),
+    ...(s.skipped.length ? [`-# Not added to ${listed(s.skipped)}: you're no longer a member.`] : []),
+  ];
+  if (notes.length) parts.push(text(notes.join('\n')));
+  const rejected = rejectedLines(s.rejected);
+  if (rejected) parts.push(text(rejected));
+
+  const buttons = [];
+  for (let start = 0; start < s.images.length; start += NAMES_PER_FORM) {
+    const end = Math.min(start + NAMES_PER_FORM, s.images.length);
+    const range = end - start === 1 ? `image ${end}` : `images ${start + 1}–${end}`;
+    buttons.push(button(ids.name(s.messageId, start), `Name ${range}`, ButtonStyle.Primary));
+  }
+  parts.push(row(...buttons));
+  return view(container(...parts));
+}
+
+export function nothingUploadedView(rejected: UploadSummary['rejected']): View {
+  return view(container(text(`## Nothing uploaded\n${rejectedLines(rejected) ?? ''}`)));
+}
+
+export function namingForm(messageId: string, start: number, batch: BatchImage[]): APIModalInteractionResponseCallbackData {
+  const slice = batch.slice(start, start + NAMES_PER_FORM);
+  return {
+    custom_id: ids.name(messageId, start),
+    title: slice.length === 1 ? `Name image ${start + 1}` : `Name images ${start + 1}–${start + slice.length}`,
+    components: slice.map((img, i) => ({
+      type: ComponentType.Label,
+      label: `Image ${start + i + 1}`,
+      description: label(img.originalFilename),
+      component: {
+        type: ComponentType.TextInput,
+        custom_id: img.id,
+        style: TextInputStyle.Short,
+        required: false,
+        max_length: NAME_MAX,
+        value: img.name,
+      },
+    })),
+  };
+}
+
+export function namedView(named: (NamedImage & { position: number })[]): View {
+  if (!named.length) return view(container(text('No names changed.')));
+  const lines = named.map((n) => `${n.position + 1}. ${safe(n.name)}`);
+  const notes = clashNotes(named.flatMap((n) => n.differs.map((d) => ({ ...d, image: n.position }))));
+  return view(container(text([`**Renamed**`, ...lines, ...notes].join('\n'))));
+}
