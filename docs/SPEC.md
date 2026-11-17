@@ -4,10 +4,10 @@ Status: Phase 1 in progress, 17 Nov 2026. UI mockups: [gallery-mockups.html](gal
 
 ## 1. Principles
 
-- Images are stored only on Discord, in each uploader's own storage channel. The bot organises them: the database holds metadata and pointers, never image bytes.
+- Images are stored only on Discord, in each uploader's own storage location (one per person). The bot organises them: the database holds metadata and pointers, never image bytes.
 - Galleries are lists of references. One image file can appear in many galleries.
 - Original quality: files are never compressed, resized or converted. Only identifying metadata is removed. The one re-encode is lossless: PNG and WebP files with an orientation tag are rotated in pixels (§3.2).
-- Every bot reply is ephemeral (only the person who ran the command sees it). Every button, menu and form submission re-checks permissions on the server.
+- Replies are ephemeral (only the person who ran the command sees them), except when someone chooses **Post here** to show a gallery or image to the channel (§6). Every button, menu and form submission re-checks permissions on the server.
 - Minimal visual clutter: the gallery view is a plain 3×3 grid with no labels.
 
 ## 2. Stack and environment
@@ -22,17 +22,16 @@ Status: Phase 1 in progress, 17 Nov 2026. UI mockups: [gallery-mockups.html](gal
 
 ## 3. Storage
 
-### 3.1 Location (per user)
+### 3.1 Location (one per user)
 
-Phase 1 stores everything in the uploader's DM with the bot. The other kinds and the `/storage` command come in Phase 2.
+Each person has one storage location, set once and changeable any time. Uploads never ask where to store; the upload form shows a line like "Saving to: your DMs · change with `/storage`". Galleries only reference images, so a gallery can mix images stored in different places. Changing storage only affects new uploads.
 
-| Kind | Setup | Notes |
+Phase 1 stores everything in the uploader's DM with the bot. `/storage` and the server channel option come in Phase 2.
+
+| Choice | Setup | Notes |
 |---|---|---|
-| DM with the bot (default) | None | Bots can't post in other DMs or group DMs |
-| Existing channel | Channel picker or pasted link | Bot needs View Channel, Send Messages, Attach Files, Read Message History. Check the user can view and send there (Get Channel Member Permissions) |
-| Server link | Bot creates a private `#gallery-<username>` channel, `@everyone` denied, bot and user allowed | Bot needs Manage Channels and Manage Roles. Check the user has Manage Channels (Get Guild Member Permissions). If the bot isn't in the server, reply with an install link pre-selecting it |
-
-Changing storage only affects new uploads.
+| My DMs with the bot (default) | None | Bots can't post in other DMs or group DMs |
+| A server channel | Pick a server, then either pick an existing channel or let the bot create a private `#gallery-<username>` channel (`@everyone` denied; bot and user allowed) | Main reason to switch: boosted servers accept bigger files. Existing channel: bot needs View Channel, Send Messages, Attach Files, Read Message History, and the user must be able to view and send there (Get Channel Member Permissions). Created channel: bot needs Manage Channels and Manage Roles, and the user needs Manage Channels (Get Guild Member Permissions). If the bot isn't in the server, reply with an install link pre-selecting it |
 
 ### 3.2 Upload pipeline
 
@@ -61,7 +60,7 @@ On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage chan
 
 ## 4. Data model
 
-Source of truth: `src/db/schema.ts`. `gallery_invites` and `images.storage_guild_id` are added in step 1.
+Source of truth: `src/db/schema.ts`. `gallery_invites` and `images.storage_guild_id` are added in step 1, `public_posts` in step 8.
 
 ```text
 users            id (snowflake), display_name, avatar_hash, avatar_emoji_id,
@@ -84,6 +83,8 @@ gallery_invites  gallery_id, user_id, invited_by, created_at
 gallery_images   gallery_id, image_id, name, caption, added_by, added_at, position
                  unique (gallery_id, lower(name))
 
+public_posts     message_id (pk), channel_id, kind (gallery|image), gallery_id, image_id?, posted_by, created_at
+
 jobs             id, kind, payload, run_at, attempts, locked_at, last_error, created_at
 ```
 
@@ -103,6 +104,7 @@ jobs             id, kind, payload, run_at, attempts, locked_at, last_error, cre
 | Add an existing image (from your own uploads) | ✓ (own images only) | | |
 | Remove any image from the gallery | ✓ | | |
 | `/share` (invite) | ✓ | | |
+| **Post here** (gallery page or image) | ✓ | | |
 | Rename / edit caption of an entry | | ✓ (must currently be a member) | |
 | Delete everywhere (file + all entries) | | ✓ | |
 | `/leave` | ✓ | | ✗ — use `/remove gallery` |
@@ -112,10 +114,11 @@ jobs             id, kind, payload, run_at, attempts, locked_at, last_error, cre
 - An uploader who leaves or is removed: their entries stay but are frozen until they're added back.
 - My uploads: only its owner sees it. It can't be shared, left or removed. "Remove" there means Delete everywhere.
 - Viewing an image requires being its uploader, or a member of a gallery containing it.
+- Exception: anyone who can see a posted gallery or image in a channel can browse it read-only through that message, without becoming a member (§6, Post here).
 
 ## 6. Commands and interactions
 
-All replies use Components V2 (`IS_COMPONENTS_V2`) and are ephemeral.
+All replies use Components V2 (`IS_COMPONENTS_V2`) and are ephemeral, except Post here.
 
 ### `/create name:`
 Creates a shared gallery and makes you its owner.
@@ -173,8 +176,17 @@ Owner only (autocomplete lists only galleries you own). Removes the member and k
 ### `/remove gallery gallery:`
 Owner only. A form asks you to type the gallery name to confirm. Deletes the gallery and its entries. Files are untouched: they belong to their uploaders and stay in their My uploads.
 
+### Post here
+A **Post here** button on the gallery view and on `/image`, available to any member, posts a public copy to the current channel so people can browse together.
+
+- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu. Anyone who can see the message can page and sort, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. "Image details…" opens the details privately for whoever picked it, read-only unless they're a member. A **Close** button, usable by the poster or any gallery member, deletes the post.
+- **Image post:** the image with its entry name, caption and uploader, plus **Close**.
+- Each post is recorded in `public_posts`. Every press on a posted message looks it up and checks that the gallery or image still exists and that the poster still has access; otherwise it replies "no longer available". So removing a gallery, removing an image or removing the poster ends their posts without the bot needing to delete messages.
+- Flagged images stay spoilered. Original filenames never appear.
+- If the server blocks external apps from posting publicly, Discord shows the post only to the poster; the reply explains why.
+
 ### Phase 2 additions
-- **`/storage`:** shows the current location. Buttons: Use my DMs · Pick a channel · Use a server link (opens a form).
+- **`/storage`:** shows the current location. Buttons: **Use my DMs** · **Use a server channel** (pick a server, then an existing channel or "create one for me").
 - **Image details (right-click):** on a gallery message, replies with the "Image details…" picker for that page. On a storage message, opens `/image` directly, or a picker if the message holds several images.
 - **Add to gallery (right-click):** on any message with images, copies them into your storage, then runs the naming step for the chosen galleries.
 
@@ -222,7 +234,7 @@ Open checks. None blocks starting Phase 1:
 | What a real phone photo delivers through the upload form (format, HDR, metadata; iOS may convert HEIC to JPEG) | Step 3 | Document the limitation; look for another upload path |
 | Real bot upload size limit in DMs | Step 3 | Adjust the limit message |
 | Real HDR photo from a phone survives stripping | When one is available | Fix the stripper for that layout |
-| Stored files are byte-identical (hash check from an unfiltered network) | Step 8 | Investigate what Discord changes |
+| Stored files are byte-identical (hash check from an unfiltered network) | Step 9 | Investigate what Discord changes |
 
 ### Phase 1: MVP (DM storage)
 
@@ -238,10 +250,11 @@ Each step ends with something to try in Discord.
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | |
 | 6 | `/add`: pick from My uploads with per-gallery naming | |
 | 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | |
-| 8 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
+| 8 | Post here: public gallery and image posts that anyone in the channel can browse | |
+| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
 
 ### Phase 2: Storage options and integrity
-Channel and server-link storage with `/storage` and permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
+`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.
