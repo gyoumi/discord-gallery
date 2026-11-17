@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { monotonicFactory } from 'ulid';
-import type { Executor } from '../db/connect.js';
+import { upTo, type Executor } from '../db/connect.js';
 import { galleries, galleryImages, galleryMembers, images } from '../db/schema.js';
 import { Denied, deny } from './errors.js';
 import { getAccess, lockGallery, requireAccess } from './galleries.js';
@@ -15,14 +15,14 @@ export const newImageId = monotonicFactory();
 
 /**
  * Shared galleries the user can upload to, most recently used first. `query` filters by name for autocomplete;
- * `withoutImageId` leaves out galleries that already hold that image.
+ * `withoutImageId` leaves out galleries that already hold that image. `limit` may be `Infinity`.
  */
 export async function uploadTargets(ex: Executor, userId: string, query = '', limit = 25, withoutImageId?: string) {
   const lastUsed = sql`greatest(${galleries.createdAt}, (select max(${galleryImages.addedAt}) from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id}))`;
   const escaped = query.replace(/[\\%_]/g, (c) => `\\${c}`);
   const holdsImage = sql`exists (select 1 from ${galleryImages} where ${galleryImages.galleryId} = ${galleries.id} and ${galleryImages.imageId} = ${withoutImageId})`;
-  return ex
-    .select({ id: galleries.id, name: galleries.name })
+  const found = ex
+    .select({ id: galleries.id, name: galleries.name, createdAt: galleries.createdAt })
     .from(galleries)
     .innerJoin(galleryMembers, and(eq(galleryMembers.galleryId, galleries.id), eq(galleryMembers.userId, userId)))
     .where(
@@ -33,7 +33,8 @@ export async function uploadTargets(ex: Executor, userId: string, query = '', li
       ),
     )
     .orderBy(desc(lastUsed), asc(galleries.id))
-    .limit(limit);
+    .$dynamic();
+  return upTo(found, limit);
 }
 
 /** Checked before any file is posted, so a refused upload leaves nothing behind in storage. */

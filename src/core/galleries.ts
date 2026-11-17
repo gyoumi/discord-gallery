@@ -122,10 +122,11 @@ export async function listGalleries(ex: Executor, userId: string) {
 }
 
 /** Deletes the gallery, its members, invites and entries. Image files stay in their uploaders' My uploads. */
+export const removeGalleryRefusal = (a: GalleryAccess) =>
+  a.gallery.kind === 'uploads' ? "My uploads can't be removed." : 'Only the gallery owner can remove it.';
+
 export async function removeGallery(ex: Executor, actorId: string, galleryId: string): Promise<{ name: string }> {
-  const access = await requireAccess(ex, actorId, galleryId, can.removeGallery, (a) =>
-    a.gallery.kind === 'uploads' ? "My uploads can't be removed." : 'Only the gallery owner can remove it.',
-  );
+  const access = await requireAccess(ex, actorId, galleryId, can.removeGallery, removeGalleryRefusal);
   await ex.delete(galleries).where(eq(galleries.id, galleryId));
   return { name: access.gallery.name };
 }

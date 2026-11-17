@@ -1,16 +1,18 @@
 import { addedBatch, addFromUploads, nameAdded, uploadsGalleryId } from '../core/add.js';
 import { galleryPage } from '../core/browse.js';
 import { deny } from '../core/errors.js';
-import { getAccess, requireAccess } from '../core/galleries.js';
+import { requireAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { uploadTargets } from '../core/uploads.js';
 import { db } from '../db/client.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { renderEntry } from './image.js';
+import { pickOption, ULID } from './pick.js';
 import { safe } from './ui.js';
 import { openUploadForm } from './upload.js';
 import { cdnUrl, signedUrls } from './urls.js';
 import { addedView, addNamingForm, addStartView, pickerView } from './views/add.js';
+import { galleryChoiceList } from './views/sharing.js';
 import { NAMES_PER_FORM } from './views/upload.js';
 
 /** A shared gallery the user is in. My uploads already holds everything they've uploaded. */
@@ -27,14 +29,17 @@ export const add: Command = {
   async run(interaction) {
     const userId = interaction.user.id;
     const raw = interaction.options.getString('gallery', true);
-    // Typed without picking a suggestion: take the best match by name.
-    const galleryId = (await getAccess(db, userId, raw)) ? raw : (await uploadTargets(db, userId, raw.trim(), 1))[0]?.id;
-    if (!galleryId) deny(`You're not in a gallery called ${safe(raw, 80)}.`);
+    // Typed text can look like a gallery ID, so it only counts as one when no gallery is called that (see `pickOption`).
+    const byId = ULID.test(raw) ? (await uploadTargets(db, userId, '', Infinity)).find((g) => g.id === raw) : undefined;
+    const { id: galleryId } = pickOption(raw, byId, await uploadTargets(db, userId, raw.trim(), Infinity), (g) => g.id, {
+      missing: "You're not in a gallery called {name}.",
+      ambiguous: 'More than one gallery matches {name}.',
+    });
     await interaction.editReply(addStartView(await addTarget(userId, galleryId)));
   },
   async autocomplete(interaction) {
     const targets = await uploadTargets(db, interaction.user.id, interaction.options.getFocused());
-    await interaction.respond(targets.map((t) => ({ name: t.name, value: t.id })));
+    await interaction.respond(galleryChoiceList(targets));
   },
 };
 

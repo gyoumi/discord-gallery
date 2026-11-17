@@ -1,10 +1,60 @@
-import { and, count, eq, inArray } from 'drizzle-orm';
-import type { Executor } from '../db/connect.js';
-import { galleries, galleryImages, galleryInvites, galleryMembers, images } from '../db/schema.js';
+import { and, asc, count, eq, ilike, inArray, sql } from 'drizzle-orm';
+import { upTo, type Executor } from '../db/connect.js';
+import { galleries, galleryImages, galleryInvites, galleryMembers, images, users } from '../db/schema.js';
 import { deny } from './errors.js';
-import { lockGallery, requireAccess } from './galleries.js';
-import { can } from './permissions.js';
+import { getAccess, lockGallery, requireAccess } from './galleries.js';
+import { can, type GalleryAccess, type Role } from './permissions.js';
 import { upsertUser, type Profile } from './users.js';
+
+const like = (query: string) => `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/**
+ * Shared galleries where the user has `role`, by name: what `/leave` (member) and `/remove` (owner) autocomplete.
+ * `limit` may be `Infinity`, for matching typed names against every candidate.
+ */
+export async function galleriesWithRole(ex: Executor, userId: string, role: Role, query = '', limit = 25) {
+  const found = ex
+    .select({ id: galleries.id, name: galleries.name, createdAt: galleries.createdAt })
+    .from(galleries)
+    .innerJoin(galleryMembers, and(eq(galleryMembers.galleryId, galleries.id), eq(galleryMembers.userId, userId)))
+    .where(and(eq(galleries.kind, 'shared'), eq(galleryMembers.role, role), query ? ilike(galleries.name, like(query)) : undefined))
+    .orderBy(asc(sql`lower(${galleries.name})`), asc(galleries.id))
+    .$dynamic();
+  return upTo(found, limit);
+}
+
+export type Removable = { userId: string; name: string; pending: boolean };
+
+/**
+ * `/remove member` autocomplete: the gallery's members other than its owner, then pending invitees. Owner only.
+ * `limit` may be `Infinity`, for matching typed names against every candidate.
+ */
+export async function removablePeople(ex: Executor, ownerId: string, galleryId: string, query = '', limit = 25): Promise<Removable[]> {
+  const access = await getAccess(ex, ownerId, galleryId);
+  if (!access || !can.removeMember(access)) return [];
+  const named = query ? ilike(users.displayName, like(query)) : undefined;
+  const members = await upTo(
+    ex
+      .select({ userId: users.id, name: users.displayName })
+      .from(galleryMembers)
+      .innerJoin(users, eq(users.id, galleryMembers.userId))
+      .where(and(eq(galleryMembers.galleryId, galleryId), eq(galleryMembers.role, 'member'), named))
+      .orderBy(asc(sql`lower(${users.displayName})`), asc(users.id))
+      .$dynamic(),
+    limit,
+  );
+  const invited = await upTo(
+    ex
+      .select({ userId: users.id, name: users.displayName })
+      .from(galleryInvites)
+      .innerJoin(users, eq(users.id, galleryInvites.userId))
+      .where(and(eq(galleryInvites.galleryId, galleryId), named))
+      .orderBy(asc(sql`lower(${users.displayName})`), asc(users.id))
+      .$dynamic(),
+    limit,
+  );
+  return [...members.map((m) => ({ ...m, pending: false })), ...invited.map((i) => ({ ...i, pending: true }))].slice(0, limit);
+}
 
 /** Creates a pending invite. Returns 'already_invited' when one exists, so the caller doesn't DM twice. */
 export async function invite(
@@ -70,6 +120,9 @@ export async function countOwnEntries(ex: Executor, userId: string, galleryId: s
   return row?.n ?? 0;
 }
 
+export const leaveRefusal = (a: GalleryAccess) =>
+  a.gallery.kind === 'uploads' ? "You can't leave My uploads." : "Owners can't leave. Use `/remove gallery` instead.";
+
 /** Leaves a gallery, optionally taking your entries with you. Kept entries are frozen until you're re-added. */
 export async function leaveGallery(
   ex: Executor,
@@ -79,9 +132,7 @@ export async function leaveGallery(
 ): Promise<{ galleryName: string; removedEntries: number }> {
   return ex.transaction(async (tx) => {
     await lockGallery(tx, galleryId);
-    const access = await requireAccess(tx, userId, galleryId, can.leave, (a) =>
-      a.gallery.kind === 'uploads' ? "You can't leave My uploads." : "Owners can't leave. Use `/remove gallery` instead.",
-    );
+    const access = await requireAccess(tx, userId, galleryId, can.leave, leaveRefusal);
     const removed = removeOwnEntries
       ? await tx
           .delete(galleryImages)
@@ -99,13 +150,15 @@ export async function removeMember(
   actorId: string,
   galleryId: string,
   userId: string,
-): Promise<{ galleryName: string; was: 'member' | 'invite' }> {
+): Promise<{ galleryName: string; was: 'member' | 'invite'; name: string; frozen: number }> {
   return ex.transaction(async (tx) => {
     await lockGallery(tx, galleryId);
     const access = await requireAccess(tx, actorId, galleryId, can.removeMember, (a) =>
       a.gallery.kind === 'uploads' ? "My uploads has no members." : 'Only the gallery owner can remove members.',
     );
     if (userId === actorId) deny("You can't remove yourself. Use `/remove gallery` to delete the gallery.");
+    const [person] = await tx.select({ name: users.displayName }).from(users).where(eq(users.id, userId));
+    const done = { galleryName: access.gallery.name, name: person?.name ?? 'That person' };
 
     // Clear any invite too, so a removed member can't accept a stale one and come back.
     const invites = await tx
@@ -116,8 +169,8 @@ export async function removeMember(
       .delete(galleryMembers)
       .where(and(eq(galleryMembers.galleryId, galleryId), eq(galleryMembers.userId, userId)))
       .returning({ userId: galleryMembers.userId });
-    if (members.length) return { galleryName: access.gallery.name, was: 'member' as const };
-    if (invites.length) return { galleryName: access.gallery.name, was: 'invite' as const };
+    if (members.length) return { ...done, was: 'member' as const, frozen: await countOwnEntries(tx, userId, galleryId) };
+    if (invites.length) return { ...done, was: 'invite' as const, frozen: 0 };
     deny("That person isn't in this gallery.");
   });
 }
