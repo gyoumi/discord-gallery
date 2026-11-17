@@ -5,7 +5,7 @@ import { leftoverMetadata } from '../../src/media/verify.js';
 import { readHeifItems } from '../../src/media/heif.js';
 import { EMPTY_XMP, sanitizeXmp } from '../../src/media/xmp.js';
 import {
-  HDR_LEAKS, insertAfterSoi, jpegSegment, LAT, LEAKS, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, TAKEN_AT, ultraHdrJpeg,
+  HDR_LEAKS, insertAfterSoi, phoneTiff, jpegSegment, LAT, LEAKS, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, TAKEN_AT, ultraHdrJpeg,
   uprightPng, XMP,
 } from './fixtures.js';
 
@@ -100,6 +100,18 @@ describe('leftoverMetadata', () => {
     ['AVIF', () => phoneAvif(upright), 'HEIF uuid box'],
   ] as const)('flags a C2PA manifest left in a %s', async (_, make, label) => {
     expect(await leftoverMetadata(await make())).toContain(label);
+  });
+
+  it('blanks a second HEIF meta box, and catches EXIF the item parser never saw', async () => {
+    const exif = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), phoneTiff(6)]);
+    const second = box('meta', Buffer.alloc(4), box('xml ', Buffer.alloc(4), exif));
+    const original = Buffer.concat([await phoneAvif(upright), second]);
+    const { data } = await prepareImage(original);
+    expect(data.length).toBe(original.length);
+    expect(data.includes('iPhone')).toBe(false);
+    expect(await leftoverMetadata(data)).toEqual([]);
+    expect(await leftoverMetadata(Buffer.concat([data, box('mdat', exif)]))).toEqual(['unstripped EXIF']);
+    expect(await leftoverMetadata(Buffer.concat([data, second]))).toEqual(['HEIF meta box', 'unstripped EXIF']);
   });
 
   it('rejects unterminated XMP in linear time', async () => {

@@ -106,6 +106,10 @@ async function exifProblems(tiff: Buffer, allowed: ReadonlySet<string>): Promise
     .map((tag) => `EXIF ${tag}`);
 }
 
+// Stripped Exif items start with zeros, never `Exif\0\0`, so an EXIF header anywhere in a HEIF file is EXIF the item
+// parser didn't see (an unreferenced region, a second meta box). Found from the raw bytes, independently of the parser.
+const EXIF_HEADERS = [Buffer.from('Exif\0\0MM\0\x2a', 'latin1'), Buffer.from('Exif\0\0II\x2a\0', 'latin1')];
+
 // Item names and metadata items other than Exif and XMP can carry text such as the original filename or IPTC.
 function heifItemProblems(buf: Buffer, items: HeifItem[]): string[] {
   const problems: string[] = [];
@@ -117,6 +121,7 @@ function heifItemProblems(buf: Buffer, items: HeifItem[]): string[] {
     }
   }
   for (const { label, start, end } of heifFreeformRanges(buf)) if (!isBlank(buf, start, end)) problems.push(label);
+  if (EXIF_HEADERS.some((h) => buf.includes(h))) problems.push('unstripped EXIF');
   return problems;
 }
 

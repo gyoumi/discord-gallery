@@ -164,7 +164,8 @@ const TOP_KEEP = new Set(['ftyp', 'meta', 'mdat', 'moov']);
 const META_KEEP = new Set(['hdlr', 'pitm', 'iloc', 'iinf', 'iref', 'iprp', 'idat', 'dinf', 'grpl']);
 
 /**
- * Byte ranges that can hold free-form data but aren't items: boxes outside the allowlists, `udes` user descriptions
+ * Byte ranges that can hold free-form data but aren't items: boxes outside the allowlists, any `meta` after the first,
+ * `udes` user descriptions
  * (name, description, tags), and `udta` user data in image sequences (which can hold a location). Stripping blanks
  * them in place and verification checks they're blank.
  */
@@ -177,10 +178,13 @@ export function heifFreeformRanges(buf: Buffer): { label: string; start: number;
       else if (b.type === 'trak') userData(b);
     }
   };
+  let metaSeen = false;
   for (const top of boxes(buf, 0, buf.length)) {
-    if (!TOP_KEEP.has(top.type)) drop(top);
+    // Items are read from the first `meta` only, so any other one is metadata nothing would strip or check.
+    if (!TOP_KEEP.has(top.type) || (top.type === 'meta' && metaSeen)) drop(top);
     else if (top.type === 'moov') userData(top);
     else if (top.type === 'meta') {
+      metaSeen = true;
       for (const child of boxes(buf, top.body + 4, top.end)) {
         if (!META_KEEP.has(child.type)) drop(child);
         else if (child.type === 'iprp') {
