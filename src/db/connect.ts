@@ -12,3 +12,7 @@ export function connect(url: string) {
 export type Db = ReturnType<typeof connect>['db'];
 /** A database or an open transaction; data functions accept either. */
 export type Executor = PgDatabase<PostgresJsQueryResultHKT, typeof schema>;
+
+/** Applies `limit` to a `$dynamic()` query, unless it's `Infinity` (every row). */
+export const upTo = <Q extends { limit(n: number): Q }>(query: Q, limit: number): Q =>
+  Number.isFinite(limit) ? query.limit(limit) : query;

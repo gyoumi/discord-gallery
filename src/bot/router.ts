@@ -26,7 +26,7 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     const command = commandsByName.get(interaction.commandName);
     if (command) {
       run = () => command.run(interaction);
-      defer = command.defer ?? 'reply';
+      defer = typeof command.defer === 'function' ? command.defer(interaction) : (command.defer ?? 'reply');
     }
   } else if (interaction.isMessageComponent()) {
     const [prefix, ...args] = interaction.customId.split(':');

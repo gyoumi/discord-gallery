@@ -7,6 +7,7 @@ import { uploadTargets } from '../core/uploads.js';
 import { db } from '../db/client.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { renderEntry } from './image.js';
+import { pickByName } from './pick.js';
 import { safe } from './ui.js';
 import { openUploadForm } from './upload.js';
 import { cdnUrl, signedUrls } from './urls.js';
@@ -27,9 +28,12 @@ export const add: Command = {
   async run(interaction) {
     const userId = interaction.user.id;
     const raw = interaction.options.getString('gallery', true);
-    // Typed without picking a suggestion: take the best match by name.
-    const galleryId = (await getAccess(db, userId, raw)) ? raw : (await uploadTargets(db, userId, raw.trim(), 1))[0]?.id;
-    if (!galleryId) deny(`You're not in a gallery called ${safe(raw, 80)}.`);
+    const galleryId = (await getAccess(db, userId, raw))
+      ? raw
+      : pickByName(await uploadTargets(db, userId, raw.trim(), Infinity), raw, {
+          missing: "You're not in a gallery called {name}.",
+          ambiguous: 'More than one gallery matches {name}.',
+        }).id;
     await interaction.editReply(addStartView(await addTarget(userId, galleryId)));
   },
   async autocomplete(interaction) {

@@ -1,0 +1,89 @@
+import { ComponentType } from 'discord.js';
+import { describe, expect, it } from 'vitest';
+import type { View } from '../../src/bot/ui.js';
+import {
+  confirmsName, ids, installUrl, inviteClosedView, inviteDmView, leaveForm, leftView, removedMemberView,
+  removeGalleryForm, sharedView,
+} from '../../src/bot/views/sharing.js';
+
+type Node = { type: number; components?: Node[]; component?: Node; content?: string; custom_id?: string; label?: string };
+
+const nodesOf = (components: unknown[]): Node[] => {
+  const out: Node[] = [];
+  const visit = (n: Node) => {
+    out.push(n);
+    n.components?.forEach(visit);
+    if (n.component) visit(n.component);
+  };
+  (components as Node[]).forEach(visit);
+  return out;
+};
+const textOf = (v: View) => nodesOf(v.components).filter((n) => n.content).map((n) => n.content).join('\n');
+
+const GALLERY_ID = '01JCX0000000000000000000AB';
+const URL = installUrl('123456789012345678');
+
+describe('/share views', () => {
+  it('DMs the invitee Accept and Decline buttons marked as coming from the DM', () => {
+    const v = inviteDmView('Olive', GALLERY_ID, 'Kyoto_trip');
+    expect(textOf(v)).toBe("## You're invited\n**Olive** invited you to **Kyoto\\_trip**.");
+    const buttons = nodesOf(v.components).filter((n) => n.type === ComponentType.Button);
+    expect(buttons.map((b) => [b.label, b.custom_id])).toEqual([
+      ['Accept', `inv:a:${GALLERY_ID}:dm`],
+      ['Decline', `inv:d:${GALLERY_ID}:dm`],
+    ]);
+    expect(nodesOf(inviteClosedView('You joined **Kyoto**.').components).some((n) => n.type === ComponentType.Button)).toBe(false);
+  });
+
+  it('tells the sharer whether the DM went out, and always passes on the install link', () => {
+    const base = { invitee: 'Max', galleryName: 'Kyoto', installUrl: URL } as const;
+    expect(textOf(sharedView({ ...base, status: 'invited', dm: 'sent' }))).toContain("Invited **Max** to **Kyoto**. They'll get a DM");
+    expect(textOf(sharedView({ ...base, status: 'invited', dm: 'failed' }))).toContain("I couldn't DM them, so the invite is waiting in their `/galleries`");
+    const again = textOf(sharedView({ ...base, status: 'already_invited', dm: 'skipped' }));
+    expect(again).toContain("**Max** already has an invite to **Kyoto**. It's waiting in their `/galleries`.");
+    expect(again).not.toContain('DM');
+    for (const dm of ['sent', 'failed'] as const) expect(textOf(sharedView({ ...base, status: 'invited', dm }))).toContain(`<${URL}>`);
+    expect(URL).toBe('https://discord.com/oauth2/authorize?client_id=123456789012345678&integration_type=1&scope=applications.commands');
+  });
+});
+
+describe('/leave views', () => {
+  it('offers the checkbox only when you have uploads there, within form limits', () => {
+    const form = leaveForm(GALLERY_ID, 'k'.repeat(80), 1234);
+    expect(form.custom_id).toBe(ids.leave(GALLERY_ID));
+    expect(form.title.length).toBeLessThanOrEqual(45);
+    const label = nodesOf(form.components).find((n) => n.type === ComponentType.Label)!;
+    expect(label.label).toBe('Also remove my 1234 uploads from it');
+    expect(label.label!.length).toBeLessThanOrEqual(45);
+    expect(label.component).toMatchObject({ type: ComponentType.Checkbox, custom_id: ids.removeOwn });
+
+    const none = leaveForm(GALLERY_ID, 'Kyoto', 0);
+    expect(nodesOf(none.components).map((n) => n.type)).toEqual([ComponentType.TextDisplay]);
+  });
+
+  it('says what happened to your images', () => {
+    expect(textOf(leftView('Kyoto', 3, 0))).toBe('You left **Kyoto**.\n-# Took 3 images you uploaded out of it.');
+    expect(textOf(leftView('Kyoto', 0, 1))).toBe("You left **Kyoto**.\n-# Your 1 image stays there, locked until you're back.");
+    expect(textOf(leftView('Kyoto', 0, 0))).toBe('You left **Kyoto**.');
+  });
+});
+
+describe('/remove views', () => {
+  it('tells members apart from cancelled invites', () => {
+    expect(textOf(removedMemberView({ galleryName: 'Kyoto', name: 'Max', was: 'member', frozen: 2 }))).toBe(
+      "Removed **Max** from **Kyoto**.\n-# Their 2 images stay there, locked until they're back.",
+    );
+    expect(textOf(removedMemberView({ galleryName: 'Kyoto', name: 'Xia', was: 'invite', frozen: 0 }))).toBe("Cancelled **Xia**'s invite to **Kyoto**.");
+  });
+
+  it('asks for the gallery name, ignoring case and outer spaces only', () => {
+    const form = removeGalleryForm(GALLERY_ID, 'k'.repeat(80));
+    expect(form.custom_id).toBe(ids.removeGallery(GALLERY_ID));
+    expect(form.title.length).toBeLessThanOrEqual(45);
+    const input = nodesOf(form.components).find((n) => n.type === ComponentType.TextInput)!;
+    expect(input.custom_id).toBe(ids.confirmName);
+    expect(confirmsName('  kyoto trip ', 'Kyoto Trip')).toBe(true);
+    expect(confirmsName('Kyoto', 'Kyoto Trip')).toBe(false);
+    expect(confirmsName('', 'Kyoto')).toBe(false);
+  });
+});

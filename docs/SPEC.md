@@ -169,16 +169,16 @@ Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **P
 - Delete everywhere asks for confirmation first.
 
 ### `/share gallery: user:`
-Any member. Creates an invite, not a membership. The bot DMs the invitee: "*sharer* invited you to *gallery*", with **Accept** / **Decline** buttons. Accepting makes them a member; declining deletes the invite. If the DM can't be delivered, the invite still appears in their `/galleries`. The sharer's reply includes the app's install link to pass on, since someone without the app can't run its commands. Re-inviting a pending user doesn't send a second DM.
+Any member. Creates an invite, not a membership. The bot DMs the invitee: "*sharer* invited you to *gallery*", with **Accept** / **Decline** buttons. Accepting makes them a member and opens the gallery; declining deletes the invite. Either way the DM loses its buttons. If the DM can't be delivered, the invite still appears in their `/galleries`, and the reply says so. The sharer's reply always includes the app's user-install link to pass on, since someone without the app can't run its commands. Re-inviting a pending user doesn't send a second DM. Bots can't be invited.
 
 ### `/leave gallery:`
-Members only. Opens a confirmation form with a checkbox: "Also remove my N uploads from this gallery". Owners get "Owners can't leave — use `/remove gallery`."
+Members only (autocomplete lists galleries you can leave). Opens a confirmation form. If you have uploads there, it has a checkbox: "Also remove my N uploads from it". Owners get "Owners can't leave. Use `/remove gallery` instead."
 
-### `/remove member gallery: user:`
-Owner only (autocomplete lists only galleries you own). Removes the member and keeps their entries, which become frozen. The owner can't remove themselves.
+### `/remove member gallery: member:`
+Owner only (autocomplete lists only galleries you own). `member:` autocompletes the gallery's members, then pending invitees marked "(invited)". This isn't Discord's user picker, because in DMs that picker only finds people in the conversation. Removes the member and keeps their entries, which become frozen; the reply says how many. Picking an invitee cancels the invite. The owner can't remove themselves.
 
 ### `/remove gallery gallery:`
-Owner only. A form asks you to type the gallery name to confirm. Deletes the gallery and its entries. Files are untouched: they belong to their uploaders and stay in their My uploads.
+Owner only. A form asks you to type the gallery name to confirm (case and outer spaces don't matter). Deletes the gallery and its entries. Files are untouched: they belong to their uploaders and stay in their My uploads.
 
 ### Post here
 A **Post here** button on the gallery view and on `/image`, available to any member, posts a public copy to the current channel so people can browse together.
@@ -252,8 +252,8 @@ Each step ends with something to try in Discord.
 | 3 | `/upload`: form, metadata stripping, posting to the bot DM, database records, naming step, avatar emoji | [PR #3](https://github.com/gyoumi/discord-gallery/pull/3) |
 | 4 | Gallery view: 3×3 grid, paging, sort, URL freshness, "Image details…" menu (opens a read-only image view; step 5 adds its buttons) | [PR #4](https://github.com/gyoumi/discord-gallery/pull/4) |
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | [PR #5](https://github.com/gyoumi/discord-gallery/pull/5) |
-| 6 | `/add`: pick from My uploads with per-gallery naming | In review |
-| 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | |
+| 6 | `/add`: pick from My uploads with per-gallery naming | [PR #6](https://github.com/gyoumi/discord-gallery/pull/6) |
+| 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | In review |
 | 8 | Post here: public gallery and image posts that anyone in the channel can browse | |
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
 

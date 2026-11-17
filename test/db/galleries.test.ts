@@ -6,7 +6,9 @@ import {
 import { Denied } from '../../src/core/errors.js';
 import { startDelete } from '../../src/core/deletes.js';
 import { countImages, createGallery, GALLERY_NOT_FOUND, getAccess, listGalleries, removeGallery } from '../../src/core/galleries.js';
-import { countOwnEntries, invite, leaveGallery, removeMember, respondToInvite } from '../../src/core/sharing.js';
+import {
+  countOwnEntries, galleriesWithRole, invite, leaveGallery, removablePeople, removeMember, respondToInvite,
+} from '../../src/core/sharing.js';
 import { ensureUser } from '../../src/core/users.js';
 import { galleries, galleryImages, galleryInvites, images, users } from '../../src/db/schema.js';
 import { image, user, useTestDb } from './helpers.js';
@@ -272,7 +274,7 @@ describe('leaving and removing members', () => {
     await denied(removeMember(db, olive.id, kyoto.id, olive.id), "can't remove yourself");
     await denied(removeMember(db, olive.id, kyoto.id, xia.id), "isn't in this gallery");
 
-    expect(await removeMember(db, olive.id, kyoto.id, max.id)).toEqual({ galleryName: 'Kyoto', was: 'member' });
+    expect(await removeMember(db, olive.id, kyoto.id, max.id)).toEqual({ galleryName: 'Kyoto', was: 'member', name: 'Max', frozen: 1 });
     expect((await getAccess(db, max.id, kyoto.id))?.role).toBeNull();
     expect(await entryName(kyoto.id, img)).toBeDefined();
   });
@@ -290,6 +292,52 @@ describe('leaving and removing members', () => {
     expect((await removeMember(db, olive.id, kyoto.id, max.id)).was).toBe('member');
     await denied(respondToInvite(db, max.id, kyoto.id, true), 'no longer available');
     expect((await getAccess(db, max.id, kyoto.id))?.role).toBeNull();
+  });
+});
+
+describe('sharing autocomplete', () => {
+  it('lists galleries by role: ones you own for /remove, ones you can leave for /leave', async () => {
+    const { olive, max } = await scene();
+    await createGallery(db, max.id, 'osaka');
+    const names = async (userId: string, role: 'owner' | 'member', query?: string) =>
+      (await galleriesWithRole(db, userId, role, query)).map((g) => g.name);
+    expect(await names(olive.id, 'owner')).toEqual(['Kyoto']);
+    expect(await names(max.id, 'owner')).toEqual(['osaka']);
+    expect(await names(max.id, 'member')).toEqual(['Kyoto']);
+    expect(await names(olive.id, 'member')).toEqual([]);
+    expect(await names(max.id, 'owner', 'KYO')).toEqual([]);
+    expect(await names(max.id, 'member', 'yot')).toEqual(['Kyoto']);
+  });
+
+  it('offers the owner everyone they can remove: members, then pending invitees, never themselves', async () => {
+    const { olive, max, xia, kyoto } = await scene();
+    await invite(db, olive.id, kyoto.id, profile(xia));
+    expect(await removablePeople(db, olive.id, kyoto.id)).toEqual([
+      { userId: max.id, name: 'Max', pending: false },
+      { userId: xia.id, name: 'Xia', pending: true },
+    ]);
+    expect((await removablePeople(db, olive.id, kyoto.id, 'xi')).map((p) => p.name)).toEqual(['Xia']);
+    expect(await removablePeople(db, max.id, kyoto.id)).toEqual([]);
+    expect(await removablePeople(db, xia.id, kyoto.id)).toEqual([]);
+  });
+
+  it('can list every match, past the 25 autocomplete shows, so a typed name is checked against all of them', async () => {
+    const { olive, kyoto } = await scene();
+    for (let i = 0; i < 26; i++) {
+      const extra = await user(db, `Max ${String(i).padStart(2, '0')}`);
+      await invite(db, olive.id, kyoto.id, profile(extra));
+      await respondToInvite(db, extra.id, kyoto.id, true);
+    }
+    const twin = await user(db, 'Twin');
+    await db.update(users).set({ displayName: 'Max' }).where(eq(users.id, twin.id));
+    await invite(db, olive.id, kyoto.id, { id: twin.id, displayName: 'Max', avatarHash: null });
+
+    expect(await removablePeople(db, olive.id, kyoto.id, 'Max')).toHaveLength(25);
+    const all = await removablePeople(db, olive.id, kyoto.id, 'Max', Infinity);
+    expect(all).toHaveLength(28);
+    expect(all.filter((p) => p.name === 'Max').map((p) => p.pending)).toEqual([false, true]);
+    for (let i = 0; i < 26; i++) await createGallery(db, olive.id, `Kyoto ${i}`);
+    expect(await galleriesWithRole(db, olive.id, 'owner', 'Kyoto', Infinity)).toHaveLength(27);
   });
 });
 

@@ -13,8 +13,8 @@ export type Defer = 'reply' | 'update' | 'form';
 
 export type Command = {
   data: { name: string; toJSON(): RESTPostAPIChatInputApplicationCommandsJSONBody };
-  /** Defaults to `'reply'`. */
-  defer?: 'reply' | 'form';
+  /** Defaults to `'reply'`. A function picks per interaction, e.g. when only some subcommands open a form. */
+  defer?: 'reply' | 'form' | ((interaction: ChatInputCommandInteraction) => 'reply' | 'form');
   run(interaction: ChatInputCommandInteraction): Promise<void>;
   autocomplete?(interaction: AutocompleteInteraction): Promise<void>;
 };
