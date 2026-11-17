@@ -1,8 +1,10 @@
 import exifr from 'exifr';
 import { XMLParser } from 'fast-xml-parser';
 import sharp from 'sharp';
-import { heifHasImageData, heifItemBytes, isOtherMetadataItem, readHeifItems, type HeifItem } from './heif.js';
-import { detectFormat } from './strip.js';
+import {
+  heifFreeformRanges, heifHasImageData, heifItemBytes, isBlank, isOtherMetadataItem, readHeifItems, type HeifItem,
+} from './heif.js';
+import { detectFormat, PNG_KEEP, WEBP_KEEP } from './strip.js';
 import { KEEP_NS } from './xmp.js';
 
 const META_NS = 'adobe:ns:meta/';
@@ -114,6 +116,28 @@ function heifItemProblems(buf: Buffer, items: HeifItem[]): string[] {
       problems.push(`HEIF ${item.contentType ?? item.type.trim()} item`);
     }
   }
+  for (const { label, start, end } of heifFreeformRanges(buf)) if (!isBlank(buf, start, end)) problems.push(label);
+  return problems;
+}
+
+/** PNG and WebP chunks outside what's needed to render: C2PA manifests, text, vendor data. */
+function chunkProblems(buf: Buffer, format: 'png' | 'webp'): string[] {
+  const problems: string[] = [];
+  if (format === 'png') {
+    for (let i = 8; i + 8 <= buf.length; ) {
+      const type = buf.toString('latin1', i + 4, i + 8);
+      if (!PNG_KEEP.has(type) && type !== 'eXIf') problems.push(`PNG ${type} chunk`);
+      if (type === 'IEND') break;
+      i += 12 + buf.readUInt32BE(i);
+    }
+  } else {
+    for (let i = 12; i + 8 <= buf.length; ) {
+      const fourcc = buf.toString('latin1', i, i + 4);
+      if (!WEBP_KEEP.has(fourcc) && fourcc !== 'EXIF') problems.push(`WebP ${fourcc.trim()} chunk`);
+      const size = buf.readUInt32LE(i + 4);
+      i += 8 + size + (size % 2);
+    }
+  }
   return problems;
 }
 
@@ -195,6 +219,7 @@ export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
   for (const [, , uri] of raw.matchAll(NS_DECLARATION)) {
     if (!XMP_FRAME_NS.has(uri!) && !KEEP_NS.has(uri!)) problems.push(`XMP namespace ${uri}`);
   }
+  if (format === 'png' || format === 'webp') problems.push(...chunkProblems(buf, format));
   if (format === 'jpeg') {
     if (buf.includes('Photoshop 3.0')) problems.push('IPTC');
     problems.push(...jpegSegmentProblems(buf));

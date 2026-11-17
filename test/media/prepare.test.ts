@@ -94,6 +94,14 @@ describe('leftoverMetadata', () => {
     expect(await leftoverMetadata(insertAfterSoi(data, [app1(unclosed)]))).toEqual(['XMP that could not be read']);
   });
 
+  it.each([
+    ['PNG', () => phonePng(upright), 'PNG caBX chunk'],
+    ['WebP', () => phoneWebp(upright), 'WebP C2PA chunk'],
+    ['AVIF', () => phoneAvif(upright), 'HEIF uuid box'],
+  ] as const)('flags a C2PA manifest left in a %s', async (_, make, label) => {
+    expect(await leftoverMetadata(await make())).toContain(label);
+  });
+
   it('rejects unterminated XMP in linear time', async () => {
     const { data } = await prepareImage(await phoneJpeg(upright, 1));
     const openings = Buffer.from('<a:RDF '.repeat(300_000), 'latin1');

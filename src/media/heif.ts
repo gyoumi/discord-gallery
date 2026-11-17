@@ -158,6 +158,51 @@ function writeItem(out: Buffer, item: HeifItem, data: Buffer) {
 }
 
 const METADATA_ITEMS = new Set(['Exif', 'mime', 'uri ']);
+
+// Boxes needed to find and render the images. Others (C2PA `uuid`, `free`, `xml `, vendor boxes) can hold anything.
+const TOP_KEEP = new Set(['ftyp', 'meta', 'mdat', 'moov']);
+const META_KEEP = new Set(['hdlr', 'pitm', 'iloc', 'iinf', 'iref', 'iprp', 'idat', 'dinf', 'grpl']);
+
+/**
+ * Byte ranges that can hold free-form data but aren't items: boxes outside the allowlists, `udes` user descriptions
+ * (name, description, tags), and `udta` user data in image sequences (which can hold a location). Stripping blanks
+ * them in place and verification checks they're blank.
+ */
+export function heifFreeformRanges(buf: Buffer): { label: string; start: number; end: number }[] {
+  const ranges: { label: string; start: number; end: number }[] = [];
+  const drop = (b: Box, start = b.body) => ranges.push({ label: `HEIF ${b.type.trim()} box`, start, end: b.end });
+  const userData = (parent: Box) => {
+    for (const b of boxes(buf, parent.body, parent.end)) {
+      if (b.type === 'udta') drop(b);
+      else if (b.type === 'trak') userData(b);
+    }
+  };
+  for (const top of boxes(buf, 0, buf.length)) {
+    if (!TOP_KEEP.has(top.type)) drop(top);
+    else if (top.type === 'moov') userData(top);
+    else if (top.type === 'meta') {
+      for (const child of boxes(buf, top.body + 4, top.end)) {
+        if (!META_KEEP.has(child.type)) drop(child);
+        else if (child.type === 'iprp') {
+          for (const ipco of boxes(buf, child.body, child.end)) {
+            if (ipco.type !== 'ipco') continue;
+            for (const property of boxes(buf, ipco.body, ipco.end)) if (property.type === 'udes') drop(property, property.body + 4);
+          }
+        }
+      }
+    }
+  }
+  return ranges;
+}
+
+/** Spaces over every non-NUL byte: text stays NUL-terminated where it was, and nothing is left to read. */
+export const blankRange = (out: Buffer, start: number, end: number) => {
+  for (let i = start; i < end; i++) if (out[i] !== 0) out[i] = 0x20;
+};
+export const isBlank = (buf: Buffer, start: number, end: number) => {
+  for (let i = start; i < end; i++) if (buf[i] !== 0 && buf[i] !== 0x20) return false;
+  return true;
+};
 // Coded and derived image item types from HEIF (ISO 23008-12) and the codec specs it hosts.
 const IMAGE_ITEMS = new Set(['hvc1', 'av01', 'avc1', 'vvc1', 'jpeg', 'j2k1', 'unci', 'grid', 'iden', 'iovl', 'tmap']);
 
@@ -199,8 +244,8 @@ export function heifHasGainMap(buf: Buffer): string | null {
 }
 
 /**
- * Replaces Exif items with `tiff`, XMP items with HDR-only XMP, other metadata items with zeros, and item names and
- * URI types with spaces, keeping every byte offset.
+ * Replaces Exif items with `tiff`, XMP items with HDR-only XMP, other metadata items with zeros, and item names,
+ * URI types and free-form boxes with spaces, keeping every byte offset.
  */
 export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
   const out = Buffer.from(buf);
@@ -222,5 +267,6 @@ export function stripHeif(buf: Buffer, tiff: Buffer): Buffer {
       writeItem(out, item, Buffer.alloc(length));
     }
   }
+  for (const { start, end } of heifFreeformRanges(buf)) blankRange(out, start, end);
   return out;
 }

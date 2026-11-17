@@ -7,6 +7,8 @@ export const TAKEN_AT = '2026:11:14 17:42:03';
 export const LAT = 35.0394;
 export const LON = 135.7292;
 export const LEAKS = ['iPhone 17 Pro', 'Kinkaku', 'ns.adobe.com/xap', 'Photoshop 3.0', TAKEN_AT, 'SN-PRIVATE', "isaac's phone"];
+/** A stand-in C2PA content credentials manifest, which can embed EXIF (GPS included) as an assertion. */
+export const C2PA = Buffer.from("c2pa manifest: stds.exif GPS 35.0394 by isaac's phone", 'latin1');
 
 const UPRIGHT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160">
   <rect width="240" height="160" fill="#fff"/>
@@ -123,6 +125,7 @@ export async function phonePng(upright: Buffer): Promise<Buffer> {
     pngChunk('tEXt', Buffer.from("Comment\0taken on isaac's phone at Kinkaku-ji", 'latin1')),
     pngChunk('iTXt', Buffer.from(`XML:com.adobe.xmp\0\0\0\0\0${XMP}`, 'latin1')),
     pngChunk('tIME', Buffer.from([0x07, 0xea, 11, 14, 17, 42, 3])),
+    pngChunk('caBX', C2PA),
   ]);
   const idat = stored.indexOf(Buffer.from('IDAT', 'latin1')) - 4;
   return Buffer.concat([stored.subarray(0, idat), extras, stored.subarray(idat)]);
@@ -153,7 +156,7 @@ function addWebpChunks(webp: Buffer, extra: [string, Buffer][]): Buffer {
 export async function phoneWebp(upright: Buffer): Promise<Buffer> {
   const stored = await sharp(upright).rotate(270).png().toBuffer();
   const plain = await sharp(stored).webp({ quality: 90 }).withIccProfile('p3').toBuffer();
-  return addWebpChunks(plain, [['EXIF', phoneTiff(6)], ['XMP ', Buffer.from(XMP, 'latin1')]]);
+  return addWebpChunks(plain, [['EXIF', phoneTiff(6)], ['XMP ', Buffer.from(XMP, 'latin1')], ['C2PA', C2PA]]);
 }
 
 export async function phoneGif(upright: Buffer): Promise<Buffer> {
@@ -276,7 +279,7 @@ export async function ultraHdrJpeg(stored: Buffer): Promise<Buffer> {
 }
 
 export async function phoneAvif(upright: Buffer): Promise<Buffer> {
-  return sharp(upright)
+  const avif = await sharp(upright)
     .avif({ quality: 70 })
     .withIccProfile('p3')
     .withExif({
@@ -285,4 +288,10 @@ export async function phoneAvif(upright: Buffer): Promise<Buffer> {
     })
     .withXmp(XMP)
     .toBuffer();
+  // C2PA in ISO BMFF files is a top-level `uuid` box; appended, it shifts no item offsets.
+  const usertype = Buffer.from('d8fec3d61b0e483c92975828877ec481', 'hex');
+  const uuid = Buffer.alloc(8);
+  uuid.writeUInt32BE(8 + usertype.length + C2PA.length);
+  uuid.write('uuid', 4, 'latin1');
+  return Buffer.concat([avif, uuid, usertype, C2PA]);
 }
