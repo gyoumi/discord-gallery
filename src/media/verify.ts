@@ -98,6 +98,40 @@ const EXIFR_OPTIONS = {
 
 const tiffOf = (exif: Buffer) => (exif.toString('latin1', 0, 6) === 'Exif\0\0' ? exif.subarray(6) : exif);
 
+// The one opaque blob HEIF keeps: Apple's maker note, which may hold only HDR headroom (0x21) and gain (0x30).
+const APPLE_HDR_TAGS = new Set([0x0021, 0x0030]);
+const TIFF_TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 };
+
+/** Reads the maker note independently of the stripper and checks it holds the HDR tags and nothing else. */
+function makerNoteProblems(tiff: Buffer): string[] {
+  try {
+    const le = tiff.toString('latin1', 0, 2) === 'II';
+    const u16 = (b: Buffer, at: number, l = le) => (l ? b.readUInt16LE(at) : b.readUInt16BE(at));
+    const u32 = (b: Buffer, at: number, l = le) => (l ? b.readUInt32LE(at) : b.readUInt32BE(at));
+    const entry = (b: Buffer, ifd: number, tag: number, l = le) => {
+      for (let n = 0; n < u16(b, ifd, l); n++) if (u16(b, ifd + 2 + n * 12, l) === tag) return ifd + 2 + n * 12;
+      return -1;
+    };
+    const ifd0 = u32(tiff, 4);
+    const exifAt = entry(tiff, ifd0, 0x8769);
+    const noteAt = exifAt === -1 ? -1 : entry(tiff, u32(tiff, exifAt + 8), 0x927c);
+    if (noteAt === -1) return [];
+    const note = tiff.subarray(u32(tiff, noteAt + 8), u32(tiff, noteAt + 8) + u32(tiff, noteAt + 4));
+    if (note.toString('latin1', 0, 10) !== 'Apple iOS\0' || note.toString('latin1', 12, 14) !== 'MM') return ['EXIF MakerNote'];
+    const count = u16(note, 14, false);
+    let size = 14 + 2 + count * 12 + 4;
+    for (let n = 0; n < count; n++) {
+      const at = 16 + n * 12;
+      if (!APPLE_HDR_TAGS.has(u16(note, at, false))) return ['EXIF MakerNote'];
+      const length = (TIFF_TYPE_SIZE[u16(note, at + 2, false)] ?? 1) * u32(note, at + 4, false);
+      if (length > 4) size += length;
+    }
+    return size === note.length ? [] : ['EXIF MakerNote'];
+  } catch {
+    return ['EXIF that could not be read'];
+  }
+}
+
 async function exifProblems(tiff: Buffer, allowed: ReadonlySet<string>): Promise<string[]> {
   const tags = await exifr.parse(tiff, EXIFR_OPTIONS).catch(() => null);
   if (tags === null) return ['EXIF that could not be read'];
@@ -181,8 +215,8 @@ function jpegSegmentProblems(buf: Buffer): string[] {
 export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
   const format = detectFormat(buf);
   const problems: string[] = [];
-  // HEIF keeps Apple's HDR maker note, which the stripper has already reduced to HDR tags.
-  const allowedTags = new Set(format === 'heif' ? ['Orientation', 'MakerNote'] : ['Orientation']);
+  // HEIF keeps Apple's HDR maker note (exifr calls it makerNote); `makerNoteProblems` checks it holds only HDR tags.
+  const allowedTags = new Set(format === 'heif' ? ['Orientation', 'makerNote'] : ['Orientation']);
 
   const meta = await sharp(buf).metadata().catch(() => null);
   if (!meta && format !== 'heif') return ['a file the image library could not read'];
@@ -207,7 +241,10 @@ export async function leftoverMetadata(buf: Buffer): Promise<string[]> {
   } catch {
     return ['a HEIF structure that could not be read'];
   }
-  for (const tiff of exifBlocks) problems.push(...(await exifProblems(tiff, allowedTags)));
+  for (const tiff of exifBlocks) {
+    problems.push(...(await exifProblems(tiff, allowedTags)));
+    if (format === 'heif') problems.push(...makerNoteProblems(tiff));
+  }
 
   // Scanning the raw bytes finds XMP packets anywhere, including gain map images and trailing data that libvips
   // skips. Any packet without the usual wrapper still declares its namespaces, which the second scan checks.

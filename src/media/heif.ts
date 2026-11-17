@@ -165,7 +165,7 @@ const META_KEEP = new Set(['hdlr', 'pitm', 'iloc', 'iinf', 'iref', 'iprp', 'idat
 
 /**
  * Byte ranges that can hold free-form data but aren't items: boxes outside the allowlists, any `meta` after the first,
- * `udes` user descriptions
+ * the `hdlr` name, `udes` user descriptions
  * (name, description, tags), and `udta` user data in image sequences (which can hold a location). Stripping blanks
  * them in place and verification checks they're blank.
  */
@@ -187,6 +187,8 @@ export function heifFreeformRanges(buf: Buffer): { label: string; start: number;
       metaSeen = true;
       for (const child of boxes(buf, top.body + 4, top.end)) {
         if (!META_KEEP.has(child.type)) drop(child);
+        // The handler's free-text name (often the writing software) follows version, pre_defined, type and reserved.
+        else if (child.type === 'hdlr' && child.body + 24 < child.end) drop(child, child.body + 24);
         else if (child.type === 'iprp') {
           for (const ipco of boxes(buf, child.body, child.end)) {
             if (ipco.type !== 'ipco') continue;

@@ -92,6 +92,13 @@ export function phoneExif(orientation: number, thumbnail?: string, makerNote?: B
 }
 
 /** TIFF block (no `Exif\0\0` prefix) for PNG eXIf / WebP EXIF chunks. */
+/** An Exif item's payload as iPhones write it: the offset to the TIFF header, then `Exif\0\0` and the TIFF. */
+export const heifExifPayload = (makerNote?: Buffer) => {
+  const exif = fromBinary(phoneExif(1, undefined, makerNote));
+  const offset = Buffer.alloc(4);
+  offset.writeUInt32BE(6);
+  return Buffer.concat([offset, exif]);
+};
 export const phoneTiff = (orientation: number) => fromBinary(phoneExif(orientation)).subarray(6);
 
 export async function phoneJpeg(stored: Buffer, orientation: number, { progressive = false } = {}): Promise<Buffer> {
@@ -185,7 +192,7 @@ export const HDR_LEAKS = [
   "isaac's phone", 'GPSLatitude', 'MotionPhoto', 'PRIVATE-UUID', 'ftypmp42',
 ];
 
-function appleMakerNote(): Buffer {
+export function appleMakerNote(): Buffer {
   const uuid = Buffer.from('PRIVATE-UUID-1234\0', 'latin1');
   const entries: [number, number, number, number | null][] = [
     [0x0001, 9, 1, 14],

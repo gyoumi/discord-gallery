@@ -5,7 +5,7 @@ import { leftoverMetadata } from '../../src/media/verify.js';
 import { readHeifItems } from '../../src/media/heif.js';
 import { EMPTY_XMP, sanitizeXmp } from '../../src/media/xmp.js';
 import {
-  HDR_LEAKS, insertAfterSoi, phoneTiff, jpegSegment, LAT, LEAKS, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, TAKEN_AT, ultraHdrJpeg,
+  appleMakerNote, HDR_LEAKS, heifExifPayload, insertAfterSoi, phoneTiff, jpegSegment, LAT, LEAKS, phoneAvif, phoneGif, phoneJpeg, phonePng, phoneWebp, TAKEN_AT, ultraHdrJpeg,
   uprightPng, XMP,
 } from './fixtures.js';
 
@@ -24,7 +24,10 @@ const u32 = (n: number) => {
 const HEIC_FTYP = box('ftyp', Buffer.from('heic\0\0\0\0mif1heic', 'latin1'));
 
 /** A minimal HEIC whose first item is primary, with each item's data in `mdat`. Not decodable, like real HEIC here. */
-function craftedHeic(items: { type: string; name: string; contentType?: string; uriType?: string; data: Buffer }[]) {
+function craftedHeic(
+  items: { type: string; name: string; contentType?: string; uriType?: string; data: Buffer }[],
+  { handler = '' } = {},
+) {
   const cstr = (s: string) => Buffer.from(`${s}\0`, 'utf8');
   const infes = items.map((item, i) =>
     box('infe', Buffer.from([2, 0, 0, 0]), u16(i + 1), u16(0), Buffer.from(item.type, 'latin1'), cstr(item.name),
@@ -32,6 +35,7 @@ function craftedHeic(items: { type: string; name: string; contentType?: string; 
   );
   const meta = (offsets: number[]) =>
     box('meta', Buffer.alloc(4),
+      box('hdlr', Buffer.alloc(8), Buffer.from('pict', 'latin1'), Buffer.alloc(12), cstr(handler)),
       box('pitm', Buffer.alloc(4), u16(1)),
       box('iinf', Buffer.alloc(4), u16(items.length), ...infes),
       box('iloc', Buffer.alloc(4), Buffer.from([0x44, 0]), u16(items.length),
@@ -220,6 +224,22 @@ describe('prepareImage', () => {
     expect(data.includes('PRIVATE')).toBe(false);
     expect(data.includes('PIXELS')).toBe(true);
     expect(readHeifItems(data).map((i) => i.contentType ?? i.type)).toEqual(['hvc1', 'application/x-iptc', 'application/rdf+xml', 'uri ']);
+  });
+
+  it('blanks the HEIF handler name, and reduces the Apple maker note to the HDR tags verification allows', async () => {
+    const heic = craftedHeic(
+      [
+        { type: 'hvc1', name: '', data: Buffer.from('PIXELS') },
+        { type: 'Exif', name: '', data: heifExifPayload(appleMakerNote()) },
+      ],
+      { handler: "isaac's phone camera" },
+    );
+    expect(await leftoverMetadata(heic)).toEqual(expect.arrayContaining(['HEIF hdlr box', 'EXIF MakerNote']));
+    const { data } = await prepareImage(heic);
+    expect(await leftoverMetadata(data)).toEqual([]);
+    expect(data.includes("isaac's phone")).toBe(false);
+    expect(data.includes('PRIVATE-UUID')).toBe(false);
+    expect(data.includes(Buffer.from('pict', 'latin1'))).toBe(true);
   });
 
   it('bounds the HEIF brand scan by the bytes present, whatever size the ftyp box claims', async () => {
