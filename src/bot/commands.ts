@@ -1,11 +1,12 @@
-import { countImages, createGallery, getAccess, listGalleries, requireAccess } from '../core/galleries.js';
+import { createGallery, getAccess, listGalleries, requireAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { respondToInvite } from '../core/sharing.js';
 import { db, sql } from '../db/client.js';
+import { browseComponents, browseModals, renderGallery } from './browse.js';
 import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { safe } from './ui.js';
 import { upload, uploadComponents, uploadModals } from './upload.js';
-import { galleryListView, galleryView, ids } from './views/galleries.js';
+import { galleryListView, ids } from './views/galleries.js';
 
 const ping: Command = {
   data: command('ping', 'Check the bot and database are up'),
@@ -23,7 +24,8 @@ const create: Command = {
   async run(interaction) {
     const gallery = await createGallery(db, interaction.user.id, interaction.options.getString('name', true));
     const access = await requireAccess(db, interaction.user.id, gallery.id, can.view, '');
-    await interaction.editReply(galleryView(access, `Created **${safe(gallery.name)}**. Invite people with \`/share\`.`));
+    const notice = `Created **${safe(gallery.name)}**. Invite people with \`/share\`.`;
+    await interaction.editReply(await renderGallery(interaction.client.rest, access, { notice }));
   },
 };
 
@@ -42,7 +44,7 @@ const openGallery: ComponentHandler = {
   async run(interaction) {
     if (!interaction.isStringSelectMenu() || interaction.customId !== ids.open) return;
     const access = await requireAccess(db, interaction.user.id, interaction.values[0]!, can.view, '');
-    await interaction.editReply(galleryView(access, undefined, await countImages(db, access.gallery.id)));
+    await interaction.editReply(await renderGallery(interaction.client.rest, access));
   },
 };
 
@@ -57,10 +59,10 @@ const answerInvite: ComponentHandler = {
     await interaction.editReply(galleryListView(await listGalleries(db, interaction.user.id), notice));
     if (accept) {
       const access = await getAccess(db, interaction.user.id, galleryId);
-      if (access) await interaction.followUp(ephemeral(galleryView(access, undefined, await countImages(db, galleryId))));
+      if (access && can.view(access)) await interaction.followUp(ephemeral(await renderGallery(interaction.client.rest, access)));
     }
   },
 };
 
-export const components: ComponentHandler[] = [openGallery, answerInvite, ...uploadComponents];
-export const modals: ModalHandler[] = [...uploadModals];
+export const components: ComponentHandler[] = [openGallery, answerInvite, ...uploadComponents, ...browseComponents];
+export const modals: ModalHandler[] = [...uploadModals, ...browseModals];

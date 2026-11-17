@@ -7,7 +7,7 @@ import { invite, leaveGallery, respondToInvite } from '../../src/core/sharing.js
 import {
   nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets, type PostedImage,
 } from '../../src/core/uploads.js';
-import { needsAvatarEmoji, setAvatarEmoji, upsertUser } from '../../src/core/users.js';
+import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji, upsertUser } from '../../src/core/users.js';
 import { galleryImages, images } from '../../src/db/schema.js';
 import { image, user, useTestDb } from './helpers.js';
 
@@ -231,5 +231,7 @@ describe('scan flags and avatar emoji', () => {
     expect(await needsAvatarEmoji(db, olive.id)).toBe(true);
     await setAvatarEmoji(db, olive.id, 'emoji-2', 'abc');
     expect(await needsAvatarEmoji(db, olive.id)).toBe(false);
+    await clearAvatarEmoji(db, olive.id);
+    expect(await needsAvatarEmoji(db, olive.id)).toBe(true);
   });
 });

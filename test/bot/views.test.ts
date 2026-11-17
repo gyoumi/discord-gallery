@@ -1,7 +1,10 @@
 import { ComponentType, MessageFlags } from 'discord.js';
 import { describe, expect, it } from 'vitest';
+import type { Entry, Page, Sort } from '../../src/core/browse.js';
 import type { GallerySummary } from '../../src/core/galleries.js';
+import type { GalleryAccess } from '../../src/core/permissions.js';
 import { galleryListView, galleryView, ids } from '../../src/bot/views/galleries.js';
+import { avatarUrl, entryView } from '../../src/bot/views/image.js';
 import type { View } from '../../src/bot/ui.js';
 
 type Node = { type: number; components?: Node[]; content?: string; custom_id?: string; options?: { label: string }[] };
@@ -103,9 +106,146 @@ describe('galleryListView', () => {
   });
 });
 
+const GALLERY_ID = '01JGALLERY0000000000000000';
+const access = (kind: 'shared' | 'uploads' = 'shared'): GalleryAccess => ({
+  gallery: { id: GALLERY_ID, name: 'Kyoto_trip', kind, ownerId: 'o' },
+  role: 'owner',
+});
+
+const entry = (n: number, over: Partial<Entry> = {}): Entry => ({
+  imageId: `01JIMAGE${String(n).padStart(18, '0')}`,
+  name: `Photo ${n}`,
+  caption: null,
+  addedAt: new Date('2026-11-17T00:00:00Z'),
+  uploadedAt: new Date('2026-11-17T00:00:00Z'),
+  storageChannelId: 'c',
+  attachmentId: `a${n}`,
+  filename: `${n}.jpg`,
+  originalFilename: `IMG_${n}.jpg`,
+  size: 2_500_000,
+  scanFlags: 0,
+  takenAt: null,
+  uploaderId: '81431674457436160',
+  uploaderName: 'Max',
+  uploaderAvatarHash: null,
+  uploaderEmojiId: '1572114628199059497',
+  ...over,
+});
+
+const pageOf = (entries: Entry[], page = 1, pages = 1, total = entries.length): Page => ({ entries, page, pages, total });
+const render = (entries: Entry[], over: { page?: number; pages?: number; total?: number; sort?: Sort; kind?: 'shared' | 'uploads' } = {}) =>
+  galleryView({
+    access: access(over.kind),
+    page: pageOf(entries, over.page, over.pages, over.total),
+    sort: over.sort ?? 'newest',
+    urls: entries.map((e) => `https://cdn/${e.filename}`),
+  });
+
+type Item = { media: { url: string }; description: string; spoiler: boolean };
+type Option = { label: string; value: string; description?: string; emoji?: { id: string; name: string } };
+const gridOf = (v: View) => (walk(v).find((n) => n.type === ComponentType.MediaGallery) as unknown as { items: Item[] }).items;
+const buttonsOf = (v: View) =>
+  walk(v).filter((n) => n.type === ComponentType.Button) as unknown as { custom_id: string; label: string; disabled?: boolean }[];
+const optionsOf = (v: View) => (walk(v).find((n) => n.type === ComponentType.StringSelect) as unknown as { options: Option[] }).options;
+
 describe('galleryView', () => {
-  it('shows the name and the empty state', () => {
-    const v = galleryView({ gallery: { id: 'g', name: 'Kyoto_trip', kind: 'shared', ownerId: 'o' }, role: 'owner' }, 'Created.');
+  it('shows the name and the empty state, with no buttons', () => {
+    const v = galleryView({ access: access(), page: pageOf([]), sort: 'newest', urls: [], notice: 'Created.' });
     expect(textOf(v)).toMatch(/^Created\.\n## Kyoto\\_trip\n-# No images yet/);
+    expect(buttonsOf(v)).toHaveLength(0);
+  });
+
+  it('shows a full page as a 9-image grid with page, sort and details controls within Discord limits', () => {
+    const v = render(Array.from({ length: 9 }, (_, i) => entry(i + 1, { name: '*'.repeat(80), caption: 'c'.repeat(500) })), {
+      page: 2,
+      pages: 7,
+      total: 60,
+    });
+    const nodes = walk(v);
+    expect(nodes.length).toBeLessThanOrEqual(40);
+    expect(textOf(v)).toContain('-# Page 2 of 7 · Newest first');
+    expect(gridOf(v)).toHaveLength(9);
+    const customIds = nodes.flatMap((n) => (n.custom_id ? [n.custom_id] : []));
+    expect(new Set(customIds).size).toBe(customIds.length);
+    for (const id of customIds) expect(id.length).toBeLessThanOrEqual(100);
+    expect(buttonsOf(v).map((b) => [b.custom_id, b.label, !!b.disabled])).toEqual([
+      [ids.page(GALLERY_ID, 1, 'newest'), '◀', false],
+      [ids.jump(GALLERY_ID, 'newest'), '2 / 7', false],
+      [ids.page(GALLERY_ID, 3, 'newest'), '▶', false],
+      [ids.page(GALLERY_ID, 1, 'oldest'), '⇅ Newest', false],
+    ]);
+    for (const o of optionsOf(v)) {
+      expect(o.label.length).toBeLessThanOrEqual(100);
+      expect(o.description!.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it('keeps a full page under 4,000 text characters, counting grid descriptions, with the longest header', () => {
+    const name = '_'.repeat(100);
+    const v = galleryView({
+      access: { ...access(), gallery: { ...access().gallery, name } },
+      page: pageOf(
+        Array.from({ length: 9 }, (_, i) => entry(i + 1, { name: '*'.repeat(80), caption: 'c'.repeat(500), uploaderName: 'u'.repeat(32) })),
+        999_999,
+        999_999,
+        9_000_000,
+      ),
+      sort: 'newest',
+      urls: Array.from({ length: 9 }, (_, i) => `https://cdn/${i}.jpg`),
+      notice: `Created **${'\\_'.repeat(50)}**. Invite people with \`/share\`.`,
+    });
+    const descriptions = gridOf(v).reduce((n, item) => n + item.description.length, 0);
+    expect(textOf(v).length + descriptions).toBeLessThan(4000);
+  });
+
+  it('labels details options by grid position, with the uploader avatar emoji, and has no labels on the grid itself', () => {
+    const v = render([entry(1, { name: 'Golden hall', caption: 'Kinkaku-ji' }), entry(2, { uploaderEmojiId: null })]);
+    expect(textOf(v)).not.toContain('Golden hall');
+    expect(textOf(v)).toContain('-# 2 images · Newest first');
+    const [first, second] = optionsOf(v);
+    expect(first).toEqual({
+      label: '1 · Golden hall',
+      value: entry(1).imageId,
+      description: 'Kinkaku-ji · Max',
+      emoji: { id: '1572114628199059497', name: 'u_81431674457436160' },
+    });
+    expect(second).toEqual({ label: '2 · Photo 2', value: entry(2).imageId, description: 'Max' });
+    expect(gridOf(v)[0]).toEqual({ media: { url: 'https://cdn/1.jpg' }, description: 'Golden hall · Kinkaku-ji · Max', spoiler: false });
+  });
+
+  it('disables ◀ on the first page, ▶ on the last, and the page jump when there is one page', () => {
+    const one = buttonsOf(render([entry(1)]));
+    expect(one.map((b) => !!b.disabled)).toEqual([true, true, true, false]);
+    const last = buttonsOf(render([entry(1)], { page: 3, pages: 3, total: 19 }));
+    expect(last.map((b) => !!b.disabled)).toEqual([false, false, true, false]);
+  });
+
+  it('cycles sort Newest → Oldest → Name A–Z → Newest, back to page 1', () => {
+    const sortButton = (sort: Sort) => buttonsOf(render([entry(1)], { sort, page: 2, pages: 2, total: 10 }))[3]!;
+    expect(sortButton('newest').custom_id).toBe(ids.page(GALLERY_ID, 1, 'oldest'));
+    expect(sortButton('oldest')).toMatchObject({ custom_id: ids.page(GALLERY_ID, 1, 'name'), label: '⇅ Oldest' });
+    expect(sortButton('name')).toMatchObject({ custom_id: ids.page(GALLERY_ID, 1, 'newest'), label: '⇅ A–Z' });
+  });
+
+  it('spoilers scan-flagged images in shared galleries only', () => {
+    const flagged = entry(1, { scanFlags: 16 });
+    expect(gridOf(render([flagged]))[0]!.spoiler).toBe(true);
+    expect(gridOf(render([flagged], { kind: 'uploads' }))[0]!.spoiler).toBe(false);
+    expect(textOf(render([flagged], { kind: 'uploads' }))).toContain('## My uploads');
+  });
+});
+
+describe('entryView', () => {
+  it('shows name, caption and uploader, and the original filename only to the uploader', () => {
+    const e = entry(1, { name: 'Golden_hall', caption: 'Kinkaku-ji' });
+    const other = textOf(entryView(access(), e, 'https://cdn/1.jpg', 'someone-else'));
+    expect(other).toContain('## Golden\\_hall\nKinkaku\\-ji\n-# Uploaded by Max · <t:1794873600:D> · 2.4 MB');
+    expect(other).not.toContain('IMG_1');
+    expect(textOf(entryView(access(), e, 'https://cdn/1.jpg', e.uploaderId))).toContain('-# Original file: IMG\\_1.jpg');
+  });
+
+  it('uses the default avatar for users without one', () => {
+    expect(avatarUrl('81431674457436160', null)).toMatch(/^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/[0-5]\.png$/);
+    expect(avatarUrl('1', 'abc')).toBe('https://cdn.discordapp.com/avatars/1/abc.png?size=128');
   });
 });

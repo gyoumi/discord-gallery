@@ -59,4 +59,7 @@ export function safe(value: string, max = 100): string {
   return `${out}…`;
 }
 
+/** Text for fields that don't render markdown (select labels, alt text), cut to `max` characters. */
+export const plain = (s: string, max = 100) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

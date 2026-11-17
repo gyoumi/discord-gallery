@@ -1,11 +1,20 @@
-import { ButtonStyle, ComponentType, SeparatorSpacingSize, type APIComponentInContainer } from 'discord.js';
+import {
+  ButtonStyle, ComponentType, SeparatorSpacingSize, TextInputStyle,
+  type APIComponentInContainer, type APIMediaGalleryComponent, type APIModalInteractionResponseCallbackData,
+} from 'discord.js';
+import { SORTS, type Entry, type Page, type Sort } from '../../core/browse.js';
 import type { GallerySummary, PendingInvite } from '../../core/galleries.js';
 import type { GalleryAccess } from '../../core/permissions.js';
-import { button, container, plural, row, safe, select, text, view, type View } from '../ui.js';
+import { button, container, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
 
 export const ids = {
   open: 'gl:open',
   invite: (accept: boolean, galleryId: string) => `inv:${accept ? 'a' : 'd'}:${galleryId}`,
+  /** Page buttons carry the whole view state, so nothing is held in memory between presses. */
+  page: (galleryId: string, page: number, sort: Sort) => `g:${galleryId}:p:${page}:s:${sort}`,
+  /** The page indicator and the form it opens. */
+  jump: (galleryId: string, sort: Sort) => `gj:${galleryId}:${sort}`,
+  details: (galleryId: string) => `gd:${galleryId}`,
 };
 
 /** Select menus allow 25 options; the list shows the same galleries the menu offers. */
@@ -62,7 +71,7 @@ export function galleryListView(list: GalleryList, notice?: string): View {
 
   if (listed.length) {
     const options = listed.map((g) => ({
-      label: g.kind === 'uploads' ? 'My uploads' : safeLabel(g.name),
+      label: g.kind === 'uploads' ? 'My uploads' : plain(g.name),
       value: g.id,
       description: counts(g),
     }));
@@ -71,13 +80,71 @@ export function galleryListView(list: GalleryList, notice?: string): View {
   return view(container(...parts));
 }
 
-/** Select labels are plain text (no markdown), at most 100 characters. */
-const safeLabel = (name: string) => (name.length > 100 ? `${name.slice(0, 99)}…` : name);
+export const SORT_NAMES: Record<Sort, string> = { newest: 'Newest first', oldest: 'Oldest first', name: 'Name A–Z' };
+const SORT_BUTTONS: Record<Sort, string> = { newest: '⇅ Newest', oldest: '⇅ Oldest', name: '⇅ A–Z' };
+/**
+ * Grid descriptions (alt text) count toward Discord's 4,000 text characters per message. Nine at this length plus the
+ * header stay under it; the details view shows the full caption.
+ */
+const GRID_DESCRIPTION = 360;
+const nextSort = (s: Sort) => SORTS[(SORTS.indexOf(s) + 1) % SORTS.length]!;
 
-/** The gallery view. For now it shows the header and image count; the grid arrives in step 4. */
-export function galleryView(access: GalleryAccess, notice?: string, imageCount = 0): View {
-  const title = access.gallery.kind === 'uploads' ? 'My uploads' : safe(access.gallery.name);
-  const status = imageCount ? `${plural(imageCount, 'image')}. Browsing them comes next.` : 'No images yet. Add some with `/upload`.';
-  const header = `## ${title}\n-# ${status}`;
-  return view(container(text(notice ? `${notice}\n${header}` : header)));
+/** Scan-flagged images are blurred wherever other people can see them; the uploader sees My uploads as-is. */
+export const spoilered = (kind: GalleryAccess['gallery']['kind'], e: Entry) => kind === 'shared' && e.scanFlags !== 0;
+
+export type GalleryPageView = { access: GalleryAccess; page: Page; sort: Sort; urls: string[]; notice?: string };
+
+/** The gallery: a 3×3 grid without labels, page and sort buttons, and a menu to open any image's details. */
+export function galleryView({ access, page, sort, urls, notice }: GalleryPageView): View {
+  const { id, kind } = access.gallery;
+  const title = kind === 'uploads' ? 'My uploads' : safe(access.gallery.name);
+  const where = page.pages > 1 ? `Page ${page.page} of ${page.pages}` : plural(page.total, 'image');
+  const status = page.total ? `${where} · ${SORT_NAMES[sort]}` : 'No images yet. Add some with `/upload`.';
+  const header = text(`${notice ? `${notice}\n` : ''}## ${title}\n-# ${status}`);
+  if (!page.entries.length) return view(container(header));
+
+  const { entries } = page;
+  const grid: APIMediaGalleryComponent = {
+    type: ComponentType.MediaGallery,
+    items: entries.map((e, i) => ({
+      media: { url: urls[i]! },
+      description: plain([e.name, e.caption, e.uploaderName].filter(Boolean).join(' · '), GRID_DESCRIPTION),
+      spoiler: spoilered(kind, e),
+    })),
+  };
+  const first = page.page === 1;
+  const last = page.page === page.pages;
+  const nav = row(
+    { ...button(ids.page(id, page.page - 1, sort), '◀'), disabled: first },
+    { ...button(ids.jump(id, sort), `${page.page} / ${page.pages}`), disabled: page.pages === 1 },
+    { ...button(ids.page(id, page.page + 1, sort), '▶'), disabled: last },
+    button(ids.page(id, 1, nextSort(sort)), SORT_BUTTONS[sort]),
+  );
+  const details = select(
+    ids.details(id),
+    'Image details…',
+    entries.map((e, i) => ({
+      label: plain(`${i + 1} · ${e.name}`),
+      value: e.imageId,
+      description: plain([e.caption, e.uploaderName].filter(Boolean).join(' · ')),
+      ...(e.uploaderEmojiId ? { emoji: { id: e.uploaderEmojiId, name: `u_${e.uploaderId}` } } : {}),
+    })),
+  );
+  return view(container(header, grid, nav, row(details)));
+}
+
+/** The "jump to page" form opened from the page indicator. */
+export function jumpForm(galleryId: string, sort: Sort): APIModalInteractionResponseCallbackData {
+  return {
+    custom_id: ids.jump(galleryId, sort),
+    title: 'Go to page',
+    components: [
+      {
+        type: ComponentType.Label,
+        label: 'Page number',
+        description: 'Numbers past the last page open the last page.',
+        component: { type: ComponentType.TextInput, custom_id: 'page', style: TextInputStyle.Short, min_length: 1, max_length: 6 },
+      },
+    ],
+  };
 }
