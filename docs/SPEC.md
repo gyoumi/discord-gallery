@@ -60,7 +60,7 @@ On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage chan
 
 ## 4. Data model
 
-Source of truth: `src/db/schema.ts`. `public_posts` is added in step 8.
+Source of truth: `src/db/schema.ts`.
 
 ```text
 users            id (snowflake), display_name, avatar_hash, avatar_emoji_id,
@@ -83,7 +83,8 @@ gallery_invites  gallery_id, user_id, invited_by, created_at
 gallery_images   gallery_id, image_id, name, caption, added_by, added_at, position
                  unique (gallery_id, lower(name))
 
-public_posts     message_id (pk), channel_id, kind (gallery|image), gallery_id, image_id?, posted_by, created_at
+public_posts     message_id (pk), channel_id, kind (gallery|image), gallery_id, image_id?, posted_by → users, created_at
+                 gallery_id and image_id are deliberately not foreign keys, so a post outlives them
 
 jobs             id, kind, payload, run_at, attempts, locked_at, last_error, created_at
 ```
@@ -183,11 +184,12 @@ Owner only. A form asks you to type the gallery name to confirm (case and outer 
 ### Post here
 A **Post here** button on the gallery view and on `/image`, available to any member, posts a public copy to the current channel so people can browse together.
 
-- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu. Anyone who can see the message can page and sort, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. "Image details…" opens the details privately for whoever picked it, read-only unless they're a member. A **Close** button, usable by the poster or any gallery member, deletes the post.
-- **Image post:** the image with its entry name, caption and uploader, plus **Close**.
-- Each post is recorded in `public_posts`. Every press on a posted message looks it up and checks that the gallery or image still exists and that the poster still has access; otherwise it replies "no longer available". So removing a gallery, removing an image or removing the poster ends their posts without the bot needing to delete messages.
-- Flagged images stay spoilered. Original filenames never appear.
-- If the server blocks external apps from posting publicly, Discord shows the post only to the poster; the reply explains why.
+- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu, starting on the page the poster was on, with "Posted by …" in the header. Anyone who can see the message can page and sort, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. The page indicator is disabled (no jump form). "Image details…" opens the details privately for whoever picked it: the full image view for gallery members, otherwise read-only (name, caption, uploader, date). A **Close** button takes the place of Post here. A posted My uploads is titled "*poster*'s uploads".
+- **Image post:** the image with its entry name, caption, uploader, the gallery it's from and who posted it, plus **Close**. **Post here** sits after the image view's other actions (on a second row when there are already five).
+- **Close** works for the poster or any current gallery member. It deletes the message first, then the record, so a failed delete leaves the post closable. The poster can close a post even after it's no longer available.
+- Each post is recorded in `public_posts`, with no foreign keys to the gallery or image so a record outlives them. Every press on a posted message looks it up and checks that the gallery (and for image posts, the entry) still exists and that the poster still has access; otherwise it replies "This post is no longer available." So removing a gallery, removing an image or removing the poster ends their posts without the bot needing to delete messages.
+- Flagged images are always spoilered in posts, including posted My uploads. Original filenames and the other galleries holding an image never appear.
+- If the server blocks external apps from posting publicly, Discord shows the post only to the poster; a private follow-up explains why and suggests a DM or group chat.
 
 ### Phase 2 additions
 - **`/storage`:** shows the current location. Buttons: **Use my DMs** · **Use a server channel** (pick a server, then an existing channel or "create one for me").
@@ -253,8 +255,8 @@ Each step ends with something to try in Discord.
 | 4 | Gallery view: 3×3 grid, paging, sort, URL freshness, "Image details…" menu (opens a read-only image view; step 5 adds its buttons) | [PR #4](https://github.com/gyoumi/discord-gallery/pull/4) |
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | [PR #5](https://github.com/gyoumi/discord-gallery/pull/5) |
 | 6 | `/add`: pick from My uploads with per-gallery naming | [PR #6](https://github.com/gyoumi/discord-gallery/pull/6) |
-| 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | In review |
-| 8 | Post here: public gallery and image posts that anyone in the channel can browse | |
+| 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | [PR #7](https://github.com/gyoumi/discord-gallery/pull/7) |
+| 8 | Post here: public gallery and image posts that anyone in the channel can browse | In review |
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
 
 ### Phase 2: Storage options and integrity

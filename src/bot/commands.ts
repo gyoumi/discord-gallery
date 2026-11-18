@@ -5,6 +5,7 @@ import { db, sql } from '../db/client.js';
 import { browseComponents, browseModals, renderGallery } from './browse.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { image, imageComponents, imageModals } from './image.js';
+import { postComponents } from './posts.js';
 import { sharingCommands, sharingComponents, sharingModals } from './sharing.js';
 import { safe } from './ui.js';
 import { upload, uploadComponents, uploadModals } from './upload.js';
@@ -52,5 +53,6 @@ const openGallery: ComponentHandler = {
 
 export const components: ComponentHandler[] = [
   openGallery, ...sharingComponents, ...uploadComponents, ...browseComponents, ...imageComponents, ...addComponents,
+  ...postComponents,
 ];
 export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals, ...addModals, ...sharingModals];

@@ -14,7 +14,7 @@ const DEFAULT_SORT: Sort = 'newest';
 export async function renderGallery(
   rest: REST,
   access: GalleryAccess,
-  { page = 1, sort = DEFAULT_SORT, notice }: { page?: number; sort?: Sort; notice?: string } = {},
+  { page = 1, sort = DEFAULT_SORT, notice, post }: { page?: number; sort?: Sort; notice?: string; post?: { posterName: string } } = {},
 ) {
   const loaded = await galleryPage(db, access.gallery.id, page, sort);
   const urls = await signedUrls(rest, loaded.entries.map(cdnUrl));
@@ -23,7 +23,7 @@ export async function renderGallery(
       .then((next) => signedUrls(rest, next.entries.map(cdnUrl)))
       .catch((error) => console.warn('Prefetching the next page failed', error));
   }
-  return galleryView({ access, page: loaded, sort, urls, notice });
+  return galleryView({ access, page: loaded, sort, urls, notice, post });
 }
 
 const viewable = (userId: string, galleryId: string) => requireAccess(db, userId, galleryId, can.view, '');
