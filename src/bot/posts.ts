@@ -1,11 +1,13 @@
 import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes } from 'discord.js';
 import { galleryEntry, isSort } from '../core/browse.js';
-import { closePost, livePost, postDetails, publishPost, requirePostable } from '../core/posts.js';
+import { Denied } from '../core/errors.js';
+import type { GalleryAccess } from '../core/permissions.js';
+import { closePost, livePost, postDetails, postsShowing, publishPost, requirePostable } from '../core/posts.js';
 import { db } from '../db/client.js';
 import { renderGallery } from './browse.js';
 import { ephemeral, type ComponentHandler } from './handlers.js';
 import { renderEntry } from './image.js';
-import { container, text, view } from './ui.js';
+import { container, text, view, type View } from './ui.js';
 import { cdnUrl, signedUrls } from './urls.js';
 import { publicEntryView } from './views/image.js';
 
@@ -13,6 +15,37 @@ import { publicEntryView } from './views/image.js';
 const POSTED_PRIVATELY =
   "This server doesn't let apps you've added post for everyone, so only you can see that post. " +
   'Ask a server admin to add PhotoGallery, or post it in a DM or group chat instead.';
+
+type RenderPost = (access: GalleryAccess, posterName: string) => Promise<View>;
+
+/**
+ * The bot may not be in a post's channel, so it edits posts through interaction tokens, which expire 15 minutes after
+ * each press. Scanning usually finishes seconds after an upload, so a post made before then is still editable.
+ */
+const EDIT_WINDOW_MS = 14 * 60 * 1000;
+const editable = new Map<string, { until: number; refresh: () => Promise<unknown> }>();
+
+/** Lets `refreshPostsShowing` re-render a post through the interaction that last drew it, while its token lasts. */
+function keepEditable(messageId: string, render: RenderPost, edit: (payload: View) => Promise<unknown>) {
+  const now = Date.now();
+  for (const [id, e] of editable) if (e.until <= now) editable.delete(id);
+  const refresh = async () => {
+    const { access, posterName } = await livePost(db, messageId);
+    await edit(await render(access, posterName));
+  };
+  editable.set(messageId, { until: now + EDIT_WINDOW_MS, refresh });
+}
+
+/** Re-renders recent posts showing images Discord flagged after they were posted, so the images become spoilered. */
+export async function refreshPostsShowing(imageIds: string[]): Promise<void> {
+  for (const messageId of await postsShowing(db, imageIds)) {
+    const e = editable.get(messageId);
+    if (!e || e.until <= Date.now()) continue;
+    await e.refresh().catch((error: unknown) => {
+      if (!(error instanceof Denied)) console.warn('Refreshing a post failed', messageId, error);
+    });
+  }
+}
 
 /** Post here, from the gallery view (`g`) or the image view (`i`): a public copy in the current channel. */
 const postHere: ComponentHandler = {
@@ -24,23 +57,28 @@ const postHere: ComponentHandler = {
     const posterName = interaction.user.globalName ?? interaction.user.username;
     const access = await requirePostable(db, userId, galleryId);
     const rest = interaction.client.rest;
-    let payload;
+    let render: RenderPost;
     if (kind === 'g' && isSort(b)) {
-      payload = await renderGallery(rest, access, { page: Number(a), sort: b, post: { posterName } });
+      const page = Number(a);
+      render = (access, posterName) => renderGallery(rest, access, { page, sort: b, post: { posterName } });
     } else if (kind === 'i' && a) {
-      const entry = await galleryEntry(db, galleryId, a);
-      const [url] = await signedUrls(rest, [cdnUrl(entry)]);
-      const galleryName = access.gallery.kind === 'uploads' ? null : access.gallery.name;
-      payload = publicEntryView({ entry, url: url!, galleryName, posterName, posted: true });
+      render = async (access, posterName) => {
+        const entry = await galleryEntry(db, access.gallery.id, a);
+        const [url] = await signedUrls(rest, [cdnUrl(entry)]);
+        const galleryName = access.gallery.kind === 'uploads' ? null : access.gallery.name;
+        return publicEntryView({ entry, url: url!, galleryName, posterName, posted: true });
+      };
     } else {
       return;
     }
+    const payload = await render(access, posterName);
     const message = await publishPost(
       db,
       { kind: kind === 'g' ? 'gallery' : 'image', galleryId, ...(kind === 'i' ? { imageId: a } : {}), postedBy: userId },
       () => interaction.followUp(payload),
       (messageId) => interaction.deleteReply(messageId),
     );
+    keepEditable(message.id, render, (p) => interaction.editReply({ ...p, message: message.id }));
     if (message.flags.has(MessageFlags.Ephemeral)) await interaction.followUp(ephemeral(view(container(text(POSTED_PRIVATELY)))));
   },
 };
@@ -51,8 +89,12 @@ const turnPostPage: ComponentHandler = {
   defer: 'update',
   async run(interaction, [page, sort, at]) {
     if (at || !isSort(sort)) return;
-    const { access, posterName } = await livePost(db, interaction.message.id);
-    await interaction.editReply(await renderGallery(interaction.client.rest, access, { page: Number(page), sort, post: { posterName } }));
+    const messageId = interaction.message.id;
+    const render: RenderPost = (access, posterName) =>
+      renderGallery(interaction.client.rest, access, { page: Number(page), sort, post: { posterName } });
+    const { access, posterName } = await livePost(db, messageId);
+    await interaction.editReply(await render(access, posterName));
+    keepEditable(messageId, render, (p) => interaction.editReply(p));
   },
 };
 

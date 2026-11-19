@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import type { Executor } from '../db/connect.js';
-import { publicPosts, users } from '../db/schema.js';
+import { galleryImages, publicPosts, users } from '../db/schema.js';
 import { galleryEntry, type Entry } from './browse.js';
 import { Denied, deny } from './errors.js';
 import { getAccess, requireAccess } from './galleries.js';
@@ -43,6 +43,22 @@ export async function publishPost<M extends { id: string; channelId: string }>(
 export async function findPost(ex: Executor, messageId: string): Promise<Post | null> {
   const [post] = await ex.select().from(publicPosts).where(eq(publicPosts.messageId, messageId));
   return post ?? null;
+}
+
+/** Message IDs of posts that may show any of these images: image posts of them, and posts of galleries holding them. */
+export async function postsShowing(ex: Executor, imageIds: string[]): Promise<string[]> {
+  if (!imageIds.length) return [];
+  const holding = ex.select({ id: galleryImages.galleryId }).from(galleryImages).where(inArray(galleryImages.imageId, imageIds));
+  const rows = await ex
+    .select({ messageId: publicPosts.messageId })
+    .from(publicPosts)
+    .where(
+      or(
+        and(eq(publicPosts.kind, 'image'), inArray(publicPosts.imageId, imageIds)),
+        and(eq(publicPosts.kind, 'gallery'), inArray(publicPosts.galleryId, holding)),
+      ),
+    );
+  return rows.map((r) => r.messageId);
 }
 
 export type LivePost = { post: Post; access: GalleryAccess; posterName: string };

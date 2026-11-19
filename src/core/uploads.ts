@@ -223,16 +223,17 @@ async function nameUploadIn(
 /**
  * Discord sets content-scan flags on attachments, sometimes after the message is sent. Flags are only ever added,
  * so a stale snapshot (a live update and the post-upload re-read can land in either order) can't clear a newer one.
- * Scoped by channel and message to use `images_message_idx`.
+ * Scoped by channel and message to use `images_message_idx`. Returns the IDs of images whose flags changed.
  */
 export async function updateScanFlags(
   ex: Executor,
   message: { channelId: string; messageId: string },
   flags: { attachmentId: string; scanFlags: number }[],
-) {
+): Promise<string[]> {
+  const changed: string[] = [];
   for (const { attachmentId, scanFlags } of flags) {
     if (!scanFlags) continue;
-    await ex
+    const rows = await ex
       .update(images)
       .set({ scanFlags: sql`${images.scanFlags} | ${scanFlags}` })
       .where(
@@ -240,7 +241,11 @@ export async function updateScanFlags(
           eq(images.storageChannelId, message.channelId),
           eq(images.messageId, message.messageId),
           eq(images.attachmentId, attachmentId),
+          sql`${images.scanFlags} & ${scanFlags} <> ${scanFlags}`,
         ),
-      );
+      )
+      .returning({ id: images.id });
+    changed.push(...rows.map((r) => r.id));
   }
+  return changed;
 }

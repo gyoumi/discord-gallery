@@ -16,6 +16,7 @@ import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji } from '../core/user
 import { db } from '../db/client.js';
 import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { refreshPostsShowing } from './posts.js';
 import { plural } from './ui.js';
 import {
   formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary,
@@ -274,9 +275,10 @@ async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
 /** Discord can finish content scanning after the message is sent, and reports it as an edit. */
 export async function onStorageMessageUpdate(message: Message | PartialMessage): Promise<void> {
   if (!message.channel.isDMBased() || !message.attachments.size) return;
-  await updateScanFlags(
+  const flagged = await updateScanFlags(
     db,
     { channelId: message.channelId, messageId: message.id },
     message.attachments.map((a) => ({ attachmentId: a.id, scanFlags: a.flags.bitfield & SCAN_FLAGS })),
   );
+  if (flagged.length) await refreshPostsShowing(flagged);
 }

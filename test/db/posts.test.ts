@@ -3,7 +3,9 @@ import { startDelete } from '../../src/core/deletes.js';
 import { addImages, removeEntry } from '../../src/core/entries.js';
 import { Denied } from '../../src/core/errors.js';
 import { createGallery, removeGallery } from '../../src/core/galleries.js';
-import { closePost, findPost, livePost, POST_GONE, postDetails, publishPost, recordPost, requirePostable } from '../../src/core/posts.js';
+import {
+  closePost, findPost, livePost, POST_GONE, postDetails, postsShowing, publishPost, recordPost, requirePostable,
+} from '../../src/core/posts.js';
 import { invite, leaveGallery, respondToInvite } from '../../src/core/sharing.js';
 import { image, user, useTestDb } from './helpers.js';
 
@@ -117,6 +119,21 @@ describe('posts', () => {
 
     await leaveGallery(db, max.id, kyoto.id, { removeOwnEntries: false });
     expect(await refusal(postDetails(db, xia.id, 'm-gallery', img))).toBe(POST_GONE);
+  });
+
+  it('found by the images they may show: image posts of them and posts of galleries holding them', async () => {
+    const { max, kyoto, img } = await scene();
+    const other = await image(db, max.id);
+    await addImages(db, max.id, kyoto.id, [{ imageId: other, name: 'Gate' }]);
+    const elsewhere = await image(db, max.id);
+    const priv = await createGallery(db, max.id, 'Private');
+    await addImages(db, max.id, priv.id, [{ imageId: elsewhere, name: 'Secret' }]);
+    await recordPost(db, { messageId: 'm-private', channelId: 'c', kind: 'gallery', galleryId: priv.id, postedBy: max.id });
+
+    expect((await postsShowing(db, [img])).sort()).toEqual(['m-gallery', 'm-image']);
+    expect(await postsShowing(db, [other])).toEqual(['m-gallery']);
+    expect((await postsShowing(db, [other, elsewhere])).sort()).toEqual(['m-gallery', 'm-private']);
+    expect(await postsShowing(db, [])).toEqual([]);
   });
 
   it('stay closable when deleting the message fails', async () => {
