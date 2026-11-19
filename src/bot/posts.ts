@@ -24,6 +24,20 @@ type RenderPost = (access: GalleryAccess, posterName: string) => Promise<View>;
  */
 const EDIT_WINDOW_MS = 14 * 60 * 1000;
 const editable = new Map<string, { until: number; refresh: () => Promise<unknown> }>();
+const editing = new Map<string, Promise<unknown>>();
+/** Bumped before each refresh looks for posts, so a post drawn before a flag change but registered after can tell. */
+let flagChanges = 0;
+
+/** Renders and edits of one posted message run one at a time, so an older render can't land over a newer one. */
+function inOrder<T>(messageId: string, task: () => Promise<T>): Promise<T> {
+  const run = (editing.get(messageId) ?? Promise.resolve()).then(task);
+  const tail = run.catch(() => {});
+  editing.set(messageId, tail);
+  void tail.then(() => {
+    if (editing.get(messageId) === tail) editing.delete(messageId);
+  });
+  return run;
+}
 
 /** Lets `refreshPostsShowing` re-render a post through the interaction that last drew it, while its token lasts. */
 function keepEditable(messageId: string, render: RenderPost, edit: (payload: View) => Promise<unknown>) {
@@ -36,15 +50,19 @@ function keepEditable(messageId: string, render: RenderPost, edit: (payload: Vie
   editable.set(messageId, { until: now + EDIT_WINDOW_MS, refresh });
 }
 
+function refresh(messageId: string): Promise<void> {
+  return inOrder(messageId, async () => {
+    const e = editable.get(messageId);
+    if (e && e.until > Date.now()) await e.refresh();
+  }).catch((error: unknown) => {
+    if (!(error instanceof Denied)) console.warn('Refreshing a post failed', messageId, error);
+  });
+}
+
 /** Re-renders recent posts showing images Discord flagged after they were posted, so the images become spoilered. */
 export async function refreshPostsShowing(imageIds: string[]): Promise<void> {
-  for (const messageId of await postsShowing(db, imageIds)) {
-    const e = editable.get(messageId);
-    if (!e || e.until <= Date.now()) continue;
-    await e.refresh().catch((error: unknown) => {
-      if (!(error instanceof Denied)) console.warn('Refreshing a post failed', messageId, error);
-    });
-  }
+  flagChanges++;
+  for (const messageId of await postsShowing(db, imageIds)) await refresh(messageId);
 }
 
 /** Post here, from the gallery view (`g`) or the image view (`i`): a public copy in the current channel. */
@@ -71,6 +89,7 @@ const postHere: ComponentHandler = {
     } else {
       return;
     }
+    const changesBefore = flagChanges;
     const payload = await render(access, posterName);
     const message = await publishPost(
       db,
@@ -79,6 +98,7 @@ const postHere: ComponentHandler = {
       (messageId) => interaction.deleteReply(messageId),
     );
     keepEditable(message.id, render, (p) => interaction.editReply({ ...p, message: message.id }));
+    if (flagChanges !== changesBefore) await refresh(message.id);
     if (message.flags.has(MessageFlags.Ephemeral)) await interaction.followUp(ephemeral(view(container(text(POSTED_PRIVATELY)))));
   },
 };
@@ -92,9 +112,11 @@ const turnPostPage: ComponentHandler = {
     const messageId = interaction.message.id;
     const render: RenderPost = (access, posterName) =>
       renderGallery(interaction.client.rest, access, { page: Number(page), sort, post: { posterName } });
-    const { access, posterName } = await livePost(db, messageId);
-    await interaction.editReply(await render(access, posterName));
-    keepEditable(messageId, render, (p) => interaction.editReply(p));
+    await inOrder(messageId, async () => {
+      const { access, posterName } = await livePost(db, messageId);
+      await interaction.editReply(await render(access, posterName));
+      keepEditable(messageId, render, (p) => interaction.editReply(p));
+    });
   },
 };
 
