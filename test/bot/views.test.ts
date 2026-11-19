@@ -4,9 +4,10 @@ import type { Entry, Page, Sort } from '../../src/core/browse.js';
 import type { GallerySummary } from '../../src/core/galleries.js';
 import type { GalleryAccess } from '../../src/core/permissions.js';
 import { galleryListView, galleryView, ids } from '../../src/bot/views/galleries.js';
-import { avatarUrl, deleteConfirmView, entryView, ids as imageIds } from '../../src/bot/views/image.js';
+import { avatarUrl, deleteConfirmView, entryView, ids as imageIds, publicEntryView } from '../../src/bot/views/image.js';
 import { addedView, addNamingForm, ids as addIds, imageTargetsView, pickerView } from '../../src/bot/views/add.js';
 import type { View } from '../../src/bot/ui.js';
+import { postIds } from '../../src/bot/views/post-ids.js';
 
 type Node = { type: number; components?: Node[]; content?: string; custom_id?: string; options?: { label: string }[] };
 
@@ -149,6 +150,51 @@ const buttonsOf = (v: View) =>
   walk(v).filter((n) => n.type === ComponentType.Button) as unknown as { custom_id: string; label: string; disabled?: boolean }[];
 const optionsOf = (v: View) => (walk(v).find((n) => n.type === ComponentType.StringSelect) as unknown as { options: Option[] }).options;
 
+describe('posted views', () => {
+  const post = { posterName: 'Olive' };
+  const posted = (entries: Entry[], kind: 'shared' | 'uploads' = 'shared', page = 2, pages = 3) =>
+    galleryView({ access: access(kind), page: pageOf(entries, page, pages, 20), sort: 'newest', urls: entries.map((e) => `u/${e.filename}`), post });
+
+  it('browses by message, with Close instead of Post here and a disabled page indicator', () => {
+    const v = posted(Array.from({ length: 9 }, (_, i) => entry(i + 1)));
+    expect(textOf(v)).toContain('## Kyoto\\_trip\n-# Page 2 of 3 · Newest first · Posted by Olive');
+    expect(buttonsOf(v).map((b) => [b.custom_id, b.label, !!b.disabled])).toEqual([
+      [postIds.page(1, 'newest'), '◀', false],
+      [postIds.at(2, 'newest'), '2 / 3', true],
+      [postIds.page(3, 'newest'), '▶', false],
+      [postIds.page(1, 'oldest'), '⇅ Newest', false],
+      [postIds.close, 'Close', false],
+    ]);
+    const customIds = walk(v).flatMap((n) => (n.custom_id ? [n.custom_id] : []));
+    expect(new Set(customIds).size).toBe(customIds.length);
+    expect(customIds).toContain(postIds.details);
+  });
+
+  it("names My uploads after the poster, blurs flagged images even there, and can still be closed when empty", () => {
+    const v = posted([entry(1, { scanFlags: 2 }), entry(2)], 'uploads', 1, 1);
+    expect(textOf(v)).toContain("## Olive's uploads");
+    expect(gridOf(v).map((i) => i.spoiler)).toEqual([true, false]);
+    const empty = galleryView({ access: access(), page: pageOf([]), sort: 'newest', urls: [], post });
+    expect(textOf(empty)).toContain('No images yet. · Posted by Olive');
+    expect(buttonsOf(empty).map((b) => b.custom_id)).toEqual([postIds.close]);
+  });
+
+  it('shows a posted image without the original filename or other galleries, Close only on the post itself', () => {
+    const e = entry(1, { caption: 'Golden hall', scanFlags: 4 });
+    const v = publicEntryView({ entry: e, url: 'u', galleryName: 'Kyoto_trip', posterName: 'Olive', posted: true });
+    const body = textOf(v);
+    expect(body).toContain('## Photo 1\nGolden hall\n-# Uploaded by Max');
+    expect(body).toContain('-# From Kyoto\\_trip · Posted by Olive');
+    expect(body).not.toContain('IMG_1');
+    expect(body).not.toContain('In:');
+    expect(gridOf(v)[0]!.spoiler).toBe(true);
+    expect(buttonsOf(v).map((b) => b.custom_id)).toEqual([postIds.close]);
+    const details = publicEntryView({ entry: e, url: 'u', galleryName: null, posterName: 'Olive', posted: false });
+    expect(textOf(details)).toContain('-# Posted by Olive');
+    expect(buttonsOf(details)).toHaveLength(0);
+  });
+});
+
 describe('galleryView', () => {
   it('shows the name and the empty state, with no buttons', () => {
     const v = galleryView({ access: access(), page: pageOf([]), sort: 'newest', urls: [], notice: 'Created.' });
@@ -175,6 +221,7 @@ describe('galleryView', () => {
       [ids.jump(GALLERY_ID, 'newest'), '2 / 7', false],
       [ids.page(GALLERY_ID, 3, 'newest'), '▶', false],
       [ids.page(GALLERY_ID, 1, 'oldest'), '⇅ Newest', false],
+      [postIds.postGallery(GALLERY_ID, 2, 'newest'), 'Post here', false],
     ]);
     for (const o of optionsOf(v)) {
       expect(o.label.length).toBeLessThanOrEqual(100);
@@ -217,9 +264,9 @@ describe('galleryView', () => {
 
   it('disables ◀ on the first page, ▶ on the last, and the page jump when there is one page', () => {
     const one = buttonsOf(render([entry(1)]));
-    expect(one.map((b) => !!b.disabled)).toEqual([true, true, true, false]);
+    expect(one.map((b) => !!b.disabled)).toEqual([true, true, true, false, false]);
     const last = buttonsOf(render([entry(1)], { page: 3, pages: 3, total: 19 }));
-    expect(last.map((b) => !!b.disabled)).toEqual([false, false, true, false]);
+    expect(last.map((b) => !!b.disabled)).toEqual([false, false, true, false, false]);
   });
 
   it('cycles sort Newest → Oldest → Name A–Z → Newest, back to page 1', () => {
@@ -256,18 +303,21 @@ describe('entryView', () => {
     expect(textOf(show(UPLOADER, { e }))).toContain('-# Original file: IMG\\_1.jpg');
   });
 
-  it('gives the uploader every action, other members only Remove, and My uploads no Remove', () => {
+  it('gives the uploader every action, other members only Remove, and My uploads no Remove; everyone may post', () => {
     const labels = (v: View) => buttonsOf(v).map((b) => b.label);
-    expect(labels(show(UPLOADER))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Remove from gallery', 'Delete everywhere']);
-    expect(labels(show('someone-else', { role: 'owner' }))).toEqual(['Remove from gallery']);
-    expect(labels(show(UPLOADER, { kind: 'uploads', role: 'owner' }))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Delete everywhere']);
+    expect(labels(show(UPLOADER))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Remove from gallery', 'Delete everywhere', 'Post here']);
+    expect(labels(show('someone-else', { role: 'owner' }))).toEqual(['Remove from gallery', 'Post here']);
+    expect(labels(show(UPLOADER, { kind: 'uploads', role: 'owner' }))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Delete everywhere', 'Post here']);
     expect(buttonsOf(show(UPLOADER)).map((b) => b.custom_id)).toEqual([
       imageIds.rename(GALLERY_ID, entry(1).imageId),
       imageIds.caption(GALLERY_ID, entry(1).imageId),
       imageIds.addTo(GALLERY_ID, entry(1).imageId),
       imageIds.remove(GALLERY_ID, entry(1).imageId),
       imageIds.delete(GALLERY_ID, entry(1).imageId),
+      postIds.postImage(GALLERY_ID, entry(1).imageId),
     ]);
+    const rows = walk(show(UPLOADER)).filter((n) => n.type === ComponentType.ActionRow);
+    expect(rows.map((r) => r.components!.length)).toEqual([5, 1]);
   });
 
   it('caps the gallery list', () => {

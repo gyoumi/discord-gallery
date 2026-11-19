@@ -115,6 +115,23 @@ export const galleryImages = pgTable(
   ],
 );
 
+export const postKind = pgEnum('post_kind', ['gallery', 'image']);
+
+// "Post here" messages. No foreign keys to the gallery or image: a post outlives them, so its poster can still close it.
+export const publicPosts = pgTable(
+  'public_posts',
+  {
+    messageId: text('message_id').primaryKey(),
+    channelId: text('channel_id').notNull(),
+    kind: postKind('kind').notNull(),
+    galleryId: text('gallery_id').notNull(),
+    imageId: text('image_id'),
+    postedBy: text('posted_by').notNull().references(() => users.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index('public_posts_gallery_idx').on(t.galleryId)],
+);
+
 export const jobs = pgTable(
   'jobs',
   {

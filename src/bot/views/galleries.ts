@@ -6,6 +6,7 @@ import { SORTS, type Entry, type Page, type Sort } from '../../core/browse.js';
 import type { GallerySummary, PendingInvite } from '../../core/galleries.js';
 import type { GalleryAccess } from '../../core/permissions.js';
 import { button, container, GRID_ORDER, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
+import { postIds } from './post-ids.js';
 
 export const ids = {
   open: 'gl:open',
@@ -92,17 +93,32 @@ const nextSort = (s: Sort) => SORTS[(SORTS.indexOf(s) + 1) % SORTS.length]!;
 /** Scan-flagged images are blurred wherever other people can see them; the uploader sees My uploads as-is. */
 export const spoilered = (kind: GalleryAccess['gallery']['kind'], e: Entry) => kind === 'shared' && e.scanFlags !== 0;
 
-export type GalleryPageView = { access: GalleryAccess; page: Page; sort: Sort; urls: string[]; notice?: string };
+export type GalleryPageView = {
+  access: GalleryAccess;
+  page: Page;
+  sort: Sort;
+  urls: string[];
+  notice?: string;
+  /** Set for a "Post here" message in a channel, which anyone there can browse. */
+  post?: { posterName: string };
+};
 
-/** The gallery: a 3×3 grid without labels, page and sort buttons, and a menu to open any image's details. */
-export function galleryView({ access, page, sort, urls, notice }: GalleryPageView): View {
+/**
+ * The gallery: a 3×3 grid without labels, page and sort buttons, and a menu to open any image's details. Private views
+ * offer Post here; posted ones offer Close, and always blur flagged images since anyone may be looking.
+ */
+export function galleryView({ access, page, sort, urls, notice, post }: GalleryPageView): View {
   const { id, kind } = access.gallery;
-  const title = kind === 'uploads' ? 'My uploads' : safe(access.gallery.name);
+  const uploadsTitle = post ? `${safe(post.posterName, 60)}'s uploads` : 'My uploads';
+  const title = kind === 'uploads' ? uploadsTitle : safe(access.gallery.name);
   const where = page.pages > 1 ? `Page ${page.page} of ${page.pages}` : plural(page.total, 'image');
-  const status = page.total ? `${where} · ${SORT_NAMES[sort]}` : 'No images yet. Add some with `/upload`.';
+  const by = post ? ` · Posted by ${safe(post.posterName, 60)}` : '';
+  const empty = post ? 'No images yet.' : 'No images yet. Add some with `/upload`.';
+  const status = page.total ? `${where} · ${SORT_NAMES[sort]}${by}` : `${empty}${by}`;
   const order = page.entries.length ? `\n${GRID_ORDER}` : '';
   const header = text(`${notice ? `${notice}\n` : ''}## ${title}\n-# ${status}${order}`);
-  if (!page.entries.length) return view(container(header));
+  const close = button(postIds.close, 'Close');
+  if (!page.entries.length) return view(container(header, ...(post ? [row(close)] : [])));
 
   const { entries } = page;
   const grid: APIMediaGalleryComponent = {
@@ -110,19 +126,24 @@ export function galleryView({ access, page, sort, urls, notice }: GalleryPageVie
     items: entries.map((e, i) => ({
       media: { url: urls[i]! },
       description: plain([e.name, e.caption, e.uploaderName].filter(Boolean).join(' · '), GRID_DESCRIPTION),
-      spoiler: spoilered(kind, e),
+      spoiler: post ? e.scanFlags !== 0 : spoilered(kind, e),
     })),
   };
   const first = page.page === 1;
   const last = page.page === page.pages;
+  const pageId = (p: number, s: Sort) => (post ? postIds.page(p, s) : ids.page(id, p, s));
+  const indicator = post
+    ? { ...button(postIds.at(page.page, sort), `${page.page} / ${page.pages}`), disabled: true }
+    : { ...button(ids.jump(id, sort), `${page.page} / ${page.pages}`), disabled: page.pages === 1 };
   const nav = row(
-    { ...button(ids.page(id, page.page - 1, sort), '◀'), disabled: first },
-    { ...button(ids.jump(id, sort), `${page.page} / ${page.pages}`), disabled: page.pages === 1 },
-    { ...button(ids.page(id, page.page + 1, sort), '▶'), disabled: last },
-    button(ids.page(id, 1, nextSort(sort)), SORT_BUTTONS[sort]),
+    { ...button(pageId(page.page - 1, sort), '◀'), disabled: first },
+    indicator,
+    { ...button(pageId(page.page + 1, sort), '▶'), disabled: last },
+    button(pageId(1, nextSort(sort)), SORT_BUTTONS[sort]),
+    post ? close : button(postIds.postGallery(id, page.page, sort), 'Post here'),
   );
   const details = select(
-    ids.details(id),
+    post ? postIds.details : ids.details(id),
     'Image details…',
     entries.map((e, i) => ({
       label: plain(`${i + 1} · ${e.name}`),

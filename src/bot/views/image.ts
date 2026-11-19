@@ -1,9 +1,12 @@
-import { ButtonStyle, ComponentType, TextInputStyle, type APIModalInteractionResponseCallbackData } from 'discord.js';
+import {
+  ButtonStyle, ComponentType, TextInputStyle, type APIComponentInContainer, type APIModalInteractionResponseCallbackData,
+} from 'discord.js';
 import type { Entry } from '../../core/browse.js';
 import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
 import { can, type GalleryAccess } from '../../core/permissions.js';
 import { button, container, plain, plural, row, safe, text, view, type View } from '../ui.js';
 import { spoilered } from './galleries.js';
+import { postIds } from './post-ids.js';
 import { formatSize } from './upload.js';
 
 export const ids = {
@@ -65,21 +68,45 @@ export function entryView({ access, entry: e, url, viewerId, galleries, notice }
   if (can.addImage(access, viewerId, e.uploaderId)) actions.push(button(ids.addTo(g, e.imageId), 'Add to gallery'));
   if (can.removeEntry(access)) actions.push(button(ids.remove(g, e.imageId), 'Remove from gallery'));
   if (e.uploaderId === viewerId) actions.push(button(ids.delete(g, e.imageId), 'Delete everywhere', ButtonStyle.Danger));
+  if (can.post(access)) actions.push(button(postIds.postImage(g, e.imageId), 'Post here'));
+  const rows = [actions.slice(0, 5), actions.slice(5)].filter((r) => r.length).map((r) => row(...r));
 
-  return view(
-    container(
-      {
-        type: ComponentType.Section,
-        components: [text(lines.join('\n'))],
-        accessory: { type: ComponentType.Thumbnail, media: { url: avatarUrl(e.uploaderId, e.uploaderAvatarHash) } },
-      },
-      {
-        type: ComponentType.MediaGallery,
-        items: [{ media: { url }, description: plain(e.name, 500), spoiler: spoilered(access.gallery.kind, e) }],
-      },
-      ...(actions.length ? [row(...actions)] : []),
-    ),
-  );
+  return view(container(...entryBody(e, url, lines, spoilered(access.gallery.kind, e)), ...rows));
+}
+
+function entryBody(e: Entry, url: string, lines: string[], spoiler: boolean): APIComponentInContainer[] {
+  return [
+    {
+      type: ComponentType.Section,
+      components: [text(lines.join('\n'))],
+      accessory: { type: ComponentType.Thumbnail, media: { url: avatarUrl(e.uploaderId, e.uploaderAvatarHash) } },
+    },
+    { type: ComponentType.MediaGallery, items: [{ media: { url }, description: plain(e.name, 500), spoiler }] },
+  ];
+}
+
+export type PublicEntryInput = {
+  entry: Entry;
+  url: string;
+  /** Null for My uploads, which has no name worth showing to others. */
+  galleryName: string | null;
+  posterName: string;
+  /** A posted message gets Close; the private read-only copy opened from a post doesn't. */
+  posted: boolean;
+};
+
+/**
+ * An image as anyone may see it, through a post: name, caption and uploader, never the original filename or the other
+ * galleries holding it. Flagged images stay blurred.
+ */
+export function publicEntryView({ entry: e, url, galleryName, posterName, posted }: PublicEntryInput): View {
+  const lines = [`## ${safe(e.name)}`];
+  if (e.caption) lines.push(safe(e.caption, 1000));
+  lines.push(`-# Uploaded by ${safe(e.uploaderName, 40)} · <t:${Math.floor(e.uploadedAt.getTime() / 1000)}:D>`);
+  const from = galleryName ? `From ${safe(galleryName, 60)} · ` : '';
+  lines.push(`-# ${from}Posted by ${safe(posterName, 40)}`);
+  const close = posted ? [row(button(postIds.close, 'Close'))] : [];
+  return view(container(...entryBody(e, url, lines, e.scanFlags !== 0), ...close));
 }
 
 export function deleteConfirmView(galleryId: string, e: Entry, galleryCount: number): View {

@@ -11,7 +11,7 @@ export { TEST_DATABASE_URL };
 export function useTestDb() {
   const { sql, db } = connect(TEST_DATABASE_URL);
   beforeEach(async () => {
-    await sql`truncate users, images, galleries, gallery_members, gallery_invites, gallery_images, jobs cascade`;
+    await sql`truncate users, images, galleries, gallery_members, gallery_invites, gallery_images, public_posts, jobs cascade`;
   });
   afterAll(() => sql.end());
   return db;

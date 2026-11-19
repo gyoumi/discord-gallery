@@ -231,11 +231,13 @@ describe('scan flags and avatar emoji', () => {
     const message = { channelId: 'dm-1', messageId: `msg-${file.id}` };
     const flagsOf = async () =>
       (await db.select({ scanFlags: images.scanFlags }).from(images).where(eq(images.id, file.id)))[0]!.scanFlags;
-    await updateScanFlags(db, { ...message, channelId: 'other' }, [{ attachmentId: file.attachmentId, scanFlags: 16 }]);
+    const flag = (scanFlags: number, at = message) => updateScanFlags(db, at, [{ attachmentId: file.attachmentId, scanFlags }]);
+    expect(await flag(16, { ...message, channelId: 'other' })).toEqual([]);
     expect(await flagsOf()).toBe(0);
-    await updateScanFlags(db, message, [{ attachmentId: file.attachmentId, scanFlags: 16 }]);
-    await updateScanFlags(db, message, [{ attachmentId: file.attachmentId, scanFlags: 0 }]);
-    await updateScanFlags(db, message, [{ attachmentId: file.attachmentId, scanFlags: 32 }]);
+    expect(await flag(16)).toEqual([file.id]);
+    expect(await flag(16)).toEqual([]);
+    expect(await flag(0)).toEqual([]);
+    expect(await flag(32)).toEqual([file.id]);
     expect(await flagsOf()).toBe(48);
   });
 
