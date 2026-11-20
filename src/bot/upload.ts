@@ -62,8 +62,11 @@ export async function openUploadForm(
   await interaction.showModal(uploadForm(targets, preselect, storageSizeLimit(interaction)));
 }
 
+/** Bounds a download, body included, so a stalled one can't hold up the upload queue. */
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+
 async function download(url: string): Promise<Buffer> {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
 }
@@ -139,6 +142,8 @@ const selectValues = (interaction: ModalSubmitInteraction, id: string) =>
 
 /** Uploads run one at a time: each holds up to ten 25 MiB files in memory until posted, on a 512 MB machine (fly.toml). */
 const oneUploadAtATime = serial();
+/** Longest an upload waits in the queue, leaving time to finish within the 15-minute interaction token (SPEC §8). */
+const MAX_QUEUE_WAIT_MS = 10 * 60_000;
 
 const submitUpload: ModalHandler = {
   prefix: ids.form,
@@ -148,6 +153,9 @@ const submitUpload: ModalHandler = {
     const accesses = await requireUploadTargets(db, user.id, galleryIds);
     const files = [...interaction.fields.getUploadedFiles(ids.files, true).values()];
     await oneUploadAtATime(async () => {
+      if (Date.now() - interaction.createdTimestamp > MAX_QUEUE_WAIT_MS) {
+        deny('The bot was busy with other uploads for too long, so nothing was uploaded. Try again.');
+      }
       const { ready, rejected } = await prepareAll(files, storageSizeLimit(interaction));
       if (!ready.length) {
         await interaction.editReply(nothingUploadedView(rejected));
