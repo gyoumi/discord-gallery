@@ -89,11 +89,11 @@ describe('uploadResultView', () => {
   });
 
   it('explains repeated photos once, below the list', () => {
-    const repeat = (filename: string) => ({ filename, reason: 'the same photo as file 1', repeat: true });
+    const repeat = (filename: string) => ({ filename, reason: 'the same photo as image 1', repeat: true });
     const text = walk(uploadResultView(summary(1, { rejected: [repeat('b.jpg'), repeat('c.jpg')] })).components as Node[])
       .map((n) => n.content ?? '')
       .join('\n');
-    expect(text).toContain('- b.jpg: the same photo as file 1\n- c.jpg: the same photo as file 1\n-# Your phone sent the same photo');
+    expect(text).toContain('- b.jpg: the same photo as image 1\n- c.jpg: the same photo as image 1\n-# Your phone sent the same photo');
     expect(text.match(/sent the same photo/g)).toHaveLength(1);
   });
 });

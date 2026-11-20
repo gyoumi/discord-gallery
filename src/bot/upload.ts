@@ -104,7 +104,7 @@ async function prepareAll(files: Attachment[], { place, sizeLimit }: Destination
   }
   const { unique, repeats } = splitRepeats(ready, (r) => r.prepared.sha256);
   for (const { item, first } of repeats) {
-    rejected.push({ filename: item.source.name, reason: `the same photo as file ${files.indexOf(first.source) + 1}`, repeat: true });
+    rejected.push({ filename: item.source.name, reason: `the same photo as image ${unique.indexOf(first) + 1}`, repeat: true });
   }
   return { ready: unique, rejected };
 }
