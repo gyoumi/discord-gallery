@@ -148,6 +148,8 @@ async function postToStorage(client: Client, user: User, { storage, place }: Des
         deny(`The bot can't post in ${shortPlace(place)} anymore. ${CHANGE_STORAGE}`);
       }
       if (error.code === RESTJSONErrorCodes.RequestEntityTooLarge || error.status === 413) {
+        const total = ready.reduce((sum, r) => sum + r.prepared.data.length, 0);
+        console.info(`Upload refused by Discord (${error.status} ${error.code}): ${ready.length} files, ${total} bytes in total`);
         deny(`Those files are too large for ${shortPlace(place)}. Try fewer or smaller files.`);
       }
     }

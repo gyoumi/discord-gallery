@@ -1,7 +1,8 @@
 import { ButtonStyle, ComponentType, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import {
-  BOT_CHANNEL_PERMISSIONS, confirmChannelView, missingPermissions, serverInstallUrl, serverSizeLimit, storageView,
+  BOT_CHANNEL_PERMISSIONS, BOT_CREATE_PERMISSIONS, channelNameFrom, confirmChannelView, createChannelForm,
+  defaultChannelName, missingPermissions, serverInstallUrl, serverSizeLimit, storageSetView, storageView,
   USER_CHANNEL_PERMISSIONS,
 } from '../../src/bot/views/storage.js';
 
@@ -20,6 +21,7 @@ describe('storageView', () => {
     const select = nodesOf(v).find((n) => n.type === ComponentType.ChannelSelect)!;
     expect(select.custom_id).toBe('st:pick');
     expect(select.channel_types).toEqual([0]);
+    expect(nodesOf(v).find((n) => n.custom_id === 'sc')).toMatchObject({ label: 'Create a private channel for me' });
     expect(nodesOf(v).some((n) => n.custom_id === 'st:dm')).toBe(false);
   });
 
@@ -48,6 +50,49 @@ describe('confirmChannelView', () => {
   });
 });
 
+describe('private channel', () => {
+  const buttonsOf = (v: { components: unknown[] }) => nodesOf(v).filter((n) => n.type === ComponentType.Button);
+
+  it('offers the channel already made for you instead of making another', () => {
+    const created = { channelId: CHANNEL, name: 'gallery-max', current: false };
+    const v = storageView({ current: { kind: 'dm' }, here: { kind: 'pick', created } });
+    expect(buttonsOf(v).map((b) => [b.custom_id, b.label])).toEqual([[`st:again:${CHANNEL}`, 'Use #gallery-max again']]);
+    const long = storageView({ current: { kind: 'dm' }, here: { kind: 'pick', created: { ...created, name: 'a'.repeat(100) } } });
+    expect(buttonsOf(long)[0]!.label!.length).toBeLessThanOrEqual(80);
+  });
+
+  it('offers neither while that channel is your storage', () => {
+    const current = { kind: 'channel', channelId: CHANNEL, guildName: 'Friends' } as const;
+    const v = storageView({ current, here: { kind: 'pick', created: { channelId: CHANNEL, name: 'gallery-max', current: true } } });
+    expect(buttonsOf(v).map((b) => b.custom_id)).toEqual(['st:dm']);
+  });
+
+  it('asks for an editable name, prefilled, and says who can see the channel', () => {
+    const form = createChannelForm('gallery-max');
+    expect(form.custom_id).toBe('sc');
+    const nodes = walk(form.components as Node[]);
+    expect(nodes[0]!.content).toContain('only you, the bot and server admins can see');
+    const input = (form.components[1] as { component: { custom_id: string; value: string; required: boolean } }).component;
+    expect(input).toMatchObject({ custom_id: 'name', value: 'gallery-max', required: true });
+  });
+
+  it('ends on the chosen channel, not the picker', () => {
+    const v = storageSetView(CHANNEL, `Created <#${CHANNEL}>.`);
+    expect(textOf(v)).toContain(`Created <#${CHANNEL}>.\n\n## Storage\nNew uploads now go to <#${CHANNEL}>.`);
+    expect(nodesOf(v).some((n) => n.type === ComponentType.ChannelSelect)).toBe(false);
+    expect(buttonsOf(v).map((b) => b.label)).toEqual(['Change storage', 'Use my DMs']);
+  });
+
+  it('suggests gallery-<username> and tidies typed names like Discord does', () => {
+    expect(defaultChannelName('max_power')).toBe('gallery-max_power');
+    expect(defaultChannelName('Max.Power')).toBe('gallery-max-power');
+    expect(defaultChannelName('..')).toBe('gallery-uploads');
+    expect(defaultChannelName('a'.repeat(120))).toHaveLength(100);
+    expect(channelNameFrom('  My Photos  2026 ')).toBe('my-photos-2026');
+    expect(channelNameFrom('   ')).toBe('');
+  });
+});
+
 describe('storage rules', () => {
   it('adds the bot to one server with exactly the channel permissions', () => {
     const url = new URL(serverInstallUrl('app', 'guild'));
@@ -55,6 +100,11 @@ describe('storage rules', () => {
       client_id: 'app', scope: 'bot applications.commands', permissions: '101376', integration_type: '0',
       guild_id: 'guild', disable_guild_select: 'true',
     });
+  });
+
+  it('asks for channel management only when creating a channel', () => {
+    const url = new URL(serverInstallUrl('app', 'guild', BOT_CREATE_PERMISSIONS));
+    expect(url.searchParams.get('permissions')).toBe('268536848');
   });
 
   it('sizes uploads by boost level', () => {

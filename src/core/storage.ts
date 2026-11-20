@@ -14,10 +14,11 @@ export async function getStorage(ex: Executor, userId: string): Promise<Storage>
   return { kind: 'channel', channelId: u.channelId, guildId: u.guildId };
 }
 
-export async function useChannelStorage(ex: Executor, userId: string, channelId: string, guildId: string) {
+/** `created` marks a channel the bot made for this user with `/storage`, rather than one they picked. */
+export async function useChannelStorage(ex: Executor, userId: string, channelId: string, guildId: string, created = false) {
   await ex
     .update(users)
-    .set({ storageKind: 'channel', storageChannelId: channelId, storageGuildId: guildId })
+    .set({ storageKind: created ? 'created_channel' : 'channel', storageChannelId: channelId, storageGuildId: guildId })
     .where(eq(users.id, userId));
 }
 

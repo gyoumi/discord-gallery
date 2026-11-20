@@ -192,7 +192,7 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 - If the server blocks external apps from posting publicly, Discord shows the post only to the poster; a private follow-up explains why and suggests a DM or group chat.
 
 ### Phase 2 additions
-- **`/storage`:** shows the current location, and **Use my DMs** when it's a channel. A channel is picked by running `/storage` in its server, because a bot can't list a user's servers: there it offers a channel picker (text channels), checks the bot's and the user's permissions, then asks for confirmation, warning that everyone who can see the channel will see new uploads. In a server without the bot it links to adding the bot to that server (View Channel, Send Messages, Attach Files, Read Message History); in DMs it says to run it in the server. The channel is checked again before each upload, since access can change. "Create one for me" comes in Phase 2 step 2.
+- **`/storage`:** shows the current location, and **Use my DMs** when it's a channel. A channel is picked by running `/storage` in its server, because a bot can't list a user's servers: there it offers a channel picker (text channels), checks the bot's and the user's permissions, then asks for confirmation, warning that everyone who can see the channel will see new uploads. In a server without the bot it links to adding the bot to that server (View Channel, Send Messages, Attach Files, Read Message History); in DMs it says to run it in the server. The channel is checked again before each upload, since access can change. **Create a private channel for me** opens a form with the channel name (prefilled `gallery-<username>`, editable) and a note that server admins can see it too. Submitting creates it with `@everyone` denied View Channel and the bot and user allowed in, and makes it the user's storage at once. It needs Manage Channels and Manage Roles for the bot, asked for only then through a re-add link rather than on every install, and Manage Channels for the user. There's at most one created channel per user per server, found by the user mention in its topic: once it exists the button becomes **Use #name again** (or disappears while it's the storage). After choosing or creating a channel, `/storage` shows the result with **Change storage** and **Use my DMs** instead of the picker. Switching away leaves the channel in place.
 - **Image details (right-click):** on a gallery message, replies with the "Image details…" picker for that page. On a storage message, opens `/image` directly, or a picker if the message holds several images.
 - **Add to gallery (right-click):** on any message with images, copies them into your storage, then runs the naming step for the chosen galleries.
 
@@ -265,7 +265,7 @@ Each step ends with something to try in Discord.
 | Step | Scope | Status |
 |---|---|---|
 | 1 | `/storage` with an existing server channel: picker, permission checks, install link, uploads posted there with the server's boost-level size limit, scan flags from server channels | [PR #12](https://github.com/gyoumi/discord-gallery/pull/12) |
-| 2 | `/storage` "create one for me": a private `#gallery-<username>` channel | |
+| 2 | `/storage` "create one for me": a private channel, `#gallery-<username>` unless renamed in the form | [PR #15](https://github.com/gyoumi/discord-gallery/pull/15) |
 | 3 | Integrity (§3.4): storage message, channel and server deletes | |
 | 4 | Image details (right-click) | |
 | 5 | Add to gallery (right-click) | |
