@@ -52,4 +52,6 @@ To update: `git pull`, rebuild, then `docker rm -f discord-gallery` and run it a
 
 ## Slash commands
 
-Registering commands only talks to the Discord API, so it runs from any machine with the token: `npm run register` after adding or changing a command. Commands are global and apply to every host.
+Registering commands only talks to the Discord API, so it runs from any machine: `npm run register` after adding or changing a command. Commands are global and apply to every host.
+
+It reads the same `.env` as the bot. It needs `DISCORD_TOKEN`, and `DATABASE_URL` set to any valid URL (the command handlers create the database client on import, but registering never connects, so the local one works). `DEV_GUILD_ID` must be empty, in `.env` and in the shell; when it's set, only that one server's commands are updated. The output says `globally` when it registered for production.
