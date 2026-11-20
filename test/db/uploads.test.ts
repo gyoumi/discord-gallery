@@ -8,7 +8,7 @@ import { invite, leaveGallery, respondToInvite } from '../../src/core/sharing.js
 import {
   nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets, type PostedImage,
 } from '../../src/core/uploads.js';
-import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji, upsertUser } from '../../src/core/users.js';
+import { clearAvatarEmoji, leastRecentEmojiUser, needsAvatarEmoji, setAvatarEmoji, upsertUser } from '../../src/core/users.js';
 import { galleryImages, images } from '../../src/db/schema.js';
 import { image, user, useTestDb } from './helpers.js';
 
@@ -252,5 +252,38 @@ describe('scan flags and avatar emoji', () => {
     expect(await needsAvatarEmoji(db, olive.id)).toBe(false);
     await clearAvatarEmoji(db, olive.id);
     expect(await needsAvatarEmoji(db, olive.id)).toBe(true);
+  });
+
+  it('clears only the given emoji, keeping one made meanwhile', async () => {
+    const { olive } = await scene();
+    await setAvatarEmoji(db, olive.id, 'emoji-new', null);
+    await clearAvatarEmoji(db, olive.id, 'emoji-old');
+    expect(await needsAvatarEmoji(db, olive.id), 'clearing a replaced emoji').toBe(false);
+    await clearAvatarEmoji(db, olive.id, 'emoji-new');
+    expect(await needsAvatarEmoji(db, olive.id), 'clearing the current emoji').toBe(true);
+  });
+
+  it('picks the emoji to remove at the cap: whoever uploaded least recently, never the uploader', async () => {
+    const ana = await user(db, 'Ana');
+    const ben = await user(db, 'Ben');
+    const cat = await user(db, 'Cat');
+    const dan = await user(db, 'Dan');
+    const eve = await user(db, 'Eve');
+    const uploadedAt = async (uploader: string, at: string) => {
+      const id = await image(db, uploader);
+      await db.update(images).set({ createdAt: new Date(at) }).where(eq(images.id, id));
+    };
+    await uploadedAt(ana.id, '2026-01-01');
+    await uploadedAt(ana.id, '2026-06-01');
+    await uploadedAt(ben.id, '2026-03-01');
+    await uploadedAt(cat.id, '2026-02-01');
+    for (const u of [ana, ben, dan]) await setAvatarEmoji(db, u.id, `emoji-${u.name}`, null);
+
+    expect(await leastRecentEmojiUser(db, eve.id), 'Dan never uploaded; Cat has no emoji').toEqual({ userId: dan.id, emojiId: 'emoji-Dan' });
+    await clearAvatarEmoji(db, dan.id);
+    expect(await leastRecentEmojiUser(db, eve.id), "Ben's last upload (March) is older than Ana's (June)").toEqual({ userId: ben.id, emojiId: 'emoji-Ben' });
+    expect(await leastRecentEmojiUser(db, ben.id), 'Ben is the one uploading').toEqual({ userId: ana.id, emojiId: 'emoji-Ana' });
+    await clearAvatarEmoji(db, ana.id);
+    expect(await leastRecentEmojiUser(db, ben.id), 'nobody else has an emoji').toBeNull();
   });
 });
