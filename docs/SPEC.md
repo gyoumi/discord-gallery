@@ -256,8 +256,8 @@ Each step ends with something to try in Discord.
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | [PR #5](https://github.com/gyoumi/discord-gallery/pull/5) |
 | 6 | `/add`: pick from My uploads with per-gallery naming | [PR #6](https://github.com/gyoumi/discord-gallery/pull/6) |
 | 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | [PR #7](https://github.com/gyoumi/discord-gallery/pull/7) |
-| 8 | Post here: public gallery and image posts that anyone in the channel can browse | In review |
-| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
+| 8 | Post here: public gallery and image posts that anyone in the channel can browse | [PR #8](https://github.com/gyoumi/discord-gallery/pull/8) |
+| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | In review |
 
 ### Phase 2: Storage options and integrity
 `/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
