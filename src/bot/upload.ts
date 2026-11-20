@@ -315,6 +315,8 @@ export const uploadModals: ModalHandler[] = [submitUpload, submitNames];
 
 const EMOJI_DELETE_GRACE_MS = 10_000;
 const emojiRefreshes = new Map<string, Promise<void>>();
+/** Across users too, so a slot freed at the emoji cap is used by the refresh that freed it. */
+const oneEmojiRefreshAtATime = serial();
 
 /**
  * Makes the `u_<userId>` app emoji used to show who uploaded what. Runs after uploads, never while viewing, because
@@ -324,7 +326,7 @@ const emojiRefreshes = new Map<string, Promise<void>>();
 function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
   const running = emojiRefreshes.get(user.id);
   if (running) return running;
-  const refresh = replaceAvatarEmoji(client, user).finally(() => emojiRefreshes.delete(user.id));
+  const refresh = oneEmojiRefreshAtATime(() => replaceAvatarEmoji(client, user)).finally(() => emojiRefreshes.delete(user.id));
   emojiRefreshes.set(user.id, refresh);
   return refresh;
 }
