@@ -50,6 +50,20 @@ export const serverInstallUrl = (applicationId: string, guildId: string, extra: 
   );
 };
 
+type Overwrite = { id: string; allow: Readonly<PermissionsBitField>; deny: Readonly<PermissionsBitField> };
+
+/**
+ * Whether a created channel is still visible only to `keep` (the bot and the user). The `@everyone` deny, whose ID is
+ * the server's, hides it from every role; without it, roles that can view channels server-wide see it.
+ */
+export function stillPrivate(overwrites: Iterable<Overwrite>, everyoneId: string, keep: string[]) {
+  const all = [...overwrites];
+  return (
+    all.some((o) => o.id === everyoneId && o.deny.has(PermissionFlagsBits.ViewChannel)) &&
+    !all.some((o) => o.id !== everyoneId && !keep.includes(o.id) && o.allow.has(PermissionFlagsBits.ViewChannel))
+  );
+}
+
 /** Discord's permission names, as its settings screens show them. */
 export const permissionLabel = (name: string) => name.replace(/([a-z])([A-Z])/g, '$1 $2');
 

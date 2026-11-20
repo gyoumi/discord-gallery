@@ -8,7 +8,7 @@ import { db } from '../db/client.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import {
   BOT_CHANNEL_PERMISSIONS, BOT_CREATE_PERMISSIONS, channelNameFrom, confirmChannelView, createChannelForm,
-  defaultChannelName, ids, missingPermissions, serverInstallUrl, storageSetView, storageView, USER_CHANNEL_PERMISSIONS,
+  defaultChannelName, ids, missingPermissions, serverInstallUrl, stillPrivate, storageSetView, storageView, USER_CHANNEL_PERMISSIONS,
   USER_CREATE_PERMISSIONS, type Here, type Place,
 } from './views/storage.js';
 
@@ -122,11 +122,8 @@ async function reuseCreated(interaction: MessageComponentInteraction | ModalSubm
   const userId = interaction.user.id;
   const check = await checkStorageChannel(interaction.client, channel.id, userId);
   if (!check.ok) return currentView(interaction, check.reason);
-  const me = channel.guild.members.me?.id;
-  const opened =
-    channel.permissionsFor(channel.guild.roles.everyone).has(PermissionFlagsBits.ViewChannel) ||
-    channel.permissionOverwrites.cache.some((o) => o.id !== me && o.id !== userId && o.allow.has(PermissionFlagsBits.ViewChannel));
-  if (opened) return confirmChannelView(channel.id);
+  const keep = [channel.client.user.id, userId];
+  if (!stillPrivate(channel.permissionOverwrites.cache.values(), channel.guild.id, keep)) return confirmChannelView(channel.id);
   await useChannelStorage(db, userId, channel.id, channel.guild.id, true);
   return storageSetView(channel.id, notice);
 }

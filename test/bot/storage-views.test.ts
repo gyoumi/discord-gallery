@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BOT_CHANNEL_PERMISSIONS, BOT_CREATE_PERMISSIONS, channelNameFrom, confirmChannelView, createChannelForm,
   DEFAULT_SIZE_LIMIT, defaultChannelName, missingPermissions, roomForNextFile, serverInstallUrl, serverSizeLimit,
-  storageSetView, storageView,
+  stillPrivate, storageSetView, storageView,
   USER_CHANNEL_PERMISSIONS,
 } from '../../src/bot/views/storage.js';
 
@@ -53,6 +53,18 @@ describe('confirmChannelView', () => {
 
 describe('private channel', () => {
   const buttonsOf = (v: { components: unknown[] }) => nodesOf(v).filter((n) => n.type === ComponentType.Button);
+
+  it('counts as private only while @everyone is denied and nobody else is let in', () => {
+    const VIEW = PermissionFlagsBits.ViewChannel;
+    const o = (id: string, allow = 0n, deny = 0n) => ({ id, allow: new PermissionsBitField(allow), deny: new PermissionsBitField(deny) });
+    const made = [o('GUILD', 0n, VIEW), o('BOT', VIEW), o('USER', VIEW)];
+    const isPrivate = (overwrites: ReturnType<typeof o>[]) => stillPrivate(overwrites, 'GUILD', ['BOT', 'USER']);
+    expect(isPrivate(made), 'as created').toBe(true);
+    expect(isPrivate([o('GUILD'), o('BOT', VIEW), o('USER', VIEW)]), '@everyone deny removed').toBe(false);
+    expect(isPrivate(made.slice(1)), '@everyone overwrite deleted').toBe(false);
+    expect(isPrivate([...made, o('MEMBERS_ROLE', VIEW)]), 'a role let in').toBe(false);
+    expect(isPrivate([...made, o('MODS_ROLE', 0n, PermissionFlagsBits.SendMessages)]), 'an unrelated overwrite').toBe(true);
+  });
 
   it('offers the channel already made for you instead of making another', () => {
     const created = { channelId: CHANNEL, name: 'gallery-max', current: false };
