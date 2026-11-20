@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { deny } from '../core/errors.js';
 import { getAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
+import { serial } from '../core/serial.js';
 import {
   nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets,
   type PostedImage,
@@ -136,6 +137,9 @@ async function postToDm(user: User, ready: Ready[]): Promise<Message> {
 const selectValues = (interaction: ModalSubmitInteraction, id: string) =>
   interaction.fields.fields.has(id) ? [...interaction.fields.getStringSelectValues(id)] : [];
 
+/** Uploads run one at a time: each holds up to ten 25 MiB files in memory until posted, on a 512 MB machine (fly.toml). */
+const oneUploadAtATime = serial();
+
 const submitUpload: ModalHandler = {
   prefix: ids.form,
   async run(interaction) {
@@ -143,73 +147,75 @@ const submitUpload: ModalHandler = {
     const galleryIds = selectValues(interaction, ids.galleries);
     const accesses = await requireUploadTargets(db, user.id, galleryIds);
     const files = [...interaction.fields.getUploadedFiles(ids.files, true).values()];
-    const { ready, rejected } = await prepareAll(files, storageSizeLimit(interaction));
-    if (!ready.length) {
-      await interaction.editReply(nothingUploadedView(rejected));
-      return;
-    }
+    await oneUploadAtATime(async () => {
+      const { ready, rejected } = await prepareAll(files, storageSizeLimit(interaction));
+      if (!ready.length) {
+        await interaction.editReply(nothingUploadedView(rejected));
+        return;
+      }
 
-    const message = await postToDm(user, ready);
-    const stored = new Map(message.attachments.map((a) => [a.name, a]));
-    const images: PostedImage[] = ready.map((r) => {
-      const filename = `${r.id}.${r.prepared.ext}`;
-      const attachment = stored.get(filename);
-      if (!attachment) throw new Error(`Posted message ${message.id} is missing ${filename}`);
-      const { meta } = r.prepared;
-      return {
-        id: r.id,
-        attachmentId: attachment.id,
-        filename,
-        originalFilename: r.source.name,
-        mime: r.prepared.mime,
-        size: attachment.size,
-        width: attachment.width,
-        height: attachment.height,
-        sha256: r.prepared.sha256,
-        scanFlags: attachment.flags.bitfield & SCAN_FLAGS,
-        takenAt: meta.takenAt,
-        takenAtOffset: meta.takenAtOffset,
-        gpsLat: meta.lat,
-        gpsLon: meta.lon,
-      };
-    });
-
-    let recorded;
-    try {
-      recorded = await recordUpload(db, {
-        uploaderId: user.id,
-        storageChannelId: message.channelId,
-        storageGuildId: null,
-        messageId: message.id,
-        images,
-        galleryIds: accesses.map((a) => a.gallery.id),
-        caption: interaction.fields.getTextInputValue(ids.caption),
+      const message = await postToDm(user, ready);
+      const stored = new Map(message.attachments.map((a) => [a.name, a]));
+      const images: PostedImage[] = ready.map((r) => {
+        const filename = `${r.id}.${r.prepared.ext}`;
+        const attachment = stored.get(filename);
+        if (!attachment) throw new Error(`Posted message ${message.id} is missing ${filename}`);
+        const { meta } = r.prepared;
+        return {
+          id: r.id,
+          attachmentId: attachment.id,
+          filename,
+          originalFilename: r.source.name,
+          mime: r.prepared.mime,
+          size: attachment.size,
+          width: attachment.width,
+          height: attachment.height,
+          sha256: r.prepared.sha256,
+          scanFlags: attachment.flags.bitfield & SCAN_FLAGS,
+          takenAt: meta.takenAt,
+          takenAtOffset: meta.takenAtOffset,
+          gpsLat: meta.lat,
+          gpsLon: meta.lon,
+        };
       });
-    } catch (error) {
-      // Files nobody can find through the bot shouldn't stay in storage.
-      await message.delete().catch(() => {});
-      throw error;
-    }
-    // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do.
-    message
-      .fetch()
-      .then(onStorageMessageUpdate)
-      .catch((error) => console.warn('Scan flag reconcile failed', message.id, error));
 
-    const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
-    await interaction.editReply(
-      uploadResultView({
-        messageId: message.id,
-        images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]! })),
-        galleries: recorded.galleries.map((g) => g.name),
-        differs: recorded.galleries.flatMap((g) =>
-          g.placed.flatMap((p, i) => (p.name !== recorded.uploads[i]!.name ? [{ gallery: g.name, image: i, name: p.name }] : [])),
-        ),
-        rejected,
-        skipped: recorded.skipped,
-      }),
-    );
-    refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
+      let recorded;
+      try {
+        recorded = await recordUpload(db, {
+          uploaderId: user.id,
+          storageChannelId: message.channelId,
+          storageGuildId: null,
+          messageId: message.id,
+          images,
+          galleryIds: accesses.map((a) => a.gallery.id),
+          caption: interaction.fields.getTextInputValue(ids.caption),
+        });
+      } catch (error) {
+        // Files nobody can find through the bot shouldn't stay in storage.
+        await message.delete().catch(() => {});
+        throw error;
+      }
+      // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do.
+      message
+        .fetch()
+        .then(onStorageMessageUpdate)
+        .catch((error) => console.warn('Scan flag reconcile failed', message.id, error));
+
+      const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
+      await interaction.editReply(
+        uploadResultView({
+          messageId: message.id,
+          images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]! })),
+          galleries: recorded.galleries.map((g) => g.name),
+          differs: recorded.galleries.flatMap((g) =>
+            g.placed.flatMap((p, i) => (p.name !== recorded.uploads[i]!.name ? [{ gallery: g.name, image: i, name: p.name }] : [])),
+          ),
+          rejected,
+          skipped: recorded.skipped,
+        }),
+      );
+      refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
+    });
   },
 };
 
