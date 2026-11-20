@@ -49,7 +49,7 @@ docker build -t discord-gallery .
 docker run -d --name discord-gallery --restart unless-stopped --env-file .env discord-gallery
 ```
 
-To update: `git pull`, rebuild, then `docker stop discord-gallery && docker rm discord-gallery` and run it again. `docker stop` sends SIGTERM so the bot shuts down cleanly; `docker rm -f` would kill it outright.
+To update: `git pull`, rebuild, then `docker stop discord-gallery && docker rm discord-gallery` and run it again. Without the deploy workflow, register commands yourself after a command change: `docker run --rm --env-file .env discord-gallery node --import tsx src/register.ts`. `docker stop` sends SIGTERM so the bot shuts down cleanly; `docker rm -f` would kill it outright.
 
 ## Slash commands
 

@@ -20,10 +20,10 @@ export function splitRepeats<T>(items: T[], hash: (item: T) => string) {
   const unique: T[] = [];
   const repeats: { item: T; first: T }[] = [];
   for (const item of items) {
-    const seen = first.get(hash(item));
-    if (seen) repeats.push({ item, first: seen });
+    const key = hash(item);
+    if (first.has(key)) repeats.push({ item, first: first.get(key)! });
     else {
-      first.set(hash(item), item);
+      first.set(key, item);
       unique.push(item);
     }
   }
