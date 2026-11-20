@@ -2,10 +2,11 @@ import { MessageFlags, type Interaction } from 'discord.js';
 import { Denied } from '../core/errors.js';
 import { ensureUser } from '../core/users.js';
 import { db } from '../db/client.js';
-import { commands, components, modals } from './commands.js';
+import { commands, components, messageCommands, modals } from './commands.js';
 import type { Defer } from './handlers.js';
 
 const commandsByName = new Map(commands.map((c) => [c.data.name, c]));
+const messageCommandsByName = new Map(messageCommands.map((c) => [c.data.name, c]));
 const componentsByPrefix = new Map(components.map((c) => [c.prefix, c]));
 const modalsByPrefix = new Map(modals.map((m) => [m.prefix, m]));
 
@@ -27,6 +28,12 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     if (command) {
       run = () => command.run(interaction);
       defer = typeof command.defer === 'function' ? command.defer(interaction) : (command.defer ?? 'reply');
+    }
+  } else if (interaction.isMessageContextMenuCommand()) {
+    const command = messageCommandsByName.get(interaction.commandName);
+    if (command) {
+      run = () => command.run(interaction);
+      defer = command.defer(interaction);
     }
   } else if (interaction.isMessageComponent()) {
     const [prefix, ...args] = interaction.customId.split(':');

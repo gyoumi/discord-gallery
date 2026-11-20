@@ -16,7 +16,7 @@ import { galleryChoiceList } from './views/sharing.js';
 import { NAMES_PER_FORM } from './views/upload.js';
 
 /** A shared gallery the user is in. My uploads already holds everything they've uploaded. */
-async function addTarget(userId: string, galleryId: string) {
+export async function addTarget(userId: string, galleryId: string) {
   const access = await requireAccess(db, userId, galleryId, can.upload, "You can't add to that gallery.");
   if (access.gallery.kind !== 'shared') deny('Everything you upload is already in My uploads.');
   return { id: access.gallery.id, name: access.gallery.name };

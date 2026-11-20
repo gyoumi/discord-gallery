@@ -1,12 +1,12 @@
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { addedBatch, addFromUploads, addTargets, nameAdded, uploadsGalleryId } from '../../src/core/add.js';
+import { addedBatch, addFromUploads, addTargets, nameAdded, ownStoredImages, uploadsGalleryId } from '../../src/core/add.js';
 import { galleryPage } from '../../src/core/browse.js';
 import { placeImages } from '../../src/core/entries.js';
 import { Denied } from '../../src/core/errors.js';
 import { createGallery } from '../../src/core/galleries.js';
 import { invite, respondToInvite } from '../../src/core/sharing.js';
-import { galleryImages } from '../../src/db/schema.js';
+import { galleryImages, images } from '../../src/db/schema.js';
 import { image, user, useTestDb } from './helpers.js';
 
 const db = useTestDb();
@@ -120,5 +120,28 @@ describe('picker helpers', () => {
     const targets = await addTargets(db, max.id, ids[0]!);
     expect(targets.map((t) => t.id)).toContain(oldest);
     expect(targets.some((t) => t.name.startsWith('Recent'))).toBe(false);
+  });
+});
+
+describe('ownStoredImages', () => {
+  it("lists the user's images in a storage message in upload order, and nothing for anyone else's", async () => {
+    const max = await user(db, 'Max');
+    const sam = await user(db, 'Sam');
+    const first = await image(db, max.id);
+    const second = await image(db, max.id);
+    const deleting = await image(db, max.id);
+    const elsewhere = await image(db, max.id);
+    const samsOwn = await image(db, sam.id);
+    const inMessage = (id: string, message = 'm1') =>
+      db.update(images).set({ storageChannelId: 'c1', messageId: message }).where(eq(images.id, id));
+    for (const id of [second, first, deleting]) await inMessage(id);
+    await inMessage(elsewhere, 'm2');
+    await inMessage(samsOwn, 'm3');
+    await db.update(images).set({ status: 'deleting' }).where(eq(images.id, deleting));
+
+    expect(await ownStoredImages(db, max.id, 'c1', 'm1')).toEqual([first, second]);
+    expect(await ownStoredImages(db, max.id, 'c1', 'm3')).toEqual([]);
+    expect(await ownStoredImages(db, sam.id, 'c1', 'm3')).toEqual([samsOwn]);
+    expect(await ownStoredImages(db, max.id, 'other-channel', 'm1')).toEqual([]);
   });
 });
