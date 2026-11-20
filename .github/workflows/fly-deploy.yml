@@ -19,7 +19,7 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 2s --health-retries 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -t discord-gallery .
       - name: Migrations run from the image
         run: docker run --rm --network host -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres discord-gallery node --import tsx src/migrate.ts
@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: fly-deploy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: superfly/flyctl-actions/setup-flyctl@master
       # --ha=false keeps it to one machine: a second would be a second bot on the same token.
       - run: flyctl deploy --remote-only --ha=false

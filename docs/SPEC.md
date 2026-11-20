@@ -1,6 +1,6 @@
 # Discord Gallery Bot — Spec
 
-Status: Phase 1 in progress, 17 Nov 2026. UI mockups: [gallery-mockups.html](gallery-mockups.html) (step 4's button set is superseded by §6).
+Status: Phase 1 done and deployed, 20 Nov 2026. UI mockups: [gallery-mockups.html](gallery-mockups.html) (step 4's button set is superseded by §6).
 
 ## 1. Principles
 
@@ -257,7 +257,7 @@ Each step ends with something to try in Discord.
 | 6 | `/add`: pick from My uploads with per-gallery naming | [PR #6](https://github.com/gyoumi/discord-gallery/pull/6) |
 | 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | [PR #7](https://github.com/gyoumi/discord-gallery/pull/7) |
 | 8 | Post here: public gallery and image posts that anyone in the channel can browse | [PR #8](https://github.com/gyoumi/discord-gallery/pull/8) |
-| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | In review |
+| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | [PR #9](https://github.com/gyoumi/discord-gallery/pull/9) |
 
 ### Phase 2: Storage options and integrity
 `/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
