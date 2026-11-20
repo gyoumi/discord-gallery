@@ -18,6 +18,7 @@ import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji } from '../core/user
 import { db } from '../db/client.js';
 import { prepareImage, Rejected, splitRepeats, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { storageMessageGone } from './integrity.js';
 import { refreshPostsShowing } from './posts.js';
 import { checkStorageChannel, placeOf } from './storage.js';
 import { plural } from './ui.js';
@@ -225,9 +226,7 @@ const submitUpload: ModalHandler = {
       .fetch()
       .then(onStorageMessageUpdate)
       .catch(async (error) => {
-        const gone = error instanceof DiscordAPIError &&
-          (error.code === RESTJSONErrorCodes.UnknownMessage || error.code === RESTJSONErrorCodes.UnknownChannel);
-        if (gone) await forgetMessages(db, message.channelId, [message.id]);
+        if (storageMessageGone(error)) await forgetMessages(db, message.channelId, [message.id]);
         else console.warn('Scan flag reconcile failed', message.id, error);
       })
       .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, error));

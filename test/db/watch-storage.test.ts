@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { Collection, Events, type Client } from 'discord.js';
+import { Collection, DiscordAPIError, DiscordjsError, DiscordjsErrorCodes, Events, RESTJSONErrorCodes, type Client } from 'discord.js';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { images } from '../../src/db/schema.js';
@@ -11,7 +11,7 @@ vi.mock('../../src/db/client.js', async () => {
   return connect(TEST_DATABASE_URL);
 });
 
-const { watchStorage } = await import('../../src/bot/integrity.js');
+const { storageMessageGone, watchStorage } = await import('../../src/bot/integrity.js');
 const client = await import('../../src/db/client.js');
 afterAll(() => client.sql.end());
 
@@ -45,5 +45,23 @@ describe('watchStorage', () => {
     discord.emit(Events.ChannelDelete, { id: 'c2' });
     discord.emit(Events.GuildDelete, { id: 'g2' });
     await vi.waitFor(async () => expect(await remaining()).toEqual([kept]));
+  });
+});
+
+describe('storageMessageGone', () => {
+  const apiError = (code: number) =>
+    new DiscordAPIError({ code, message: 'x' }, code, 404, 'GET', '/channels/c/messages/m', {});
+
+  it('treats a missing message or channel as gone, including a channel already dropped from the cache', () => {
+    expect(storageMessageGone(apiError(RESTJSONErrorCodes.UnknownMessage))).toBe(true);
+    expect(storageMessageGone(apiError(RESTJSONErrorCodes.UnknownChannel))).toBe(true);
+    // The typings mark the constructor private; discord.js throws it from Message#fetch.
+    const notCached = new (DiscordjsError as unknown as new (code: string) => Error)(DiscordjsErrorCodes.ChannelNotCached);
+    expect(storageMessageGone(notCached)).toBe(true);
+  });
+
+  it('leaves other failures alone', () => {
+    expect(storageMessageGone(apiError(RESTJSONErrorCodes.MissingAccess))).toBe(false);
+    expect(storageMessageGone(new Error('timeout'))).toBe(false);
   });
 });

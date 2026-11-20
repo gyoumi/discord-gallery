@@ -1,6 +1,15 @@
-import { Events, type Client } from 'discord.js';
+import { DiscordAPIError, DiscordjsError, DiscordjsErrorCodes, Events, RESTJSONErrorCodes, type Client } from 'discord.js';
 import { forgetChannel, forgetGuild, forgetMessages } from '../core/integrity.js';
 import { db } from '../db/client.js';
+
+/**
+ * Whether re-fetching a storage message failed because it's gone. A deleted channel, or a server the bot left, is
+ * dropped from the cache, so fetching its message fails before reaching Discord.
+ */
+export const storageMessageGone = (error: unknown) =>
+  (error instanceof DiscordAPIError &&
+    (error.code === RESTJSONErrorCodes.UnknownMessage || error.code === RESTJSONErrorCodes.UnknownChannel)) ||
+  (error instanceof DiscordjsError && error.code === DiscordjsErrorCodes.ChannelNotCached);
 
 /**
  * Keeps the index in step with storage (SPEC §3.4): images whose message, channel or server is gone stop appearing.
