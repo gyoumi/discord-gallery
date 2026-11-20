@@ -1,5 +1,5 @@
 import {
-  AttachmentFlags, DiscordAPIError, InteractionContextType, MessageFlags, RESTJSONErrorCodes,
+  AttachmentFlags, DiscordAPIError, InteractionContextType, MessageFlags, RESTJSONErrorCodes, SnowflakeUtil,
   type Attachment, type ChatInputCommandInteraction, type Client, type Message, type MessageComponentInteraction,
   type ModalSubmitInteraction, type PartialMessage, type User,
 } from 'discord.js';
@@ -15,7 +15,7 @@ import {
 import { getStorage, type Storage } from '../core/storage.js';
 import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
-import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
+import { prepareImage, Rejected, splitRepeats, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { refreshPostsShowing } from './posts.js';
 import { checkStorageChannel, placeOf } from './storage.js';
@@ -83,22 +83,30 @@ type Ready = { id: string; source: Attachment; prepared: PreparedImage };
 async function prepareAll(files: Attachment[], { place, sizeLimit }: Destination) {
   const ready: Ready[] = [];
   const rejected: UploadSummary['rejected'] = [];
-  const tooBig = `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`;
+  const tooBig = (bytes: number) => `${formatSize(bytes)}, over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`;
   for (const source of files) {
     if (source.size > sizeLimit) {
-      rejected.push({ filename: source.name, reason: tooBig });
+      console.info('Upload over the size limit', { reported: source.size, limit: sizeLimit, type: source.contentType });
+      rejected.push({ filename: source.name, reason: tooBig(source.size) });
       continue;
     }
     try {
-      const prepared = await prepareImage(await download(source.url), { maxBytes: sizeLimit });
-      if (prepared.data.length > sizeLimit) rejected.push({ filename: source.name, reason: tooBig });
-      else ready.push({ id: newImageId(), source, prepared });
+      const original = await download(source.url);
+      const prepared = await prepareImage(original, { maxBytes: sizeLimit });
+      if (prepared.data.length > sizeLimit) {
+        console.info('Upload over the size limit after cleaning', { original: original.length, stored: prepared.data.length, limit: sizeLimit });
+        rejected.push({ filename: source.name, reason: tooBig(prepared.data.length) });
+      } else ready.push({ id: newImageId(), source, prepared });
     } catch (error) {
       if (!(error instanceof Rejected)) console.error('Preparing upload failed', source.name, error);
       rejected.push({ filename: source.name, reason: error instanceof Rejected ? error.message : "couldn't be processed" });
     }
   }
-  return { ready, rejected };
+  const { unique, repeats } = splitRepeats(ready, (r) => r.prepared.sha256);
+  for (const { item, first } of repeats) {
+    rejected.push({ filename: item.source.name, reason: `the same photo as file ${files.indexOf(first.source) + 1}`, repeat: true });
+  }
+  return { ready: unique, rejected };
 }
 
 /**
@@ -118,6 +126,10 @@ async function postToStorage(client: Client, user: User, { storage, place }: Des
     files: ready.map((r) => ({ attachment: r.prepared.data, name: `${r.id}.${r.prepared.ext}` })),
     flags: MessageFlags.SuppressNotifications,
     allowedMentions: { parse: [] },
+    // discord.js retries a send that times out, which can succeed on Discord's side each time; with an enforced nonce
+    // Discord returns the first message instead of posting the files again.
+    nonce: SnowflakeUtil.generate().toString(),
+    enforceNonce: true,
   } as const;
   try {
     if (storage.kind === 'dm') return await (await user.createDM()).send(payload);

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { prepareImage, Rejected } from '../../src/media/prepare.js';
+import { prepareImage, Rejected, splitRepeats } from '../../src/media/prepare.js';
 import { extractMetadata } from '../../src/media/strip.js';
 import { leftoverMetadata } from '../../src/media/verify.js';
 import { readHeifItems } from '../../src/media/heif.js';
@@ -288,5 +288,21 @@ describe('prepareImage', () => {
 
   it('rejects images it cannot parse instead of posting them unstripped', async () => {
     await expect(prepareImage(Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 0]))).rejects.toThrow(Rejected);
+  });
+});
+
+describe('splitRepeats', () => {
+  it('keeps the first of each repeated photo, so a picker sending one photo four times stores it once', async () => {
+    const photo = await prepareImage(await phoneJpeg(upright, 6));
+    const other = await prepareImage(await phonePng(upright));
+    const files = [
+      { name: 'a.jpg', p: photo },
+      { name: 'b.jpg', p: await prepareImage(await phoneJpeg(upright, 6)) },
+      { name: 'c.png', p: other },
+      { name: 'd.jpg', p: photo },
+    ];
+    const { unique, repeats } = splitRepeats(files, (f) => f.p.sha256);
+    expect(unique.map((f) => f.name)).toEqual(['a.jpg', 'c.png']);
+    expect(repeats.map((r) => [r.item.name, r.first.name])).toEqual([['b.jpg', 'a.jpg'], ['d.jpg', 'a.jpg']]);
   });
 });

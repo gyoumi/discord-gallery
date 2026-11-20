@@ -10,6 +10,8 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages],
   partials: [Partials.Channel, Partials.Message],
   makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 0 }),
+  // Uploads carry tens of MB; the 15 s default aborts them on slow connections.
+  rest: { timeout: 120_000 },
 });
 
 let stopJobs = () => {};
