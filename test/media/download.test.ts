@@ -9,6 +9,7 @@ let sent = 0;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
+    if (req.url!.startsWith('/blocked')) return void res.writeHead(403).end('blocked by a web filter');
     const size = Number(new URL(req.url!, 'http://x').searchParams.get('size'));
     if (req.url!.startsWith('/declared')) res.setHeader('content-length', size);
     // Chunked: no length up front, like an image shown from a link may be.
@@ -38,6 +39,12 @@ describe('download', () => {
 
   it('refuses a file whose declared size is over the limit', async () => {
     await expect(download(`${base}/declared?size=2000000`, 1_000_000, 'too big')).rejects.toEqual(new Rejected('too big'));
+  });
+
+  it('says the file could not be downloaded when the server refuses it or cannot be reached', async () => {
+    const failed = new Rejected("couldn't be downloaded from Discord");
+    await expect(download(`${base}/blocked`, 1_000_000, 'too big'), 'HTTP 403').rejects.toEqual(failed);
+    await expect(download('http://127.0.0.1:1/x', 1_000_000, 'too big'), 'connection refused').rejects.toEqual(failed);
   });
 
   it('stops reading a file with no declared size once it passes the limit', async () => {
