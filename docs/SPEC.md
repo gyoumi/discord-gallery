@@ -16,7 +16,7 @@ Status: Phase 1 done and deployed, 20 Nov 2026. UI mockups: [gallery-mockups.htm
 - Postgres via Drizzle (postgres.js driver, drizzle-kit migrations) for data and the job queue. Local development runs Postgres 17 in docker compose. Production uses Supabase so data survives moving the bot between hosts; the bot runs on Fly.io from the Dockerfile ([DEPLOY.md](DEPLOY.md)). The bot is one long-lived process, so it connects through Supabase's session pooler (port 5432) with prepared statements on; the client turns them off automatically if pointed at the transaction pooler (port 6543).
 - An in-process cache for signed URLs is enough at friends scale; swap in Redis when sharding.
 - The development Mac's corporate proxy blocks downloads of stored channel attachments from `cdn.discordapp.com`. The Discord API and interaction uploads (`ephemeral-attachments`) work, so every Phase 1 step can be developed and tried here; images are viewed in the Discord client, not on the Mac. Only the byte-identical check needs another network, and production hosting goes elsewhere.
-- Private repo [gyoumi/discord-gallery](https://github.com/gyoumi/discord-gallery) (name can change later). Development uses the existing PhotoGallery Discord app; a separate production app comes before going public.
+- Private repo [gyoumi/discord-gallery](https://github.com/gyoumi/discord-gallery) (name can change later). PhotoGallery is the production Discord app, run on Fly; development uses a separate PhotoGallery-dev app, run on the development Mac.
 - App installable to both servers and users (guild install + user install). Commands work in servers, the bot's DM, and other DMs/group DMs. Storage needs the bot present in the target server or DM.
 - Intents: `Guilds`, `GuildMessages`, `DirectMessages` (for message delete and update events in storage channels). No privileged intents.
 
@@ -259,7 +259,7 @@ Each step ends with something to try in Discord.
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | [PR #9](https://github.com/gyoumi/discord-gallery/pull/9) |
 
 ### Phase 2: Storage options and integrity
-`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), the Add to gallery right-click command, avatar emoji eviction. Step PRs target the `phase-2` branch, which merges into `main` when the phase is done.
+`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), the Add to gallery right-click command, avatar emoji eviction. Step PRs targeted the `phase-2` branch, which merged into `main` with [PR #22](https://github.com/gyoumi/discord-gallery/pull/22) (20 Nov 2026). Review there also capped one upload at 250 MiB in total (§8).
 
 | Step | Scope | Status |
 |---|---|---|
@@ -272,6 +272,17 @@ Each step ends with something to try in Discord.
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.
+
+Not started. Open questions, each with the recommendation first:
+
+1. **Production app:** the separate apps exist (§2). Still open is whether to turn on Public Bot so anyone can add it, or keep installs to people the owner adds; recommended to keep them restricted until the rest of this list is done. Public or not, the terms and privacy links go in the Developer Portal.
+2. **Order:** "delete my data" first, then the terms and privacy pages, so the policy can describe deletion as built. Alternative: draft the pages first and finish them once deletion is built.
+3. **What "delete my data" removes:** all of the user's database records, and the files the bot still tracks. Their images leave every gallery, other people's included, and their storage messages still in the database are deleted through the job queue (§7). Galleries they own are deleted, while members keep their own images in My uploads. Their memberships, invites, post records and avatar emoji go too. Alternative: forget the user in the database only, which leaves bot-posted files in DMs the user can't clear.
+   - Not covered: files in servers the bot has left were already forgotten (§3.4), so they stay on Discord, and server admins can still delete them. A storage message the bot can no longer reach is forgotten without being deleted. Post here messages are deleted only where the bot can still reach them; the rest stay, as do other people's posts that showed the user's images, and they may keep showing those images until their links expire. Invite DMs aren't tracked, so they stay; their buttons say the invite is gone (§6 `/share`).
+   - Channels the bot created for storage (at most one per user per server): recommended to leave them in place, as switching storage does, since they may hold other messages. Alternative: delete them too.
+4. **Confirmation:** a danger button under a count, such as "132 images, 3 galleries (1 shared with 4 people)". Alternative: a form where the user types "delete".
+5. **Command name:** `/delete-my-data`. Alternative: `/data delete`, leaving room for an export.
+6. **Where the pages live:** GitHub Pages from a small public repo, since this repo is private. Alternatives: a public Notion or Google Doc, or pages served by the bot, which would add a web server. The policy needs an operator name and contact email.
 
 ### Later
 "Date taken" sort and a location tag/filter using `taken_at` and `gps_*` (city names from an offline dataset such as GeoNames, so coordinates never go to a third party); video (poster frames via ffmpeg); custom reordering using `position`; ownership transfer; self-hosted Docker image.
