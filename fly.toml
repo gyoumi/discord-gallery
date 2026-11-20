@@ -1,0 +1,14 @@
+app = "photogallery-bot"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 10
+
+# No services: the bot only makes outgoing connections, so it needs no ports and Fly never auto-stops it.
+
+[deploy]
+  # One machine at a time, so two bots never run on the same token.
+  strategy = "rolling"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

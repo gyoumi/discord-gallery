@@ -4,11 +4,11 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p .",
-    "dev": "tsx watch --env-file=.env src/index.ts",
-    "start": "tsx --env-file=.env src/index.ts",
+    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
+    "start": "tsx --env-file-if-exists=.env src/index.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "register": "tsx --env-file=.env src/register.ts"
+    "db:migrate": "tsx --env-file-if-exists=.env src/migrate.ts",
+    "register": "tsx --env-file-if-exists=.env src/register.ts"
   },
   "private": true,
   "type": "module",
@@ -22,13 +22,13 @@
     "fast-xml-parser": "^5.12.1",
     "postgres": "^4.1.1",
     "sharp": "^0.35.5",
+    "tsx": "^4.23.15",
     "ulid": "^3.0.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "drizzle-kit": "^0.31.11",
     "piexifjs": "^1.0.6",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   }

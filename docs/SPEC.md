@@ -13,7 +13,7 @@ Status: Phase 1 in progress, 17 Nov 2026. UI mockups: [gallery-mockups.html](gal
 ## 2. Stack and environment
 
 - TypeScript on Node 22+ (Node 24 LTS in production), **discord.js 14.28** (stable; v15 is dev-only), `sharp` for image work, vitest for tests.
-- Postgres via Drizzle (postgres.js driver, drizzle-kit migrations) for data and the job queue. Local development runs Postgres 17 in docker compose. Production uses managed Postgres (Supabase planned) so data survives moving the bot between servers. The bot is one long-lived process, so it connects through Supabase's session pooler (port 5432) with prepared statements on; the client turns them off automatically if pointed at the transaction pooler (port 6543).
+- Postgres via Drizzle (postgres.js driver, drizzle-kit migrations) for data and the job queue. Local development runs Postgres 17 in docker compose. Production uses Supabase so data survives moving the bot between hosts; the bot runs on Fly.io from the Dockerfile ([DEPLOY.md](DEPLOY.md)). The bot is one long-lived process, so it connects through Supabase's session pooler (port 5432) with prepared statements on; the client turns them off automatically if pointed at the transaction pooler (port 6543).
 - An in-process cache for signed URLs is enough at friends scale; swap in Redis when sharding.
 - The development Mac's corporate proxy blocks downloads of stored channel attachments from `cdn.discordapp.com`. The Discord API and interaction uploads (`ephemeral-attachments`) work, so every Phase 1 step can be developed and tried here; images are viewed in the Discord client, not on the Mac. Only the byte-identical check needs another network, and production hosting goes elsewhere.
 - Private repo [gyoumi/discord-gallery](https://github.com/gyoumi/discord-gallery) (name can change later). Development uses the existing PhotoGallery Discord app; a separate production app comes before going public.
@@ -256,8 +256,8 @@ Each step ends with something to try in Discord.
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | [PR #5](https://github.com/gyoumi/discord-gallery/pull/5) |
 | 6 | `/add`: pick from My uploads with per-gallery naming | [PR #6](https://github.com/gyoumi/discord-gallery/pull/6) |
 | 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | [PR #7](https://github.com/gyoumi/discord-gallery/pull/7) |
-| 8 | Post here: public gallery and image posts that anyone in the channel can browse | In review |
-| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | |
+| 8 | Post here: public gallery and image posts that anyone in the channel can browse | [PR #8](https://github.com/gyoumi/discord-gallery/pull/8) |
+| 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | In review |
 
 ### Phase 2: Storage options and integrity
 `/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
