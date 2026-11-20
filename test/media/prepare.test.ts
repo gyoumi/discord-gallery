@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { prepareImage, Rejected, splitRepeats } from '../../src/media/prepare.js';
+import { prepareImage, Rejected } from '../../src/media/prepare.js';
 import { extractMetadata } from '../../src/media/strip.js';
 import { leftoverMetadata } from '../../src/media/verify.js';
 import { readHeifItems } from '../../src/media/heif.js';
@@ -291,18 +291,12 @@ describe('prepareImage', () => {
   });
 });
 
-describe('splitRepeats', () => {
-  it('keeps the first of each repeated photo, so a picker sending one photo four times stores it once', async () => {
+describe('repeated photos', () => {
+  it('give the same hash each time they are prepared, so a picker sending one photo twice is caught', async () => {
     const photo = await prepareImage(await phoneJpeg(upright, 6));
+    const again = await prepareImage(await phoneJpeg(upright, 6));
     const other = await prepareImage(await phonePng(upright));
-    const files = [
-      { name: 'a.jpg', p: photo },
-      { name: 'b.jpg', p: await prepareImage(await phoneJpeg(upright, 6)) },
-      { name: 'c.png', p: other },
-      { name: 'd.jpg', p: photo },
-    ];
-    const { unique, repeats } = splitRepeats(files, (f) => f.p.sha256);
-    expect(unique.map((f) => f.name)).toEqual(['a.jpg', 'c.png']);
-    expect(repeats.map((r) => [r.item.name, r.first.name])).toEqual([['b.jpg', 'a.jpg'], ['d.jpg', 'a.jpg']]);
+    expect(again.sha256, 'the same phone photo prepared twice').toBe(photo.sha256);
+    expect(other.sha256, 'a different photo').not.toBe(photo.sha256);
   });
 });

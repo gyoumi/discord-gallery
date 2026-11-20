@@ -18,7 +18,7 @@ import { getStorage, type Storage } from '../core/storage.js';
 import { clearAvatarEmoji, leastRecentEmojiUser, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { download } from '../media/download.js';
-import { prepareImage, Rejected, splitRepeats, type PreparedImage } from '../media/prepare.js';
+import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { storageMessageGone } from './integrity.js';
 import { refreshPostsShowing } from './posts.js';
@@ -105,7 +105,11 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
     try {
       const original = await download(source.url, room, room < sizeLimit ? overTotal : `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`);
       const prepared = await prepareImage(original, { maxBytes: sizeLimit });
-      if (prepared.data.length > sizeLimit) {
+      // Some phone pickers (Google Photos collections on Android) send one photo several times when several were picked.
+      const first = ready.findIndex((r) => r.prepared.sha256 === prepared.sha256);
+      if (first >= 0) {
+        rejected.push({ filename: source.name, reason: `the same photo as image ${first + 1}`, repeat: true });
+      } else if (prepared.data.length > sizeLimit) {
         console.info('Upload over the size limit after cleaning', { original: original.length, stored: prepared.data.length, limit: sizeLimit });
         rejected.push({ filename: source.name, reason: tooBig(prepared.data.length) });
       } else if (prepared.data.length > room) {
@@ -119,11 +123,7 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
       rejected.push({ filename: source.name, reason: error instanceof Rejected ? error.message : "couldn't be processed" });
     }
   }
-  const { unique, repeats } = splitRepeats(ready, (r) => r.prepared.sha256);
-  for (const { item, first } of repeats) {
-    rejected.push({ filename: item.source.name, reason: `the same photo as image ${unique.indexOf(first) + 1}`, repeat: true });
-  }
-  return { ready: unique, rejected };
+  return { ready, rejected };
 }
 
 /**
