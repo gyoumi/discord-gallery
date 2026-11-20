@@ -30,13 +30,15 @@ export async function setAvatarEmoji(ex: Executor, userId: string, emojiId: stri
 
 /**
  * Stops views from using the user's emoji, e.g. while it is replaced. `needsAvatarEmoji` is then true until a new one is
- * set. With `emojiId`, only clears that emoji, so one made meanwhile is kept.
+ * set. With `emojiId`, only clears that emoji, so one made meanwhile is kept. Returns whether anything was cleared.
  */
-export async function clearAvatarEmoji(ex: Executor, userId: string, emojiId?: string) {
-  await ex
+export async function clearAvatarEmoji(ex: Executor, userId: string, emojiId?: string): Promise<boolean> {
+  const cleared = await ex
     .update(users)
     .set({ avatarEmojiId: null })
-    .where(and(eq(users.id, userId), emojiId ? eq(users.avatarEmojiId, emojiId) : undefined));
+    .where(and(eq(users.id, userId), emojiId ? eq(users.avatarEmojiId, emojiId) : undefined))
+    .returning({ id: users.id });
+  return cleared.length > 0;
 }
 
 /**

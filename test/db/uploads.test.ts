@@ -257,10 +257,11 @@ describe('scan flags and avatar emoji', () => {
   it('clears only the given emoji, keeping one made meanwhile', async () => {
     const { olive } = await scene();
     await setAvatarEmoji(db, olive.id, 'emoji-new', null);
-    await clearAvatarEmoji(db, olive.id, 'emoji-old');
-    expect(await needsAvatarEmoji(db, olive.id), 'clearing a replaced emoji').toBe(false);
-    await clearAvatarEmoji(db, olive.id, 'emoji-new');
-    expect(await needsAvatarEmoji(db, olive.id), 'clearing the current emoji').toBe(true);
+    expect(await clearAvatarEmoji(db, olive.id, 'emoji-old'), 'clearing a replaced emoji').toBe(false);
+    expect(await needsAvatarEmoji(db, olive.id), 'after clearing a replaced emoji').toBe(false);
+    expect(await clearAvatarEmoji(db, olive.id, 'emoji-new'), 'clearing the current emoji').toBe(true);
+    expect(await needsAvatarEmoji(db, olive.id), 'after clearing the current emoji').toBe(true);
+    expect(await clearAvatarEmoji(db, olive.id, 'emoji-new'), 'a second clear of the same emoji loses the claim').toBe(false);
   });
 
   it('picks the emoji to remove at the cap: whoever uploaded least recently, never the uploader', async () => {

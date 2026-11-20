@@ -359,9 +359,12 @@ async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
 
 /** Makes room at Discord's 2,000 app emoji cap by removing the emoji of whoever has gone longest without uploading. */
 async function evictAvatarEmoji(client: Client, exceptUserId: string): Promise<void> {
-  const oldest = await leastRecentEmojiUser(db, exceptUserId);
-  if (!oldest) throw new Error('App emoji cap reached, with no avatar emoji to remove');
-  await clearAvatarEmoji(db, oldest.userId, oldest.emojiId);
+  // Clearing claims the emoji: another uploader's refresh may pick the same one, and whoever loses picks again.
+  let oldest;
+  do {
+    oldest = await leastRecentEmojiUser(db, exceptUserId);
+    if (!oldest) throw new Error('App emoji cap reached, with no avatar emoji to remove');
+  } while (!(await clearAvatarEmoji(db, oldest.userId, oldest.emojiId)));
   await sleep(EMOJI_DELETE_GRACE_MS);
   await client.application!.emojis.delete(oldest.emojiId).catch((error) => {
     if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownEmoji)) throw error;
