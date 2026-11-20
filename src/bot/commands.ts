@@ -7,6 +7,7 @@ import { command, type Command, type ComponentHandler, type ModalHandler } from 
 import { image, imageComponents, imageModals } from './image.js';
 import { postComponents } from './posts.js';
 import { sharingCommands, sharingComponents, sharingModals } from './sharing.js';
+import { storage, storageComponents } from './storage.js';
 import { safe } from './ui.js';
 import { upload, uploadComponents, uploadModals } from './upload.js';
 import { galleryListView, ids } from './views/galleries.js';
@@ -39,7 +40,7 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, create, galleries, upload, image, add, ...sharingCommands];
+export const commands: Command[] = [ping, create, galleries, upload, image, add, storage, ...sharingCommands];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
@@ -53,6 +54,6 @@ const openGallery: ComponentHandler = {
 
 export const components: ComponentHandler[] = [
   openGallery, ...sharingComponents, ...uploadComponents, ...browseComponents, ...imageComponents, ...addComponents,
-  ...postComponents,
+  ...postComponents, ...storageComponents,
 ];
 export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals, ...addModals, ...sharingModals];

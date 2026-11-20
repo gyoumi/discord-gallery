@@ -24,17 +24,21 @@ const SNOWFLAKE = '1312345678901234567';
 describe('uploadForm', () => {
   it('fits the 5-field limit and preselects the chosen gallery', () => {
     const targets = Array.from({ length: 25 }, (_, i) => ({ id: `G${i}`, name: 'n'.repeat(80) }));
-    const form = uploadForm(targets, 'G3', 10 * 1024 * 1024);
+    const form = uploadForm(targets, 'G3', 10 * 1024 * 1024, { kind: 'dm' });
     expect(form.components.length).toBeLessThanOrEqual(5);
+    expect(form.custom_id).toBe('up:dm');
     const nodes = walk(form.components as Node[]);
-    expect(nodes[0]!.content).toContain('Saving to: your DMs with the bot · up to 10 MB per file');
+    expect(nodes[0]!.content).toContain('Saving to: your DMs with the bot · up to 10 MB per file · change with /storage');
     const select = nodes.find((n) => n.custom_id === 'galleries')!;
     expect(select.options).toHaveLength(25);
     expect(select.options!.filter((o) => o.default).length).toBe(1);
   });
 
   it('leaves out the gallery picker when there are no galleries', () => {
-    const nodes = walk(uploadForm([], null, 25 * 1024 * 1024).components as Node[]);
+    const place = { kind: 'channel', channelId: SNOWFLAKE, guildName: 'Friends *' } as const;
+    const nodes = walk(uploadForm([], null, 50 * 1024 * 1024, place).components as Node[]);
+    expect(nodes[0]!.content).toContain(`Saving to: <#${SNOWFLAKE}> in Friends \\* · up to 50 MB per file`);
+    expect(uploadForm([], null, 1, place).custom_id).toBe(`up:${SNOWFLAKE}`);
     expect(nodes.some((n) => n.custom_id === 'galleries')).toBe(false);
     expect(nodes.some((n) => n.custom_id === 'files')).toBe(true);
   });
@@ -42,6 +46,7 @@ describe('uploadForm', () => {
 
 const summary = (count: number, over: Partial<UploadSummary> = {}): UploadSummary => ({
   messageId: SNOWFLAKE,
+  place: { kind: 'dm' },
   images: Array.from({ length: count }, (_, i) => ({ name: `photo ${i + 1}`, url: `https://cdn.example/${i}.jpg` })),
   galleries: ['Kyoto'],
   differs: [],
@@ -55,7 +60,9 @@ describe('uploadResultView', () => {
     const nodes = walk(uploadResultView(summary(10)).components as Node[]);
     const gallery = nodes.find((n) => n.type === ComponentType.MediaGallery)!;
     expect(gallery.items!.map((i) => i.description).slice(0, 2)).toEqual(['1 · photo 1', '2 · photo 2']);
-    expect(nodes.find((n) => n.type === ComponentType.TextDisplay)!.content).toContain('\n-# Numbered left to right, top to bottom.');
+    const heading = nodes.find((n) => n.type === ComponentType.TextDisplay)!.content!;
+    expect(heading).toContain('-# Saved to your DMs · in My uploads, Kyoto');
+    expect(heading).toContain('\n-# Numbered left to right, top to bottom.');
     const buttons = nodes.filter((n) => n.type === ComponentType.Button);
     expect(buttons.map((b) => b.label)).toEqual(['Name images 1–5', 'Name images 6–10']);
     expect(buttons.every((b) => b.custom_id!.length <= 100)).toBe(true);

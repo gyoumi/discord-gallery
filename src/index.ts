@@ -1,14 +1,15 @@
-import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
+import { Client, Events, GatewayIntentBits, Options, Partials } from 'discord.js';
 import { startJobWorker } from './bot/deletes.js';
 import { handleInteraction } from './bot/router.js';
 import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
 import { sql } from './db/client.js';
 
-// DM channels and older messages aren't cached after a restart; the partials let their update events through.
+// Messages aren't cached (storage channels can be busy server channels); the partials let their update events through.
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages],
   partials: [Partials.Channel, Partials.Message],
+  makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 0 }),
 });
 
 let stopJobs = () => {};
