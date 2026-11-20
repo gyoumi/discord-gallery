@@ -56,7 +56,7 @@ Phase 1 stores everything in the uploader's DM with the bot. Phase 2 adds `/stor
 
 ### 3.4 Integrity (Phase 2)
 
-On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage channel, or when the bot leaves a storage server: delete the affected `images` rows and their `gallery_images` rows silently. Matching "bot left server" uses `images.storage_guild_id`, because a user's current storage may have moved. discord.js only emits these events for uncached messages and DM channels with the `Message` and `Channel` partials enabled. Deletes that happen while the bot is offline are missed (accepted).
+On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage channel, or when the bot leaves a storage server: delete the affected `images` rows, their `gallery_images` rows and any queued file removals silently. Matching "bot left server" uses `images.storage_guild_id`, because a user's current storage may have moved. Users whose current storage was that channel or server go back to DMs, so `/storage` and `/upload` never point at a channel that's gone. Server channels are always cached, so their deletes arrive even for uncached messages (`Message` partial). DMs need no handling: only the bot can delete its own DM messages, and it removes their rows itself. Deletes that happen while the bot is offline are missed (accepted).
 
 ## 4. Data model
 
@@ -266,7 +266,7 @@ Each step ends with something to try in Discord.
 |---|---|---|
 | 1 | `/storage` with an existing server channel: picker, permission checks, install link, uploads posted there with the server's boost-level size limit, scan flags from server channels | [PR #12](https://github.com/gyoumi/discord-gallery/pull/12) |
 | 2 | `/storage` "create one for me": a private channel, `#gallery-<username>` unless renamed in the form | [PR #15](https://github.com/gyoumi/discord-gallery/pull/15) |
-| 3 | Integrity (§3.4): storage message, channel and server deletes | |
+| 3 | Integrity (§3.4): storage message, channel and server deletes | [PR #16](https://github.com/gyoumi/discord-gallery/pull/16) |
 | 4 | Image details (right-click) | |
 | 5 | Add to gallery (right-click) | |
 | 6 | Avatar emoji least-recently-used eviction | |

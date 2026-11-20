@@ -12,11 +12,13 @@ import {
   nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets,
   type PostedImage,
 } from '../core/uploads.js';
+import { forgetMessages } from '../core/integrity.js';
 import { getStorage, type Storage } from '../core/storage.js';
 import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { prepareImage, Rejected, splitRepeats, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { storageMessageGone } from './integrity.js';
 import { refreshPostsShowing } from './posts.js';
 import { checkStorageChannel, placeOf } from './storage.js';
 import { plural } from './ui.js';
@@ -218,11 +220,16 @@ const submitUpload: ModalHandler = {
       await message.delete().catch(() => {});
       throw error;
     }
-    // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do.
+    // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do. A delete
+    // that arrived before then matched nothing either, so a message that's gone by now is forgotten here.
     message
       .fetch()
       .then(onStorageMessageUpdate)
-      .catch((error) => console.warn('Scan flag reconcile failed', message.id, error));
+      .catch(async (error) => {
+        if (storageMessageGone(error)) await forgetMessages(db, message.channelId, [message.id]);
+        else console.warn('Scan flag reconcile failed', message.id, error);
+      })
+      .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, error));
 
     const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
     await interaction.editReply(

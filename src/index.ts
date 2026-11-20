@@ -1,5 +1,6 @@
 import { Client, Events, GatewayIntentBits, Options, Partials } from 'discord.js';
 import { startJobWorker } from './bot/deletes.js';
+import { watchStorage } from './bot/integrity.js';
 import { handleInteraction } from './bot/router.js';
 import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
@@ -20,6 +21,7 @@ client.once(Events.ClientReady, (c) => {
   stopJobs = startJobWorker(c.rest);
 });
 client.on(Events.InteractionCreate, handleInteraction);
+watchStorage(client);
 client.on(Events.MessageUpdate, (_, message) => {
   onStorageMessageUpdate(message).catch((error) => console.error('Scan flag update failed', message.id, error));
 });
