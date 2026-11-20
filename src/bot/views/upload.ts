@@ -80,7 +80,8 @@ export type UploadSummary = {
   galleries: string[];
   /** Names that came out different in a gallery because of a clash there. */
   differs: { gallery: string; image: number; name: string }[];
-  rejected: { filename: string; reason: string }[];
+  /** `repeat`: the same bytes as an earlier file in this upload. */
+  rejected: { filename: string; reason: string; repeat?: boolean }[];
   skipped: string[];
 };
 
@@ -100,7 +101,14 @@ function clashNotes(clashes: { gallery: string; image: number; name: string }[])
 
 function rejectedLines(rejected: UploadSummary['rejected']): string | null {
   if (!rejected.length) return null;
-  return `**Not uploaded**\n${rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`).join('\n')}`;
+  const lines = rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`);
+  if (rejected.some((r) => r.repeat)) {
+    lines.push(
+      '-# Your phone sent the same photo more than once. Some pickers do this, such as Google Photos collections on ' +
+        'Android; picking the photos from the main Photos view instead usually works.',
+    );
+  }
+  return `**Not uploaded**\n${lines.join('\n')}`;
 }
 
 const listed = (galleries: string[], max = 3) => {

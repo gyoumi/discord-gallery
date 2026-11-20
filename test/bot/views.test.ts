@@ -326,13 +326,14 @@ describe('entryView', () => {
   });
 
   it('asks before deleting everywhere, with Cancel going back to the image', () => {
-    const v = deleteConfirmView(GALLERY_ID, entry(1), 3);
-    expect(textOf(v)).toContain("## Delete Photo 1 everywhere?\nIt's removed from all 3 galleries it's in");
+    const v = deleteConfirmView(GALLERY_ID, entry(1), 4);
+    expect(textOf(v)).toContain("## Delete Photo 1 everywhere?\nIt's removed from all 3 galleries it's in and My uploads");
     expect(buttonsOf(v).map((b) => [b.label, b.custom_id])).toEqual([
       ['Delete everywhere', imageIds.confirmDelete(GALLERY_ID, entry(1).imageId)],
       ['Cancel', imageIds.view(GALLERY_ID, entry(1).imageId)],
     ]);
-    expect(textOf(deleteConfirmView(GALLERY_ID, entry(1), 1))).toContain("It's removed from My uploads");
+    expect(textOf(deleteConfirmView(GALLERY_ID, entry(1), 2))).toContain("It's removed from the 1 gallery it's in and My uploads");
+    expect(textOf(deleteConfirmView(GALLERY_ID, entry(1), 1))).toContain("It's removed from My uploads,");
   });
 
   it('uses the default avatar for users without one', () => {
