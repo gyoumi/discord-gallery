@@ -1,7 +1,9 @@
 import {
-  ApplicationIntegrationType, InteractionContextType, MessageFlags, SlashCommandBuilder,
+  ApplicationCommandType, ApplicationIntegrationType, ContextMenuCommandBuilder, InteractionContextType, MessageFlags,
+  SlashCommandBuilder,
   type AutocompleteInteraction, type ChatInputCommandInteraction, type MessageComponentInteraction,
-  type ModalSubmitInteraction, type RESTPostAPIChatInputApplicationCommandsJSONBody,
+  type MessageContextMenuCommandInteraction, type ModalSubmitInteraction, type RESTPostAPIChatInputApplicationCommandsJSONBody,
+  type RESTPostAPIContextMenuApplicationCommandsJSONBody,
 } from 'discord.js';
 
 /**
@@ -17,6 +19,13 @@ export type Command = {
   defer?: 'reply' | 'form' | ((interaction: ChatInputCommandInteraction) => 'reply' | 'form');
   run(interaction: ChatInputCommandInteraction): Promise<void>;
   autocomplete?(interaction: AutocompleteInteraction): Promise<void>;
+};
+
+/** A command in a message's Apps menu (right-click, or long-press on mobile). */
+export type MessageCommand = {
+  data: { name: string; toJSON(): RESTPostAPIContextMenuApplicationCommandsJSONBody };
+  defer: (interaction: MessageContextMenuCommandInteraction) => 'reply' | 'form';
+  run(interaction: MessageContextMenuCommandInteraction): Promise<void>;
 };
 
 /** Handles components whose custom ID starts with `prefix:`; `args` are the remaining `:`-separated parts. */
@@ -41,5 +50,13 @@ export const command = (name: string, description: string) =>
   new SlashCommandBuilder()
     .setName(name)
     .setDescription(description)
+    .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel)
+    .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall);
+
+/** A message Apps-menu command, available in the same places as `command`. */
+export const messageCommand = (name: string) =>
+  new ContextMenuCommandBuilder()
+    .setName(name)
+    .setType(ApplicationCommandType.Message)
     .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM, InteractionContextType.PrivateChannel)
     .setIntegrationTypes(ApplicationIntegrationType.GuildInstall, ApplicationIntegrationType.UserInstall);

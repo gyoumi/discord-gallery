@@ -41,39 +41,46 @@ export function uploadForm(
         description: 'Up to 10. Original quality; private metadata like location is removed.',
         component: { type: ComponentType.FileUpload, custom_id: ids.files, min_values: 1, max_values: 10, file_types: ['image'] },
       },
-      ...(targets.length
-        ? [
-            {
-              type: ComponentType.Label as const,
-              label: 'Also add to',
-              description: 'Your My uploads always gets them.',
-              component: {
-                type: ComponentType.StringSelect as const,
-                custom_id: ids.galleries,
-                placeholder: 'Pick galleries (optional)',
-                required: false,
-                min_values: 0,
-                max_values: targets.length,
-                options: targets.map((t) => ({ label: label(t.name), value: t.id, default: t.id === preselect })),
-              },
-            },
-          ]
-        : []),
-      {
-        type: ComponentType.Label,
-        label: 'Caption',
-        description: 'Optional. Added to every image in this upload.',
-        component: {
-          type: ComponentType.TextInput,
-          custom_id: ids.caption,
-          style: TextInputStyle.Paragraph,
-          required: false,
-          max_length: CAPTION_MAX,
-        },
-      },
+      ...galleriesField(targets, preselect),
+      captionField(),
     ],
   };
 }
+
+/** The optional "Also add to" gallery list, left out when the user isn't in any shared gallery. */
+export const galleriesField = (targets: { id: string; name: string }[], preselect: string | null = null) =>
+  targets.length
+    ? [
+        {
+          type: ComponentType.Label as const,
+          label: 'Also add to',
+          description: 'Your My uploads always gets them.',
+          component: {
+            type: ComponentType.StringSelect as const,
+            custom_id: ids.galleries,
+            placeholder: 'Pick galleries (optional)',
+            required: false,
+            min_values: 0,
+            max_values: targets.length,
+            options: targets.map((t) => ({ label: label(t.name), value: t.id, default: t.id === preselect })),
+          },
+        },
+      ]
+    : [];
+
+export const captionField = (value?: string) => ({
+  type: ComponentType.Label as const,
+  label: 'Caption',
+  description: 'Optional. Added to every image in this upload.',
+  component: {
+    type: ComponentType.TextInput as const,
+    custom_id: ids.caption,
+    style: TextInputStyle.Paragraph,
+    required: false,
+    max_length: CAPTION_MAX,
+    ...(value ? { value: value.slice(0, CAPTION_MAX) } : {}),
+  },
+});
 
 export type UploadSummary = {
   messageId: string;

@@ -193,7 +193,7 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 
 ### Phase 2 additions
 - **`/storage`:** shows the current location, and **Use my DMs** when it's a channel. A channel is picked by running `/storage` in its server, because a bot can't list a user's servers: there it offers a channel picker (text channels), checks the bot's and the user's permissions, then asks for confirmation, warning that everyone who can see the channel will see new uploads. In a server without the bot it links to adding the bot to that server (View Channel, Send Messages, Attach Files, Read Message History); in DMs it says to run it in the server. The channel is checked again before each upload, since access can change. **Create a private channel for me** opens a form with the channel name (prefilled `gallery-<username>`, editable) and a note that server admins can see it too. Submitting creates it with `@everyone` denied View Channel and the bot and user allowed in, and makes it the user's storage at once. It needs Manage Channels and Manage Roles for the bot, asked for only then through a re-add link rather than on every install, and Manage Channels for the user. There's at most one created channel per user per server, found by the user mention in its topic: once it exists the button becomes **Use #name again** (or disappears while it's the storage). After choosing or creating a channel, `/storage` shows the result with **Change storage** and **Use my DMs** instead of the picker. Switching away leaves the channel in place.
-- **Add to gallery (right-click):** on any message with images, copies them into your storage, then runs the naming step for the chosen galleries.
+- **Add to gallery (right-click):** in a message's Apps menu (right-click, or long-press on mobile), anywhere the app can be used. On a message holding the user's own stored images, a form picks one gallery and adds them as they are, with no copy, followed by `/add`'s naming buttons. Any other message's images are copied into the user's storage like an upload: attached image files first, then images shown from links (an embed's image, or else its thumbnail), at most 10. The form has the gallery list and a caption prefilled "From <author>" (empty for the user's own messages); the upload result and naming step follow, and it runs in the upload queue. The images are remembered between the right-click and the form for 30 minutes, since the bot may not be able to read the message again; a restart in between means right-clicking again.
 
 ## 7. Background jobs (Postgres-backed queue, resumable)
 
@@ -267,7 +267,7 @@ Each step ends with something to try in Discord.
 | 2 | `/storage` "create one for me": a private channel, `#gallery-<username>` unless renamed in the form | [PR #15](https://github.com/gyoumi/discord-gallery/pull/15) |
 | 3 | Integrity (§3.4): storage message, channel and server deletes | [PR #16](https://github.com/gyoumi/discord-gallery/pull/16) |
 | 4 | ~~Image details (right-click)~~ Skipped: gallery views and posts already have the "Image details…" menu, and `/image` finds photos by name | |
-| 5 | Add to gallery (right-click) | |
+| 5 | Add to gallery (right-click) | [PR #20](https://github.com/gyoumi/discord-gallery/pull/20) |
 | 6 | Avatar emoji least-recently-used eviction | |
 
 ### Before going public
