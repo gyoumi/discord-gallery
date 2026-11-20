@@ -109,8 +109,13 @@ export function publicEntryView({ entry: e, url, galleryName, posterName, posted
   return view(container(...entryBody(e, url, lines, e.scanFlags !== 0), ...close));
 }
 
-export function deleteConfirmView(galleryId: string, e: Entry, galleryCount: number): View {
-  const where = galleryCount > 1 ? `all ${plural(galleryCount, 'gallery', 'galleries')} it's in` : 'My uploads';
+/** `entryCount` includes the My uploads entry, which isn't counted as one of the galleries. */
+export function deleteConfirmView(galleryId: string, e: Entry, entryCount: number): View {
+  const others = entryCount - 1;
+  const where =
+    others > 1 ? `all ${plural(others, 'gallery', 'galleries')} it's in and My uploads`
+    : others === 1 ? 'the 1 gallery it\'s in and My uploads'
+    : 'My uploads';
   return view(
     container(
       text(`## Delete ${safe(e.name)} everywhere?\nIt's removed from ${where}, and the file is deleted from your DMs. This can't be undone.`),

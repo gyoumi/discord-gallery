@@ -9,6 +9,8 @@ import { sql } from './db/client.js';
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
   partials: [Partials.Channel, Partials.Message],
+  // Uploads carry tens of MB; the 15 s default aborts them on slow connections.
+  rest: { timeout: 120_000 },
 });
 
 let stopJobs = () => {};
