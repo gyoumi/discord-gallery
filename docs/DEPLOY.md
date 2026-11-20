@@ -48,7 +48,7 @@ docker build -t discord-gallery .
 docker run -d --name discord-gallery --restart unless-stopped --env-file .env discord-gallery
 ```
 
-To update: `git pull`, rebuild, then `docker rm -f discord-gallery` and run it again.
+To update: `git pull`, rebuild, then `docker stop discord-gallery && docker rm discord-gallery` and run it again. `docker stop` sends SIGTERM so the bot shuts down cleanly; `docker rm -f` would kill it outright.
 
 ## Slash commands
 
