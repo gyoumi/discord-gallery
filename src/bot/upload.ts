@@ -15,7 +15,7 @@ import {
 } from '../core/uploads.js';
 import { forgetMessages } from '../core/integrity.js';
 import { getStorage, type Storage } from '../core/storage.js';
-import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
+import { clearAvatarEmoji, leastRecentEmojiUser, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { download } from '../media/download.js';
 import { prepareImage, Rejected, splitRepeats, type PreparedImage } from '../media/prepare.js';
@@ -315,6 +315,8 @@ export const uploadModals: ModalHandler[] = [submitUpload, submitNames];
 
 const EMOJI_DELETE_GRACE_MS = 10_000;
 const emojiRefreshes = new Map<string, Promise<void>>();
+/** Across users too, so a slot freed at the emoji cap is used by the refresh that freed it. */
+const oneEmojiRefreshAtATime = serial();
 
 /**
  * Makes the `u_<userId>` app emoji used to show who uploaded what. Runs after uploads, never while viewing, because
@@ -324,7 +326,7 @@ const emojiRefreshes = new Map<string, Promise<void>>();
 function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
   const running = emojiRefreshes.get(user.id);
   if (running) return running;
-  const refresh = replaceAvatarEmoji(client, user).finally(() => emojiRefreshes.delete(user.id));
+  const refresh = oneEmojiRefreshAtATime(() => replaceAvatarEmoji(client, user)).finally(() => emojiRefreshes.delete(user.id));
   emojiRefreshes.set(user.id, refresh);
   return refresh;
 }
@@ -348,9 +350,31 @@ async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
     await clearAvatarEmoji(db, user.id);
     await sleep(EMOJI_DELETE_GRACE_MS);
   }
-  for (const e of old.values()) await e.delete();
-  const emoji = await emojis.create({ attachment: png, name });
+  for (const e of old.values()) await e.delete().catch(ignoreUnknownEmoji);
+  const emoji = await emojis.create({ attachment: png, name }).catch(async (error) => {
+    if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.MaximumNumberOfEmojisReached)) throw error;
+    await evictAvatarEmoji(client, user.id);
+    return emojis.create({ attachment: png, name });
+  });
   await setAvatarEmoji(db, user.id, emoji.id, avatar);
+}
+
+/** An emoji's replacement and its removal at the cap can both delete it; the second finds it gone. */
+function ignoreUnknownEmoji(error: unknown): void {
+  if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownEmoji)) throw error;
+}
+
+/** Makes room at Discord's 2,000 app emoji cap by removing the emoji of whoever has gone longest without uploading. */
+async function evictAvatarEmoji(client: Client, exceptUserId: string): Promise<void> {
+  // Clearing claims the emoji: another uploader's refresh may pick the same one, and whoever loses picks again.
+  let oldest;
+  do {
+    oldest = await leastRecentEmojiUser(db, exceptUserId);
+    if (!oldest) throw new Error('App emoji cap reached, with no avatar emoji to remove');
+  } while (!(await clearAvatarEmoji(db, oldest.userId, oldest.emojiId)));
+  await sleep(EMOJI_DELETE_GRACE_MS);
+  await client.application!.emojis.delete(oldest.emojiId).catch(ignoreUnknownEmoji);
+  console.info(`Removed the avatar emoji of ${oldest.userId} to stay under the app emoji cap`);
 }
 
 /** Discord can finish content scanning after the message is sent, and reports it as an edit, in DMs and channels alike. */

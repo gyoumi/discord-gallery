@@ -1,7 +1,7 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, ne, sql } from 'drizzle-orm';
 import { ulid } from 'ulid';
 import type { Executor } from '../db/connect.js';
-import { galleries, users } from '../db/schema.js';
+import { galleries, images, users } from '../db/schema.js';
 
 export type Profile = { id: string; displayName: string; avatarHash: string | null };
 
@@ -28,9 +28,32 @@ export async function setAvatarEmoji(ex: Executor, userId: string, emojiId: stri
   await ex.update(users).set({ avatarEmojiId: emojiId, avatarEmojiHash: avatarKey(avatarHash) }).where(eq(users.id, userId));
 }
 
-/** Stops views from using the user's emoji, e.g. while it is replaced. `needsAvatarEmoji` is then true until a new one is set. */
-export async function clearAvatarEmoji(ex: Executor, userId: string) {
-  await ex.update(users).set({ avatarEmojiId: null }).where(eq(users.id, userId));
+/**
+ * Stops views from using the user's emoji, e.g. while it is replaced. `needsAvatarEmoji` is then true until a new one is
+ * set. With `emojiId`, only clears that emoji, so one made meanwhile is kept. Returns whether anything was cleared.
+ */
+export async function clearAvatarEmoji(ex: Executor, userId: string, emojiId?: string): Promise<boolean> {
+  const cleared = await ex
+    .update(users)
+    .set({ avatarEmojiId: null })
+    .where(and(eq(users.id, userId), emojiId ? eq(users.avatarEmojiId, emojiId) : undefined))
+    .returning({ id: users.id });
+  return cleared.length > 0;
+}
+
+/**
+ * The user, other than `exceptUserId`, whose emoji has gone longest without an upload from them: the one to remove
+ * when the app reaches Discord's emoji cap. Users who never uploaded come first.
+ */
+export async function leastRecentEmojiUser(ex: Executor, exceptUserId: string): Promise<{ userId: string; emojiId: string } | null> {
+  const lastUpload = sql`(select max(${images.createdAt}) from ${images} where ${images.uploaderId} = ${users.id})`;
+  const [row] = await ex
+    .select({ userId: users.id, emojiId: users.avatarEmojiId })
+    .from(users)
+    .where(and(isNotNull(users.avatarEmojiId), ne(users.id, exceptUserId)))
+    .orderBy(sql`${lastUpload} asc nulls first`, asc(users.id))
+    .limit(1);
+  return row ? { userId: row.userId, emojiId: row.emojiId! } : null;
 }
 
 /** Records the user's current name and avatar and makes sure their My uploads gallery exists. */

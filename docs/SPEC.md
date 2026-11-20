@@ -198,7 +198,7 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 ## 7. Background jobs (Postgres-backed queue, resumable)
 
 - **Delete everywhere.** Deleting one image is one API call, so it runs inline: mark the image `deleting` (hidden at once), then delete its storage message, or edit it to drop just this attachment when the message holds other live images, then delete the rows. If the call fails or is rate limited, a job retries it. Deletes never use bulk delete, so the 14-day bulk limit doesn't apply. Multi-image deletes ("delete my data", Phase 2 storage changes) queue one job per image, roughly 1 per second per channel.
-- **Avatar emoji.** At upload time, if the uploader's `avatar_hash` changed or they have no emoji, resize the avatar to 128×128 (under 256 KiB) and create an app emoji `u_<userId>`, deleting the old one. Emoji routes have strict rate limits, so emojis are never created during viewing. The cap is 2,000 app emojis; least-recently-used eviction comes in Phase 2.
+- **Avatar emoji.** At upload time, if the uploader's `avatar_hash` changed or they have no emoji, resize the avatar to 128×128 (under 256 KiB) and create an app emoji `u_<userId>`, deleting the old one. Emoji routes have strict rate limits, so emojis are never created during viewing. The cap is 2,000 app emojis: when creating one hits it, the emoji of the user who has gone longest without uploading is removed (views stop using it first, as when replacing one) and the create is retried.
 - **Display name refresh.** Update `users.display_name` and `avatar_hash` from any interaction by that user.
 
 ## 8. Limits to design around
@@ -268,7 +268,7 @@ Each step ends with something to try in Discord.
 | 3 | Integrity (§3.4): storage message, channel and server deletes | [PR #16](https://github.com/gyoumi/discord-gallery/pull/16) |
 | 4 | ~~Image details (right-click)~~ Skipped: gallery views and posts already have the "Image details…" menu, and `/image` finds photos by name | |
 | 5 | Add to gallery (right-click) | [PR #20](https://github.com/gyoumi/discord-gallery/pull/20) |
-| 6 | Avatar emoji least-recently-used eviction | |
+| 6 | Avatar emoji least-recently-used eviction | [PR #21](https://github.com/gyoumi/discord-gallery/pull/21) |
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.
