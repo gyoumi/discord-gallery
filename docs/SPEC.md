@@ -213,7 +213,7 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 | Select options | 25; label and description 100 chars each |
 | `custom_id` | 100 chars |
 | Interaction reply / token | 3 s / 15 min |
-| Upload size | Discord documents 20 MiB per file (since September 2026, higher in boosted servers) and 25 MiB per message, but accepted a 48.8 MB, 10-file bot message (20 Nov 2026). The bot allows 25 MiB per file and doesn't cap the total. Uploads are processed one at a time, since one can hold about 250 MiB until posted and the bot runs on 512 MB |
+| Upload size | Discord documents 20 MiB per file (since September 2026, higher in boosted servers) and 25 MiB per message, but accepted a 48.8 MB, 10-file bot message (20 Nov 2026). The bot allows 25 MiB per file (50 and 100 MiB in level 2 and 3 servers). Uploads are processed one at a time, and one holds at most 250 MiB until posted, since the bot runs on 512 MB; files past that total are refused, which only happens in boosted servers |
 | App emojis | 2,000 |
 
 ## 9. Phases

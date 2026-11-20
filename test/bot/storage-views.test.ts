@@ -2,7 +2,8 @@ import { ButtonStyle, ComponentType, PermissionFlagsBits, PermissionsBitField } 
 import { describe, expect, it } from 'vitest';
 import {
   BOT_CHANNEL_PERMISSIONS, BOT_CREATE_PERMISSIONS, channelNameFrom, confirmChannelView, createChannelForm,
-  defaultChannelName, missingPermissions, serverInstallUrl, serverSizeLimit, storageSetView, storageView,
+  DEFAULT_SIZE_LIMIT, defaultChannelName, missingPermissions, roomForNextFile, serverInstallUrl, serverSizeLimit,
+  storageSetView, storageView,
   USER_CHANNEL_PERMISSIONS,
 } from '../../src/bot/views/storage.js';
 
@@ -109,6 +110,14 @@ describe('storage rules', () => {
 
   it('sizes uploads by boost level', () => {
     expect([0, 1, 2, 3].map((t) => serverSizeLimit(t) / 1024 / 1024)).toEqual([25, 25, 50, 100]);
+  });
+
+  it('caps what one upload holds at ten default-size files', () => {
+    const MB = 1024 * 1024;
+    expect(roomForNextFile(9 * 25 * MB, DEFAULT_SIZE_LIMIT) / MB, 'tenth 25 MB file, unboosted').toBe(25);
+    expect(roomForNextFile(100 * MB, 100 * MB) / MB, 'second 100 MB file, level 3').toBe(100);
+    expect(roomForNextFile(200 * MB, 100 * MB) / MB, 'third 100 MB file, level 3').toBe(50);
+    expect(roomForNextFile(260 * MB, 100 * MB), 'past the cap').toBe(0);
   });
 
   it('names missing permissions, with Administrator covering everything', () => {

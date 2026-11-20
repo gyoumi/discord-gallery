@@ -61,6 +61,15 @@ export const DEFAULT_SIZE_LIMIT = 25 * MB;
 /** A server's per-file upload limit by boost level. Level 1 keeps the default. */
 export const serverSizeLimit = (premiumTier: number) => (premiumTier >= 3 ? 100 * MB : premiumTier === 2 ? 50 * MB : DEFAULT_SIZE_LIMIT);
 
+/**
+ * The most one upload holds in memory until it's posted: ten files at the default limit. The bot runs in 512 MB
+ * (SPEC §8), so boosted servers' larger files fit fewer per upload.
+ */
+export const MAX_UPLOAD_BYTES = 10 * DEFAULT_SIZE_LIMIT;
+
+/** How big the next file can be, given the bytes the upload already holds. */
+export const roomForNextFile = (held: number, sizeLimit: number) => Math.max(0, Math.min(sizeLimit, MAX_UPLOAD_BYTES - held));
+
 /** Labels of the `required` permissions that `perms` lacks. Administrator counts as having them all. */
 export const missingPermissions = (perms: Readonly<PermissionsBitField> | null, required: Record<string, bigint>) =>
   Object.entries(required).filter(([, bit]) => !perms?.has(bit)).map(([name]) => permissionLabel(name));

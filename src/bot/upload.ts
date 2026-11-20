@@ -27,7 +27,9 @@ import { plural } from './ui.js';
 import {
   formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary,
 } from './views/upload.js';
-import { DEFAULT_SIZE_LIMIT, placeKey, serverSizeLimit, shortPlace, type Place } from './views/storage.js';
+import {
+  DEFAULT_SIZE_LIMIT, MAX_UPLOAD_BYTES, placeKey, roomForNextFile, serverSizeLimit, shortPlace, type Place,
+} from './views/storage.js';
 
 const SCAN_FLAGS =
   AttachmentFlags.ContainsExplicitContent | AttachmentFlags.ContainsGoreContent | AttachmentFlags.ContainsSelfHarmContent;
@@ -87,19 +89,31 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
   const ready: Ready[] = [];
   const rejected: UploadSummary['rejected'] = [];
   const tooBig = (bytes: number) => `${formatSize(bytes)}, over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`;
+  const overTotal = `over the ${formatSize(MAX_UPLOAD_BYTES)} total for one upload; upload it separately`;
+  let held = 0;
   for (const source of files) {
     if (source.size !== undefined && source.size > sizeLimit) {
       console.info('Upload over the size limit', { reported: source.size, limit: sizeLimit, type: source.contentType });
       rejected.push({ filename: source.name, reason: tooBig(source.size) });
       continue;
     }
+    const room = roomForNextFile(held, sizeLimit);
+    if (room === 0 || (source.size !== undefined && source.size > room)) {
+      rejected.push({ filename: source.name, reason: overTotal });
+      continue;
+    }
     try {
-      const original = await download(source.url, sizeLimit, `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`);
+      const original = await download(source.url, room, room < sizeLimit ? overTotal : `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`);
       const prepared = await prepareImage(original, { maxBytes: sizeLimit });
       if (prepared.data.length > sizeLimit) {
         console.info('Upload over the size limit after cleaning', { original: original.length, stored: prepared.data.length, limit: sizeLimit });
         rejected.push({ filename: source.name, reason: tooBig(prepared.data.length) });
-      } else ready.push({ id: newImageId(), source, prepared });
+      } else if (prepared.data.length > room) {
+        rejected.push({ filename: source.name, reason: overTotal });
+      } else {
+        held += prepared.data.length;
+        ready.push({ id: newImageId(), source, prepared });
+      }
     } catch (error) {
       if (!(error instanceof Rejected)) console.error('Preparing upload failed', source.name, error);
       rejected.push({ filename: source.name, reason: error instanceof Rejected ? error.message : "couldn't be processed" });
@@ -202,15 +216,20 @@ export async function storeUpload(interaction: ModalSubmitInteraction, { files, 
     if (Date.now() - interaction.createdTimestamp > MAX_QUEUE_WAIT_MS) {
       deny('The bot was busy with other uploads for too long, so nothing was uploaded. Try again.');
     }
-    const dest = await destination(interaction);
-    if (placeKey(dest.place) !== shown) {
-      deny(`Your storage changed to ${shortPlace(dest.place)} after this form opened, so nothing was uploaded. ${again} to save there.`);
-    }
-    const { ready, rejected } = await prepareAll(files, dest);
+    const unchangedDestination = async () => {
+      const dest = await destination(interaction);
+      if (placeKey(dest.place) !== shown) {
+        deny(`Your storage changed to ${shortPlace(dest.place)} after this form opened, so nothing was uploaded. ${again} to save there.`);
+      }
+      return dest;
+    };
+    const { ready, rejected } = await prepareAll(files, await unchangedDestination());
     if (!ready.length) {
       await interaction.editReply(nothingUploadedView(rejected));
       return;
     }
+    // Preparing can take minutes, and the storage may have been changed meanwhile.
+    const dest = await unchangedDestination();
 
     const message = await postToStorage(interaction.client, user, dest, ready);
     const stored = new Map(message.attachments.map((a) => [a.name, a]));
