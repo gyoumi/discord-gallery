@@ -1,0 +1,8 @@
+node_modules
+.env
+.git
+.worktrees
+docs
+test
+*.log
+.github
