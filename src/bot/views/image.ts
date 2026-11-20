@@ -113,7 +113,7 @@ export function deleteConfirmView(galleryId: string, e: Entry, galleryCount: num
   const where = galleryCount > 1 ? `all ${plural(galleryCount, 'gallery', 'galleries')} it's in` : 'My uploads';
   return view(
     container(
-      text(`## Delete ${safe(e.name)} everywhere?\nIt's removed from ${where}, and the file is deleted from your DMs. This can't be undone.`),
+      text(`## Delete ${safe(e.name)} everywhere?\nIt's removed from ${where}, and its stored file is deleted. This can't be undone.`),
       row(
         button(ids.confirmDelete(galleryId, e.imageId), 'Delete everywhere', ButtonStyle.Danger),
         button(ids.view(galleryId, e.imageId), 'Cancel'),

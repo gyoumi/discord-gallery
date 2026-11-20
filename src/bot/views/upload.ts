@@ -5,6 +5,7 @@ import {
 import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
 import type { BatchImage, NamedImage } from '../../core/uploads.js';
 import { button, container, GRID_ORDER, plural, row, safe, text, view, type View } from '../ui.js';
+import { describePlace, placeKey, shortPlace, type Place } from './storage.js';
 
 export const ids = {
   form: 'up',
@@ -27,12 +28,13 @@ export function uploadForm(
   targets: { id: string; name: string }[],
   preselect: string | null,
   sizeLimit: number,
+  place: Place,
 ): APIModalInteractionResponseCallbackData {
   return {
-    custom_id: ids.form,
+    custom_id: `${ids.form}:${placeKey(place)}`,
     title: 'Upload images',
     components: [
-      { type: ComponentType.TextDisplay, content: `-# Saving to: your DMs with the bot · up to ${formatSize(sizeLimit)} per file` },
+      { type: ComponentType.TextDisplay, content: `-# Saving to: ${describePlace(place)} · up to ${formatSize(sizeLimit)} per file · change with /storage` },
       {
         type: ComponentType.Label,
         label: 'Images',
@@ -75,6 +77,7 @@ export function uploadForm(
 
 export type UploadSummary = {
   messageId: string;
+  place: Place;
   /** Global names in upload order, with each stored file's URL for the preview strip. */
   images: { name: string; url: string }[];
   galleries: string[];
@@ -111,7 +114,7 @@ const listed = (galleries: string[], max = 3) => {
 export function uploadResultView(s: UploadSummary): View {
   const where = listed(['My uploads', ...s.galleries], 4);
   const parts: APIComponentInContainer[] = [
-    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to your DMs · in ${where}\n${GRID_ORDER}`),
+    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to ${shortPlace(s.place)} · in ${where}\n${GRID_ORDER}`),
     {
       type: ComponentType.MediaGallery,
       items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`) })),

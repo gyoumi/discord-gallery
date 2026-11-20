@@ -26,7 +26,7 @@ Status: Phase 1 done and deployed, 20 Nov 2026. UI mockups: [gallery-mockups.htm
 
 Each person has one storage location, set once and changeable any time. Uploads never ask where to store; the upload form shows a line like "Saving to: your DMs · change with `/storage`". Galleries only reference images, so a gallery can mix images stored in different places. Changing storage only affects new uploads.
 
-Phase 1 stores everything in the uploader's DM with the bot. `/storage` and the server channel option come in Phase 2.
+Phase 1 stores everything in the uploader's DM with the bot. Phase 2 adds `/storage` and the server channel option.
 
 | Choice | Setup | Notes |
 |---|---|---|
@@ -192,7 +192,7 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 - If the server blocks external apps from posting publicly, Discord shows the post only to the poster; a private follow-up explains why and suggests a DM or group chat.
 
 ### Phase 2 additions
-- **`/storage`:** shows the current location. Buttons: **Use my DMs** · **Use a server channel** (pick a server, then an existing channel or "create one for me").
+- **`/storage`:** shows the current location, and **Use my DMs** when it's a channel. A channel is picked by running `/storage` in its server, because a bot can't list a user's servers: there it offers a channel picker (text channels), checks the bot's and the user's permissions, then asks for confirmation, warning that everyone who can see the channel will see new uploads. In a server without the bot it links to adding the bot to that server (View Channel, Send Messages, Attach Files, Read Message History); in DMs it says to run it in the server. The channel is checked again before each upload, since access can change. "Create one for me" comes in Phase 2 step 2.
 - **Image details (right-click):** on a gallery message, replies with the "Image details…" picker for that page. On a storage message, opens `/image` directly, or a picker if the message holds several images.
 - **Add to gallery (right-click):** on any message with images, copies them into your storage, then runs the naming step for the chosen galleries.
 
@@ -260,7 +260,16 @@ Each step ends with something to try in Discord.
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | [PR #9](https://github.com/gyoumi/discord-gallery/pull/9) |
 
 ### Phase 2: Storage options and integrity
-`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
+`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction. Step PRs target the `phase-2` branch, which merges into `main` when the phase is done.
+
+| Step | Scope | Status |
+|---|---|---|
+| 1 | `/storage` with an existing server channel: picker, permission checks, install link, uploads posted there with the server's boost-level size limit, scan flags from server channels | [PR #12](https://github.com/gyoumi/discord-gallery/pull/12) |
+| 2 | `/storage` "create one for me": a private `#gallery-<username>` channel | |
+| 3 | Integrity (§3.4): storage message, channel and server deletes | |
+| 4 | Image details (right-click) | |
+| 5 | Add to gallery (right-click) | |
+| 6 | Avatar emoji least-recently-used eviction | |
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.

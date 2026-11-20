@@ -12,27 +12,38 @@ import {
   nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets,
   type PostedImage,
 } from '../core/uploads.js';
+import { getStorage, type Storage } from '../core/storage.js';
 import { clearAvatarEmoji, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { refreshPostsShowing } from './posts.js';
+import { checkStorageChannel, placeOf } from './storage.js';
 import { plural } from './ui.js';
 import {
   formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary,
 } from './views/upload.js';
-
-/**
- * Discord's default upload limit, which applies to the bot's DMs (pending confirmation, SPEC §9). The limit in an
- * interaction describes the channel it came from, which may be a boosted server, so it's only used in the bot's DM.
- */
-const DEFAULT_SIZE_LIMIT = 10 * 1024 * 1024;
+import { DEFAULT_SIZE_LIMIT, placeKey, serverSizeLimit, shortPlace, type Place } from './views/storage.js';
 
 const SCAN_FLAGS =
   AttachmentFlags.ContainsExplicitContent | AttachmentFlags.ContainsGoreContent | AttachmentFlags.ContainsSelfHarmContent;
 
-const storageSizeLimit = (interaction: { context: InteractionContextType | null; attachmentSizeLimit: number }) =>
-  interaction.context === InteractionContextType.BotDM ? interaction.attachmentSizeLimit : DEFAULT_SIZE_LIMIT;
+type Destination = { storage: Storage; place: Place; sizeLimit: number };
+
+/**
+ * Where the user's uploads go and the largest file that fits there. The limit in an interaction describes the channel
+ * it came from, so it's only used for DM storage when run in the bot's DM; a server's comes from its boost level.
+ */
+async function destination(interaction: ChatInputCommandInteraction | MessageComponentInteraction | ModalSubmitInteraction): Promise<Destination> {
+  const storage = await getStorage(db, interaction.user.id);
+  const sizeLimit =
+    storage.kind === 'channel'
+      ? serverSizeLimit(interaction.client.guilds.cache.get(storage.guildId)?.premiumTier ?? 0)
+      : interaction.context === InteractionContextType.BotDM
+        ? interaction.attachmentSizeLimit
+        : DEFAULT_SIZE_LIMIT;
+  return { storage, place: placeOf(interaction.client, storage), sizeLimit };
+}
 
 export const upload: Command = {
   data: command('upload', 'Upload images to My uploads and your galleries').addStringOption((o) =>
@@ -57,8 +68,8 @@ export async function openUploadForm(
     const access = await getAccess(db, userId, preselect);
     if (access?.gallery.kind === 'shared' && can.upload(access)) targets = [access.gallery, ...targets.slice(0, 24)];
   }
-  console.info(`/upload in context ${interaction.context}: attachment_size_limit ${interaction.attachmentSizeLimit}`);
-  await interaction.showModal(uploadForm(targets, preselect, storageSizeLimit(interaction)));
+  const { place, sizeLimit } = await destination(interaction);
+  await interaction.showModal(uploadForm(targets, preselect, sizeLimit, place));
 }
 
 async function download(url: string): Promise<Buffer> {
@@ -69,10 +80,10 @@ async function download(url: string): Promise<Buffer> {
 
 type Ready = { id: string; source: Attachment; prepared: PreparedImage };
 
-async function prepareAll(files: Attachment[], sizeLimit: number) {
+async function prepareAll(files: Attachment[], { place, sizeLimit }: Destination) {
   const ready: Ready[] = [];
   const rejected: UploadSummary['rejected'] = [];
-  const tooBig = `over the ${formatSize(sizeLimit)} limit for your DMs`;
+  const tooBig = `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`;
   for (const source of files) {
     if (source.size > sizeLimit) {
       rejected.push({ filename: source.name, reason: tooBig });
@@ -98,23 +109,34 @@ export const storageNote = (uploaderId: string, count: number) =>
   `-# ${plural(count, 'image')} uploaded with /upload\n\n` +
   `-# This hidden tag lets the bot rebuild your galleries if its database is lost: ||gimg:v1 u=${uploaderId}||`;
 
-async function postToDm(user: User, ready: Ready[]): Promise<Message> {
+const CHANGE_STORAGE = 'Pick another place with `/storage`, then try again.';
+
+/** Posts the files to the user's storage. A channel is re-checked first: access can change after it was chosen. */
+async function postToStorage(client: Client, user: User, { storage, place }: Destination, ready: Ready[]): Promise<Message> {
+  const payload = {
+    content: storageNote(user.id, ready.length),
+    files: ready.map((r) => ({ attachment: r.prepared.data, name: `${r.id}.${r.prepared.ext}` })),
+    flags: MessageFlags.SuppressNotifications,
+    allowedMentions: { parse: [] },
+  } as const;
   try {
-    const dm = await user.createDM();
-    return await dm.send({
-      content: storageNote(user.id, ready.length),
-      files: ready.map((r) => ({ attachment: r.prepared.data, name: `${r.id}.${r.prepared.ext}` })),
-      flags: MessageFlags.SuppressNotifications,
-      allowedMentions: { parse: [] },
-    });
+    if (storage.kind === 'dm') return await (await user.createDM()).send(payload);
+    const check = await checkStorageChannel(client, storage.channelId, user.id);
+    if (!check.ok) deny(`${check.reason} ${CHANGE_STORAGE}`);
+    const channel = await client.channels.fetch(storage.channelId);
+    if (!channel?.isSendable()) deny(`The bot can't post in <#${storage.channelId}>. ${CHANGE_STORAGE}`);
+    return await channel.send(payload);
   } catch (error) {
     if (error instanceof DiscordAPIError) {
       if (error.code === RESTJSONErrorCodes.CannotSendMessagesToThisUser ||
           error.code === RESTJSONErrorCodes.CannotSendMessagesToThisUserDueToHavingNoMutualGuilds) {
         deny("I can't send you DMs, which is where your uploads are stored. Allow DMs from this app, or share a server with it, then try again.");
       }
+      if (error.code === RESTJSONErrorCodes.MissingAccess || error.code === RESTJSONErrorCodes.MissingPermissions) {
+        deny(`The bot can't post in ${shortPlace(place)} anymore. ${CHANGE_STORAGE}`);
+      }
       if (error.code === RESTJSONErrorCodes.RequestEntityTooLarge || error.status === 413) {
-        deny('Those files are too large for your DMs. Try fewer or smaller files.');
+        deny(`Those files are too large for ${shortPlace(place)}. Try fewer or smaller files.`);
       }
     }
     throw error;
@@ -126,18 +148,22 @@ const selectValues = (interaction: ModalSubmitInteraction, id: string) =>
 
 const submitUpload: ModalHandler = {
   prefix: ids.form,
-  async run(interaction) {
+  async run(interaction, [shown = 'dm']) {
     const { user } = interaction;
     const galleryIds = selectValues(interaction, ids.galleries);
     const accesses = await requireUploadTargets(db, user.id, galleryIds);
     const files = [...interaction.fields.getUploadedFiles(ids.files, true).values()];
-    const { ready, rejected } = await prepareAll(files, storageSizeLimit(interaction));
+    const dest = await destination(interaction);
+    if (placeKey(dest.place) !== shown) {
+      deny(`Your storage changed to ${shortPlace(dest.place)} after this form opened, so nothing was uploaded. Run \`/upload\` again to save there.`);
+    }
+    const { ready, rejected } = await prepareAll(files, dest);
     if (!ready.length) {
       await interaction.editReply(nothingUploadedView(rejected));
       return;
     }
 
-    const message = await postToDm(user, ready);
+    const message = await postToStorage(interaction.client, user, dest, ready);
     const stored = new Map(message.attachments.map((a) => [a.name, a]));
     const images: PostedImage[] = ready.map((r) => {
       const filename = `${r.id}.${r.prepared.ext}`;
@@ -167,7 +193,7 @@ const submitUpload: ModalHandler = {
       recorded = await recordUpload(db, {
         uploaderId: user.id,
         storageChannelId: message.channelId,
-        storageGuildId: null,
+        storageGuildId: dest.storage.kind === 'channel' ? dest.storage.guildId : null,
         messageId: message.id,
         images,
         galleryIds: accesses.map((a) => a.gallery.id),
@@ -188,6 +214,7 @@ const submitUpload: ModalHandler = {
     await interaction.editReply(
       uploadResultView({
         messageId: message.id,
+        place: dest.place,
         images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]! })),
         galleries: recorded.galleries.map((g) => g.name),
         differs: recorded.galleries.flatMap((g) =>
@@ -272,9 +299,9 @@ async function replaceAvatarEmoji(client: Client, user: User): Promise<void> {
   await setAvatarEmoji(db, user.id, emoji.id, avatar);
 }
 
-/** Discord can finish content scanning after the message is sent, and reports it as an edit. */
+/** Discord can finish content scanning after the message is sent, and reports it as an edit, in DMs and channels alike. */
 export async function onStorageMessageUpdate(message: Message | PartialMessage): Promise<void> {
-  if (!message.channel.isDMBased() || !message.attachments.size) return;
+  if (!message.attachments.size || (message.author && message.author.id !== message.client.user.id)) return;
   const flagged = await updateScanFlags(
     db,
     { channelId: message.channelId, messageId: message.id },
