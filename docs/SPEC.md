@@ -259,7 +259,7 @@ Each step ends with something to try in Discord.
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | [PR #9](https://github.com/gyoumi/discord-gallery/pull/9) |
 
 ### Phase 2: Storage options and integrity
-`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), the Add to gallery right-click command, avatar emoji eviction. Step PRs target the `phase-2` branch, which merges into `main` when the phase is done.
+`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), the Add to gallery right-click command, avatar emoji eviction. Step PRs targeted the `phase-2` branch, which merged into `main` with [PR #22](https://github.com/gyoumi/discord-gallery/pull/22) (20 Nov 2026). Review there also capped one upload at 250 MiB in total (§8).
 
 | Step | Scope | Status |
 |---|---|---|
@@ -272,6 +272,15 @@ Each step ends with something to try in Discord.
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.
+
+Not started. Open questions, each with the recommendation first:
+
+1. **Production app:** PhotoGallery (Fly) is already separate from PhotoGallery-dev (local), so what's left is turning on Public Bot and adding the terms and privacy links in the Developer Portal.
+2. **Order:** "delete my data" first, then the terms and privacy pages, so the policy can describe deletion as built.
+3. **What "delete my data" removes:** everything tied to the user. Their images leave every gallery, other people's included, and their storage messages are deleted through the job queue (§7). Galleries they own are deleted, while members keep their own images in My uploads. Memberships, invites, posts, the avatar emoji, and the private storage channel the bot created for them go too. Alternative: forget the user in the database only, which leaves bot-posted files in DMs the user can't clear.
+4. **Confirmation:** a danger button under a count, such as "132 images, 3 galleries (1 shared with 4 people)". Alternative: a form where the user types "delete".
+5. **Command name:** `/delete-my-data`. Alternative: `/data delete`, leaving room for an export.
+6. **Where the pages live:** GitHub Pages from a small public repo, since this repo is private. Alternatives: a public Notion or Google Doc, or pages served by the bot, which would add a web server. The policy needs an operator name and contact email.
 
 ### Later
 "Date taken" sort and a location tag/filter using `taken_at` and `gps_*` (city names from an offline dataset such as GeoNames, so coordinates never go to a third party); video (poster frames via ffmpeg); custom reordering using `position`; ownership transfer; self-hosted Docker image.
