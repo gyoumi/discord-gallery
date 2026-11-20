@@ -121,3 +121,20 @@ export async function uploadsGalleryId(ex: Executor, userId: string): Promise<st
 /** Shared galleries the user can add this image to: ones they're in that don't hold it yet, most recently used first. */
 export const addTargets = (ex: Executor, userId: string, imageId: string) =>
   uploadTargets(ex, userId, '', 25, imageId);
+
+/** The user's own images stored in a message, in upload order. Empty for anyone else's message or one not in the index. */
+export async function ownStoredImages(ex: Executor, userId: string, channelId: string, messageId: string): Promise<string[]> {
+  const rows = await ex
+    .select({ id: images.id })
+    .from(images)
+    .where(
+      and(
+        eq(images.uploaderId, userId),
+        eq(images.storageChannelId, channelId),
+        eq(images.messageId, messageId),
+        eq(images.status, 'ok'),
+      ),
+    )
+    .orderBy(images.id);
+  return rows.map((r) => r.id);
+}

@@ -79,7 +79,7 @@ const imageAction: ComponentHandler = {
     } else if (action === 'dx') {
       const entry = await galleryEntry(db, galleryId, imageId);
       const { queued } = await deleteEverywhere(rest, userId, imageId);
-      const later = queued ? "\n-# It's hidden everywhere now; the file will be removed from your DMs shortly." : '';
+      const later = queued ? "\n-# It's hidden everywhere now; the stored file will be removed shortly." : '';
       await interaction.editReply(doneView(`Deleted **${safe(entry.name)}** everywhere.${later}`));
     }
   },

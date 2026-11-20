@@ -26,7 +26,7 @@ Status: Phase 1 done and deployed, 20 Nov 2026. UI mockups: [gallery-mockups.htm
 
 Each person has one storage location, set once and changeable any time. Uploads never ask where to store; the upload form shows a line like "Saving to: your DMs · change with `/storage`". Galleries only reference images, so a gallery can mix images stored in different places. Changing storage only affects new uploads.
 
-Phase 1 stores everything in the uploader's DM with the bot. `/storage` and the server channel option come in Phase 2.
+Phase 1 stores everything in the uploader's DM with the bot. Phase 2 adds `/storage` and the server channel option.
 
 | Choice | Setup | Notes |
 |---|---|---|
@@ -56,7 +56,7 @@ Phase 1 stores everything in the uploader's DM with the bot. `/storage` and the 
 
 ### 3.4 Integrity (Phase 2)
 
-On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage channel, or when the bot leaves a storage server: delete the affected `images` rows and their `gallery_images` rows silently. Matching "bot left server" uses `images.storage_guild_id`, because a user's current storage may have moved. discord.js only emits these events for uncached messages and DM channels with the `Message` and `Channel` partials enabled. Deletes that happen while the bot is offline are missed (accepted).
+On `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` or `CHANNEL_DELETE` in a storage channel, or when the bot leaves a storage server: delete the affected `images` rows, their `gallery_images` rows and any queued file removals silently. Matching "bot left server" uses `images.storage_guild_id`, because a user's current storage may have moved. Users whose current storage was that channel or server go back to DMs, so `/storage` and `/upload` never point at a channel that's gone. Server channels are always cached, so their deletes arrive even for uncached messages (`Message` partial). DMs need no handling: only the bot can delete its own DM messages, and it removes their rows itself. Deletes that happen while the bot is offline are missed (accepted).
 
 ## 4. Data model
 
@@ -192,14 +192,13 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 - If the server blocks external apps from posting publicly, Discord shows the post only to the poster; a private follow-up explains why and suggests a DM or group chat.
 
 ### Phase 2 additions
-- **`/storage`:** shows the current location. Buttons: **Use my DMs** · **Use a server channel** (pick a server, then an existing channel or "create one for me").
-- **Image details (right-click):** on a gallery message, replies with the "Image details…" picker for that page. On a storage message, opens `/image` directly, or a picker if the message holds several images.
-- **Add to gallery (right-click):** on any message with images, copies them into your storage, then runs the naming step for the chosen galleries.
+- **`/storage`:** shows the current location, and **Use my DMs** when it's a channel. A channel is picked by running `/storage` in its server, because a bot can't list a user's servers: there it offers a channel picker (text channels), checks the bot's and the user's permissions, then asks for confirmation, warning that everyone who can see the channel will see new uploads. In a server without the bot it links to adding the bot to that server (View Channel, Send Messages, Attach Files, Read Message History); in DMs it says to run it in the server. The channel is checked again before each upload, since access can change. **Create a private channel for me** opens a form with the channel name (prefilled `gallery-<username>`, editable) and a note that server admins can see it too. Submitting creates it with `@everyone` denied View Channel and the bot and user allowed in, and makes it the user's storage at once. It needs Manage Channels and Manage Roles for the bot, asked for only then through a re-add link rather than on every install, and Manage Channels for the user. There's at most one created channel per user per server, found by the user mention in its topic: once it exists the button becomes **Use #name again** (or disappears while it's the storage). After choosing or creating a channel, `/storage` shows the result with **Change storage** and **Use my DMs** instead of the picker. Switching away leaves the channel in place.
+- **Add to gallery (right-click):** in a message's Apps menu (right-click, or long-press on mobile), anywhere the app can be used. On a message holding the user's own stored images, a form picks one gallery and adds them as they are, with no copy, followed by `/add`'s naming buttons. Any other message's images are copied into the user's storage like an upload: attached image files first, then images shown from links (an embed's image, or else its thumbnail), at most 10. The form has the gallery list and a caption prefilled "From <author>" (empty for the user's own messages); the upload result and naming step follow, and it runs in the upload queue. The images are remembered between the right-click and the form for 30 minutes, since the bot may not be able to read the message again; a restart in between means right-clicking again.
 
 ## 7. Background jobs (Postgres-backed queue, resumable)
 
 - **Delete everywhere.** Deleting one image is one API call, so it runs inline: mark the image `deleting` (hidden at once), then delete its storage message, or edit it to drop just this attachment when the message holds other live images, then delete the rows. If the call fails or is rate limited, a job retries it. Deletes never use bulk delete, so the 14-day bulk limit doesn't apply. Multi-image deletes ("delete my data", Phase 2 storage changes) queue one job per image, roughly 1 per second per channel.
-- **Avatar emoji.** At upload time, if the uploader's `avatar_hash` changed or they have no emoji, resize the avatar to 128×128 (under 256 KiB) and create an app emoji `u_<userId>`, deleting the old one. Emoji routes have strict rate limits, so emojis are never created during viewing. The cap is 2,000 app emojis; least-recently-used eviction comes in Phase 2.
+- **Avatar emoji.** At upload time, if the uploader's `avatar_hash` changed or they have no emoji, resize the avatar to 128×128 (under 256 KiB) and create an app emoji `u_<userId>`, deleting the old one. Emoji routes have strict rate limits, so emojis are never created during viewing. The cap is 2,000 app emojis: when creating one hits it, the emoji of the user who has gone longest without uploading is removed (views stop using it first, as when replacing one) and the create is retried.
 - **Display name refresh.** Update `users.display_name` and `avatar_hash` from any interaction by that user.
 
 ## 8. Limits to design around
@@ -214,7 +213,7 @@ A **Post here** button on the gallery view and on `/image`, available to any mem
 | Select options | 25; label and description 100 chars each |
 | `custom_id` | 100 chars |
 | Interaction reply / token | 3 s / 15 min |
-| Upload size | Discord documents 20 MiB per file (since September 2026, higher in boosted servers) and 25 MiB per message, but accepted a 48.8 MB, 10-file bot message (20 Nov 2026). The bot allows 25 MiB per file and doesn't cap the total. Uploads are processed one at a time, since one can hold about 250 MiB until posted and the bot runs on 512 MB |
+| Upload size | Discord documents 20 MiB per file (since September 2026, higher in boosted servers) and 25 MiB per message, but accepted a 48.8 MB, 10-file bot message (20 Nov 2026). The bot allows 25 MiB per file (50 and 100 MiB in level 2 and 3 servers). Uploads are processed one at a time, and one holds at most 250 MiB until posted, since the bot runs on 512 MB; files past that total are refused, which only happens in boosted servers |
 | App emojis | 2,000 |
 
 ## 9. Phases
@@ -260,7 +259,16 @@ Each step ends with something to try in Discord.
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | [PR #9](https://github.com/gyoumi/discord-gallery/pull/9) |
 
 ### Phase 2: Storage options and integrity
-`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), both right-click commands, avatar emoji eviction.
+`/storage` with the server channel option and its permission checks, delete reconciliation (§3.4), the Add to gallery right-click command, avatar emoji eviction. Step PRs target the `phase-2` branch, which merges into `main` when the phase is done.
+
+| Step | Scope | Status |
+|---|---|---|
+| 1 | `/storage` with an existing server channel: picker, permission checks, install link, uploads posted there with the server's boost-level size limit, scan flags from server channels | [PR #12](https://github.com/gyoumi/discord-gallery/pull/12) |
+| 2 | `/storage` "create one for me": a private channel, `#gallery-<username>` unless renamed in the form | [PR #15](https://github.com/gyoumi/discord-gallery/pull/15) |
+| 3 | Integrity (§3.4): storage message, channel and server deletes | [PR #16](https://github.com/gyoumi/discord-gallery/pull/16) |
+| 4 | ~~Image details (right-click)~~ Skipped: gallery views and posts already have the "Image details…" menu, and `/image` finds photos by name | |
+| 5 | Add to gallery (right-click) | [PR #20](https://github.com/gyoumi/discord-gallery/pull/20) |
+| 6 | Avatar emoji least-recently-used eviction | [PR #21](https://github.com/gyoumi/discord-gallery/pull/21) |
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.

@@ -82,7 +82,7 @@ describe('deleteEverywhere', () => {
     const results = await Promise.all([first, deleteEverywhere(discord.rest, max.id, ids[1]!)]);
     expect(results).toEqual([{ queued: false }, { queued: false }]);
     expect(discord.message).toMatchObject({ exists: true, attachments: [attachments[2]] });
-    expect(discord.message.content).toMatch(/^-# 1 image uploaded with \/upload\n\n.*\|\|gimg:v1 u=max-id\|\|$/);
+    expect(discord.message.content).toMatch(/^-# 1 image stored for your galleries\n\n.*\|\|gimg:v1 u=max-id\|\|$/);
     expect(await remaining()).toEqual([ids[2]]);
     expect(await queued()).toEqual([]);
   });

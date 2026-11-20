@@ -11,25 +11,6 @@ export type PreparedImage = {
   meta: PhotoMetadata;
 };
 
-/**
- * Splits off items whose hash repeats an earlier one, keeping the first of each. Some phone pickers (Google Photos
- * collections on Android) send one photo several times when several were picked.
- */
-export function splitRepeats<T>(items: T[], hash: (item: T) => string) {
-  const first = new Map<string, T>();
-  const unique: T[] = [];
-  const repeats: { item: T; first: T }[] = [];
-  for (const item of items) {
-    const seen = first.get(hash(item));
-    if (seen) repeats.push({ item, first: seen });
-    else {
-      first.set(hash(item), item);
-      unique.push(item);
-    }
-  }
-  return { unique, repeats };
-}
-
 /** A file we won't post. The message is shown to the uploader. */
 export class Rejected extends Error {}
 

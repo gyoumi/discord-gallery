@@ -5,6 +5,7 @@ import {
 import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
 import type { BatchImage, NamedImage } from '../../core/uploads.js';
 import { button, container, GRID_ORDER, plural, row, safe, text, view, type View } from '../ui.js';
+import { describePlace, placeKey, shortPlace, type Place } from './storage.js';
 
 export const ids = {
   form: 'up',
@@ -27,54 +28,63 @@ export function uploadForm(
   targets: { id: string; name: string }[],
   preselect: string | null,
   sizeLimit: number,
+  place: Place,
 ): APIModalInteractionResponseCallbackData {
   return {
-    custom_id: ids.form,
+    custom_id: `${ids.form}:${placeKey(place)}`,
     title: 'Upload images',
     components: [
-      { type: ComponentType.TextDisplay, content: `-# Saving to: your DMs with the bot · up to ${formatSize(sizeLimit)} per file` },
+      { type: ComponentType.TextDisplay, content: `-# Saving to: ${describePlace(place)} · up to ${formatSize(sizeLimit)} per file · change with /storage` },
       {
         type: ComponentType.Label,
         label: 'Images',
         description: 'Up to 10. Original quality; private metadata like location is removed.',
         component: { type: ComponentType.FileUpload, custom_id: ids.files, min_values: 1, max_values: 10, file_types: ['image'] },
       },
-      ...(targets.length
-        ? [
-            {
-              type: ComponentType.Label as const,
-              label: 'Also add to',
-              description: 'Your My uploads always gets them.',
-              component: {
-                type: ComponentType.StringSelect as const,
-                custom_id: ids.galleries,
-                placeholder: 'Pick galleries (optional)',
-                required: false,
-                min_values: 0,
-                max_values: targets.length,
-                options: targets.map((t) => ({ label: label(t.name), value: t.id, default: t.id === preselect })),
-              },
-            },
-          ]
-        : []),
-      {
-        type: ComponentType.Label,
-        label: 'Caption',
-        description: 'Optional. Added to every image in this upload.',
-        component: {
-          type: ComponentType.TextInput,
-          custom_id: ids.caption,
-          style: TextInputStyle.Paragraph,
-          required: false,
-          max_length: CAPTION_MAX,
-        },
-      },
+      ...galleriesField(targets, preselect),
+      captionField(),
     ],
   };
 }
 
+/** The optional "Also add to" gallery list, left out when the user isn't in any shared gallery. */
+export const galleriesField = (targets: { id: string; name: string }[], preselect: string | null = null) =>
+  targets.length
+    ? [
+        {
+          type: ComponentType.Label as const,
+          label: 'Also add to',
+          description: 'Your My uploads always gets them.',
+          component: {
+            type: ComponentType.StringSelect as const,
+            custom_id: ids.galleries,
+            placeholder: 'Pick galleries (optional)',
+            required: false,
+            min_values: 0,
+            max_values: targets.length,
+            options: targets.map((t) => ({ label: label(t.name), value: t.id, default: t.id === preselect })),
+          },
+        },
+      ]
+    : [];
+
+export const captionField = (value?: string) => ({
+  type: ComponentType.Label as const,
+  label: 'Caption',
+  description: 'Optional. Added to every image in this upload.',
+  component: {
+    type: ComponentType.TextInput as const,
+    custom_id: ids.caption,
+    style: TextInputStyle.Paragraph,
+    required: false,
+    max_length: CAPTION_MAX,
+    ...(value ? { value: value.slice(0, CAPTION_MAX) } : {}),
+  },
+});
+
 export type UploadSummary = {
   messageId: string;
+  place: Place;
   /** Global names in upload order, with each stored file's URL for the preview strip. */
   images: { name: string; url: string }[];
   galleries: string[];
@@ -119,7 +129,7 @@ const listed = (galleries: string[], max = 3) => {
 export function uploadResultView(s: UploadSummary): View {
   const where = listed(['My uploads', ...s.galleries], 4);
   const parts: APIComponentInContainer[] = [
-    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to your DMs · in ${where}\n${GRID_ORDER}`),
+    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to ${shortPlace(s.place)} · in ${where}\n${GRID_ORDER}`),
     {
       type: ComponentType.MediaGallery,
       items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`) })),

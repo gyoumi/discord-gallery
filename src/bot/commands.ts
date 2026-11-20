@@ -3,10 +3,12 @@ import { add, addComponents, addModals } from './add.js';
 import { can } from '../core/permissions.js';
 import { db, sql } from '../db/client.js';
 import { browseComponents, browseModals, renderGallery } from './browse.js';
-import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { command, type Command, type ComponentHandler, type MessageCommand, type ModalHandler } from './handlers.js';
 import { image, imageComponents, imageModals } from './image.js';
 import { postComponents } from './posts.js';
+import { saveModals, saveToGallery } from './save.js';
 import { sharingCommands, sharingComponents, sharingModals } from './sharing.js';
+import { storage, storageComponents, storageModals } from './storage.js';
 import { safe } from './ui.js';
 import { upload, uploadComponents, uploadModals } from './upload.js';
 import { galleryListView, ids } from './views/galleries.js';
@@ -39,7 +41,8 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, create, galleries, upload, image, add, ...sharingCommands];
+export const commands: Command[] = [ping, create, galleries, upload, image, add, storage, ...sharingCommands];
+export const messageCommands: MessageCommand[] = [saveToGallery];
 
 const openGallery: ComponentHandler = {
   prefix: 'gl',
@@ -53,6 +56,6 @@ const openGallery: ComponentHandler = {
 
 export const components: ComponentHandler[] = [
   openGallery, ...sharingComponents, ...uploadComponents, ...browseComponents, ...imageComponents, ...addComponents,
-  ...postComponents,
+  ...postComponents, ...storageComponents,
 ];
-export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals, ...addModals, ...sharingModals];
+export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals, ...addModals, ...sharingModals, ...storageModals, ...saveModals];
