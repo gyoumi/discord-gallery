@@ -24,11 +24,11 @@ const SNOWFLAKE = '1312345678901234567';
 describe('uploadForm', () => {
   it('fits the 5-field limit and preselects the chosen gallery', () => {
     const targets = Array.from({ length: 25 }, (_, i) => ({ id: `G${i}`, name: 'n'.repeat(80) }));
-    const form = uploadForm(targets, 'G3', 10 * 1024 * 1024, { kind: 'dm' });
+    const form = uploadForm(targets, 'G3', 25 * 1024 * 1024, { kind: 'dm' });
     expect(form.components.length).toBeLessThanOrEqual(5);
     expect(form.custom_id).toBe('up:dm');
     const nodes = walk(form.components as Node[]);
-    expect(nodes[0]!.content).toContain('Saving to: your DMs with the bot · up to 10 MB per file · change with /storage');
+    expect(nodes[0]!.content).toContain('Saving to: your DMs with the bot · up to 25 MB per file · change with /storage');
     const select = nodes.find((n) => n.custom_id === 'galleries')!;
     expect(select.options).toHaveLength(25);
     expect(select.options!.filter((o) => o.default).length).toBe(1);
@@ -85,6 +85,16 @@ describe('uploadResultView', () => {
       'Name images 1–5',
       'Name image 6',
     ]);
+    expect(text).not.toContain('sent the same photo');
+  });
+
+  it('explains repeated photos once, below the list', () => {
+    const repeat = (filename: string) => ({ filename, reason: 'the same photo as image 1', repeat: true });
+    const text = walk(uploadResultView(summary(1, { rejected: [repeat('b.jpg'), repeat('c.jpg')] })).components as Node[])
+      .map((n) => n.content ?? '')
+      .join('\n');
+    expect(text).toContain('- b.jpg: the same photo as image 1\n- c.jpg: the same photo as image 1\n-# Your phone sent the same photo');
+    expect(text.match(/sent the same photo/g)).toHaveLength(1);
   });
 });
 

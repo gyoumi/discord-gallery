@@ -11,6 +11,7 @@ Only one copy of the bot may run per Discord token. Two copies both answer every
 | `DISCORD_TOKEN` | Fly app secrets | The bot token (Developer Portal → your application → Bot) |
 | `DATABASE_URL` | Fly app secrets | Supabase session pooler string, ending in `?sslmode=require` |
 | `FLY_API_TOKEN` | GitHub repo → Settings → Secrets and variables → Actions | A Fly deploy token for the app |
+| `DISCORD_TOKEN` | GitHub repo → Settings → Secrets and variables → Actions | The production bot token again, so each deploy registers its slash commands |
 
 `DEV_GUILD_ID` is for local development only; leave it unset in production.
 
@@ -48,10 +49,10 @@ docker build -t discord-gallery .
 docker run -d --name discord-gallery --restart unless-stopped --env-file .env discord-gallery
 ```
 
-To update: `git pull`, rebuild, then `docker stop discord-gallery && docker rm discord-gallery` and run it again. `docker stop` sends SIGTERM so the bot shuts down cleanly; `docker rm -f` would kill it outright.
+To update: `git pull`, rebuild, then `docker stop discord-gallery && docker rm discord-gallery` and run it again. `docker stop` sends SIGTERM so the bot shuts down cleanly; `docker rm -f` would kill it outright. Without the deploy workflow, register commands yourself after a command change: `docker run --rm --env-file .env discord-gallery node --import tsx src/register.ts`.
 
 ## Slash commands
 
-Registering commands only talks to the Discord API, so it runs from any machine: `npm run register` after adding or changing a command. Commands are global and apply to every host.
+Production commands are registered by the deploy workflow after every deploy, so a merged command change goes live with the code. Registering replaces the whole command list and only talks to the Discord API.
 
-It reads the same `.env` as the bot. It needs `DISCORD_TOKEN`, and `DATABASE_URL` set to any valid URL (the command handlers create the database client on import, but registering never connects, so the local one works). `DEV_GUILD_ID` must be empty, in `.env` and in the shell; when it's set, only that one server's commands are updated. The output says `globally` when it registered for production.
+Locally, `npm run register` registers commands for whichever bot's token is in `.env`, which is the development bot. It needs `DATABASE_URL` set to any valid URL (the command handlers create the database client on import, but registering never connects). With `DEV_GUILD_ID` set it updates only that server's commands; empty, it registers globally and the output says `globally`.

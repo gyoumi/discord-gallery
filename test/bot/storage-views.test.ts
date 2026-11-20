@@ -58,7 +58,7 @@ describe('storage rules', () => {
   });
 
   it('sizes uploads by boost level', () => {
-    expect([0, 1, 2, 3].map((t) => serverSizeLimit(t) / 1024 / 1024)).toEqual([10, 10, 50, 100]);
+    expect([0, 1, 2, 3].map((t) => serverSizeLimit(t) / 1024 / 1024)).toEqual([25, 25, 50, 100]);
   });
 
   it('names missing permissions, with Administrator covering everything', () => {

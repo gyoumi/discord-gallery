@@ -38,8 +38,8 @@ export const permissionLabel = (name: string) => name.replace(/([a-z])([A-Z])/g,
 
 const MB = 1024 * 1024;
 
-/** Discord's default upload limit, which also applies to the bot's DMs (pending confirmation, SPEC §9). */
-export const DEFAULT_SIZE_LIMIT = 10 * MB;
+/** Per-file upload limit for the bot's DMs and unboosted servers: Discord's 25 MiB message cap (SPEC §8). */
+export const DEFAULT_SIZE_LIMIT = 25 * MB;
 
 /** A server's upload limit by boost level. Level 1 keeps the default. */
 export const serverSizeLimit = (premiumTier: number) => (premiumTier >= 3 ? 100 * MB : premiumTier === 2 ? 50 * MB : DEFAULT_SIZE_LIMIT);
