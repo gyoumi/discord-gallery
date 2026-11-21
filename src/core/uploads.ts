@@ -62,6 +62,8 @@ export type PostedImage = {
   takenAtOffset: string | null;
   gpsLat: number | null;
   gpsLon: number | null;
+  /** Instead of one made from the filename, such as "Name (part 1 of 3)" for a split video. */
+  name?: string;
 };
 
 export type UploadRecord = {
@@ -98,7 +100,7 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
     if (!uploads) throw new Error(`recordUpload: ${upload.uploaderId} has no My uploads gallery`);
 
     await tx.insert(images).values(
-      upload.images.map(({ takenAt, ...img }) => ({
+      upload.images.map(({ takenAt, name: _name, ...img }) => ({
         ...img,
         takenAt: exifToTimestamp(takenAt),
         uploaderId: upload.uploaderId,
@@ -107,7 +109,7 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
         messageId: upload.messageId,
       })),
     );
-    const items = upload.images.map((img) => ({ imageId: img.id, name: defaultName(img.originalFilename, img.takenAt) }));
+    const items = upload.images.map((img) => ({ imageId: img.id, name: img.name ?? defaultName(img.originalFilename, img.takenAt) }));
     const result: RecordedUpload = {
       uploads: await placeImages(tx, uploads.id, upload.uploaderId, items, upload.caption),
       galleries: [],

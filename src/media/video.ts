@@ -84,13 +84,13 @@ type Stream = {
 };
 export type Probe = { format: { tags?: Record<string, string>; duration?: string; start_time?: string }; streams: Stream[]; chapters?: unknown[] };
 
-const probe = async (file: string): Promise<Probe> =>
+export const probe = async (file: string): Promise<Probe> =>
   JSON.parse(
     (await run('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', file], { timeout: TIMEOUT_MS, maxBuffer: 16 << 20 }))
       .stdout,
   );
 
-const isPicture = (s: Stream) => s.codec_type === 'video' && s.disposition?.attached_pic === 1;
+export const isPicture = (s: Stream) => s.codec_type === 'video' && s.disposition?.attached_pic === 1;
 const lowerKeys = (tags: Record<string, string> = {}) => Object.fromEntries(Object.entries(tags).map(([k, v]) => [k.toLowerCase(), v]));
 
 /** File type brands ffmpeg writes for MP4 and MOV. */

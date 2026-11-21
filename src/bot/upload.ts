@@ -4,10 +4,15 @@ import {
   type MessageContextMenuCommandInteraction, type ModalSubmitInteraction, type PartialMessage, type User,
 } from 'discord.js';
 import sharp from 'sharp';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { deny } from '../core/errors.js';
 import { getAccess } from '../core/galleries.js';
-import { can } from '../core/permissions.js';
+import { defaultName, partName } from '../core/names.js';
+import { can, type GalleryAccess } from '../core/permissions.js';
 import { serial } from '../core/serial.js';
 import {
   nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets,
@@ -17,15 +22,17 @@ import { forgetMessages } from '../core/integrity.js';
 import { getStorage, type Storage } from '../core/storage.js';
 import { clearAvatarEmoji, leastRecentEmojiUser, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
-import { download } from '../media/download.js';
+import { download, downloadToFile } from '../media/download.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
-import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
+import { batches, estimateParts, MAX_SPLIT_BYTES, splitVideo } from '../media/split.js';
+import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { storageMessageGone } from './integrity.js';
 import { refreshPostsShowing } from './posts.js';
 import { checkStorageChannel, placeOf } from './storage.js';
-import { plural } from './ui.js';
+import { plural, safe } from './ui.js';
 import {
-  formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary,
+  formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type SplitOffer,
+  type UploadSummary,
 } from './views/upload.js';
 import {
   DEFAULT_SIZE_LIMIT, MAX_UPLOAD_BYTES, placeKey, roomForNextFile, serverSizeLimit, shortPlace, type Place,
@@ -83,18 +90,25 @@ export async function openUploadForm(
 /** A file to store: an uploaded attachment, or an image in a message. `size` is unknown for images shown from links. */
 export type Source = { name: string; url: string; size?: number; contentType?: string | null };
 
-type Ready = { id: string; source: Source; prepared: PreparedImage };
+/** `name` replaces the one made from the filename, for the parts of a split video. */
+type Ready = { id: string; source: Source; prepared: PreparedImage; name?: string };
 
 async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
   const ready: Ready[] = [];
   const rejected: UploadSummary['rejected'] = [];
+  /** Videos over the limit that could be split instead. */
+  const oversized: Source[] = [];
   const tooBig = (bytes: number) => `${formatSize(bytes)}, over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`;
   const overTotal = `over the ${formatSize(MAX_UPLOAD_BYTES)} total for one upload; upload it separately`;
   let held = 0;
   for (const source of files) {
     if (source.size !== undefined && source.size > sizeLimit) {
       console.info('Upload over the size limit', { reported: source.size, limit: sizeLimit, type: source.contentType });
-      rejected.push({ filename: source.name, reason: tooBig(source.size) });
+      const video = source.contentType?.startsWith('video/') ?? false;
+      const splittable = video && source.size <= MAX_SPLIT_BYTES;
+      const unsplittable = video && !splittable ? `, and over the ${formatSize(MAX_SPLIT_BYTES)} the bot can split` : '';
+      rejected.push({ filename: source.name, reason: tooBig(source.size) + unsplittable });
+      if (splittable) oversized.push(source);
       continue;
     }
     const room = roomForNextFile(held, sizeLimit);
@@ -124,7 +138,7 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
       rejected.push({ filename: source.name, reason: error instanceof Rejected ? error.message : "couldn't be processed" });
     }
   }
-  return { ready, rejected };
+  return { ready, rejected, oversized };
 }
 
 /**
@@ -210,97 +224,203 @@ export type UploadRequest = {
  * Stores the files in the user's storage and records them in My uploads and the chosen galleries, then replies with
  * the result and its naming buttons. Runs in the upload queue.
  */
-export async function storeUpload(interaction: ModalSubmitInteraction, { files, galleryIds, caption, shown, again }: UploadRequest) {
+export async function storeUpload(interaction: ModalSubmitInteraction, request: UploadRequest) {
   const { user } = interaction;
+  const { files, galleryIds, caption } = request;
   const accesses = await requireUploadTargets(db, user.id, galleryIds);
   await oneUploadAtATime(async () => {
-    if (Date.now() - interaction.createdTimestamp > MAX_QUEUE_WAIT_MS) {
-      deny('The bot was busy with other uploads for too long, so nothing was uploaded. Try again.');
-    }
-    const unchangedDestination = async () => {
-      const dest = await destination(interaction);
-      if (placeKey(dest.place) !== shown) {
-        deny(`Your storage changed to ${shortPlace(dest.place)} after this form opened, so nothing was uploaded. ${again} to save there.`);
-      }
-      return dest;
-    };
-    const { ready, rejected } = await prepareAll(files, await unchangedDestination());
+    waitedTooLong(interaction);
+    const dest = await unchangedDestination(interaction, request);
+    const { ready, rejected, oversized } = await prepareAll(files, dest);
+    const splits = oversized.map((source) => offerSplit({ ...request, userId: user.id, source }, dest.sizeLimit));
     if (!ready.length) {
-      await interaction.editReply(nothingUploadedView(rejected));
+      await interaction.editReply(nothingUploadedView(rejected, splits));
       return;
     }
     // Preparing can take minutes, and the storage may have been changed meanwhile.
-    const dest = await unchangedDestination();
-
-    const message = await postToStorage(interaction.client, user, dest, ready);
-    const stored = new Map(message.attachments.map((a) => [a.name, a]));
-    const images: PostedImage[] = ready.map((r) => {
-      const filename = `${r.id}.${r.prepared.ext}`;
-      const attachment = stored.get(filename);
-      if (!attachment) throw new Error(`Posted message ${message.id} is missing ${filename}`);
-      const { meta } = r.prepared;
-      return {
-        id: r.id,
-        attachmentId: attachment.id,
-        filename,
-        originalFilename: r.source.name,
-        mime: r.prepared.mime,
-        size: attachment.size,
-        width: attachment.width,
-        height: attachment.height,
-        sha256: r.prepared.sha256,
-        scanFlags: attachment.flags.bitfield & SCAN_FLAGS,
-        takenAt: meta.takenAt,
-        takenAtOffset: meta.takenAtOffset,
-        gpsLat: meta.lat,
-        gpsLon: meta.lon,
-      };
-    });
-
-    let recorded;
-    try {
-      recorded = await recordUpload(db, {
-        uploaderId: user.id,
-        storageChannelId: message.channelId,
-        storageGuildId: dest.storage.kind === 'channel' ? dest.storage.guildId : null,
-        messageId: message.id,
-        images,
-        galleryIds: accesses.map((a) => a.gallery.id),
-        caption,
-      });
-    } catch (error) {
-      // Files nobody can find through the bot shouldn't stay in storage.
-      await message.delete().catch(() => {});
-      throw error;
-    }
-    // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do. A delete
-    // that arrived before then matched nothing either, so a message that's gone by now is forgotten here.
-    message
-      .fetch()
-      .then(onStorageMessageUpdate)
-      .catch(async (error) => {
-        if (storageMessageGone(error)) await forgetMessages(db, message.channelId, [message.id]);
-        else console.warn('Scan flag reconcile failed', message.id, error);
-      })
-      .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, error));
-
-    const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
-    await interaction.editReply(
-      uploadResultView({
-        messageId: message.id,
-        place: dest.place,
-        images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]!, mime: ready[i]!.prepared.mime })),
-        galleries: recorded.galleries.map((g) => g.name),
-        differs: recorded.galleries.flatMap((g) =>
-          g.placed.flatMap((p, i) => (p.name !== recorded.uploads[i]!.name ? [{ gallery: g.name, image: i, name: p.name }] : [])),
-        ),
-        rejected,
-        skipped: recorded.skipped,
-      }),
-    );
+    const stored = await storeReady(interaction, await unchangedDestination(interaction, request), accesses, ready, caption);
+    await interaction.editReply(uploadResultView({ ...stored, rejected, splits }));
     refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
   });
 }
+
+function waitedTooLong(interaction: ModalSubmitInteraction | MessageComponentInteraction) {
+  if (Date.now() - interaction.createdTimestamp > MAX_QUEUE_WAIT_MS) {
+    deny('The bot was busy with other uploads for too long, so nothing was uploaded. Try again.');
+  }
+}
+
+async function unchangedDestination(
+  interaction: ModalSubmitInteraction | MessageComponentInteraction,
+  { shown, again }: Pick<UploadRequest, 'shown' | 'again'>,
+): Promise<Destination> {
+  const dest = await destination(interaction);
+  if (placeKey(dest.place) !== shown) {
+    deny(`Your storage changed to ${shortPlace(dest.place)} after this form opened, so nothing was uploaded. ${again} to save there.`);
+  }
+  return dest;
+}
+
+/** Posts prepared files as one storage message and records them in My uploads and the chosen galleries. */
+async function storeReady(
+  interaction: ModalSubmitInteraction | MessageComponentInteraction,
+  dest: Destination,
+  accesses: GalleryAccess[],
+  ready: Ready[],
+  caption: string,
+): Promise<Omit<UploadSummary, 'rejected' | 'splits'>> {
+  const { user } = interaction;
+  const message = await postToStorage(interaction.client, user, dest, ready);
+  const stored = new Map(message.attachments.map((a) => [a.name, a]));
+  const images: PostedImage[] = ready.map((r) => {
+    const filename = `${r.id}.${r.prepared.ext}`;
+    const attachment = stored.get(filename);
+    if (!attachment) throw new Error(`Posted message ${message.id} is missing ${filename}`);
+    const { meta } = r.prepared;
+    return {
+      id: r.id,
+      attachmentId: attachment.id,
+      filename,
+      originalFilename: r.source.name,
+      mime: r.prepared.mime,
+      size: attachment.size,
+      width: attachment.width,
+      height: attachment.height,
+      sha256: r.prepared.sha256,
+      scanFlags: attachment.flags.bitfield & SCAN_FLAGS,
+      takenAt: meta.takenAt,
+      takenAtOffset: meta.takenAtOffset,
+      gpsLat: meta.lat,
+      gpsLon: meta.lon,
+      ...(r.name ? { name: r.name } : {}),
+    };
+  });
+
+  let recorded;
+  try {
+    recorded = await recordUpload(db, {
+      uploaderId: user.id,
+      storageChannelId: message.channelId,
+      storageGuildId: dest.storage.kind === 'channel' ? dest.storage.guildId : null,
+      messageId: message.id,
+      images,
+      galleryIds: accesses.map((a) => a.gallery.id),
+      caption,
+    });
+  } catch (error) {
+    // Files nobody can find through the bot shouldn't stay in storage.
+    await message.delete().catch(() => {});
+    throw error;
+  }
+  // A scan update that arrived before the rows existed matched nothing, so re-read the flags now they do. A delete
+  // that arrived before then matched nothing either, so a message that's gone by now is forgotten here.
+  message
+    .fetch()
+    .then(onStorageMessageUpdate)
+    .catch(async (error) => {
+      if (storageMessageGone(error)) await forgetMessages(db, message.channelId, [message.id]);
+      else console.warn('Scan flag reconcile failed', message.id, error);
+    })
+    .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, error));
+
+  const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
+  return {
+    messageId: message.id,
+    place: dest.place,
+    images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]!, mime: ready[i]!.prepared.mime })),
+    galleries: recorded.galleries.map((g) => g.name),
+    differs: recorded.galleries.flatMap((g) =>
+      g.placed.flatMap((p, i) => (p.name !== recorded.uploads[i]!.name ? [{ gallery: g.name, image: i, name: p.name }] : [])),
+    ),
+    skipped: recorded.skipped,
+  };
+}
+
+/** What a Split button needs to store a video's parts as the upload it came from would have. */
+type SplitRequest = Omit<UploadRequest, 'files'> & { userId: string; source: Source };
+const splitRequests = new Map<string, SplitRequest & { expires: number }>();
+/** Discord's links to uploaded files last about a day. */
+const SPLIT_OFFER_MS = 60 * 60_000;
+/** Discord's limit on files in one message. */
+const MAX_FILES_PER_MESSAGE = 10;
+
+function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
+  const now = Date.now();
+  for (const [key, r] of splitRequests) if (r.expires < now) splitRequests.delete(key);
+  const key = randomBytes(9).toString('base64url');
+  splitRequests.set(key, { ...request, expires: now + SPLIT_OFFER_MS });
+  return { key, filename: request.source.name, parts: estimateParts(request.source.size!, sizeLimit) };
+}
+
+/**
+ * Downloads an oversized video to disk, cuts it into parts that fit the storage, and stores them like an upload. Parts
+ * are posted at most ten and `MAX_UPLOAD_BYTES` at a time, so the bot never holds more in memory than an upload does;
+ * each batch gets its own result. `onPosted` runs once the first batch is stored.
+ */
+async function storeSplit(interaction: MessageComponentInteraction, request: SplitRequest, onPosted: () => void) {
+  const { user } = interaction;
+  const accesses = await requireUploadTargets(db, user.id, request.galleryIds);
+  await oneUploadAtATime(async () => {
+    waitedTooLong(interaction);
+    const { sizeLimit } = await unchangedDestination(interaction, request);
+    const dir = await mkdtemp(join(tmpdir(), 'split-'));
+    try {
+      const input = join(dir, 'original');
+      const split = await (async () => {
+        await downloadToFile(request.source.url, input, MAX_SPLIT_BYTES, `is over the ${formatSize(MAX_SPLIT_BYTES)} the bot can split`);
+        return splitVideo(input, dir, sizeLimit);
+      })().catch((error) => {
+        if (error instanceof Rejected) deny(`${safe(request.source.name, 40)} ${error.message}.`);
+        throw error;
+      });
+      await rm(input);
+      const base = defaultName(request.source.name, split.meta.takenAt);
+      // Splitting can take minutes, and the storage may have been changed meanwhile.
+      const dest = await unchangedDestination(interaction, request);
+      const groups = batches(split.parts.map((p) => p.size), MAX_FILES_PER_MESSAGE, MAX_UPLOAD_BYTES);
+      for (const [i, group] of groups.entries()) {
+        const ready: Ready[] = [];
+        for (const p of group) {
+          const part = split.parts[p]!;
+          ready.push({
+            id: newImageId(),
+            source: request.source,
+            name: partName(base, p + 1, split.parts.length),
+            prepared: { data: await readFile(part.file), ext: split.ext, mime: split.mime, sha256: part.sha256, meta: split.meta },
+          });
+        }
+        const result = uploadResultView({ ...(await storeReady(interaction, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
+        onPosted();
+        await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result)));
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
+  });
+}
+
+const splitOversized: ComponentHandler = {
+  prefix: 'sp',
+  defer: 'reply',
+  async run(interaction, [key]) {
+    const request = key ? splitRequests.get(key) : undefined;
+    if (!key || !request || request.expires < Date.now() || request.userId !== interaction.user.id) {
+      deny('This button has expired. Upload the video again to split it.');
+    }
+    // Taken at once, so pressing the button twice can't store the parts twice.
+    splitRequests.delete(key);
+    let posted = false;
+    try {
+      await storeSplit(interaction, request, () => {
+        posted = true;
+      });
+    } catch (error) {
+      if (!posted) splitRequests.set(key, request);
+      throw error;
+    }
+  },
+};
 
 const openNamingForm: ComponentHandler = {
   prefix: 'nm',
@@ -332,7 +452,7 @@ const submitNames: ModalHandler = {
   },
 };
 
-export const uploadComponents: ComponentHandler[] = [openNamingForm];
+export const uploadComponents: ComponentHandler[] = [openNamingForm, splitOversized];
 export const uploadModals: ModalHandler[] = [submitUpload, submitNames];
 
 const EMOJI_DELETE_GRACE_MS = 10_000;

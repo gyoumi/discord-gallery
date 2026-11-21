@@ -104,6 +104,14 @@ describe('recordUpload', () => {
     expect(row!.takenAt!.toISOString()).toBe('2026-11-14T17:42:03.000Z');
   });
 
+  it('uses a name given for a file instead of one from its filename', async () => {
+    const { olive, kyoto } = await scene();
+    const parts = [posted('walk.mp4', { name: 'walk (part 1 of 2)' }), posted('walk.mp4', { name: 'walk (part 2 of 2)' })];
+    const result = await upload(olive.id, parts, [kyoto.id]);
+    expect(result.uploads.map((p) => p.name), 'names in My uploads for two parts of walk.mp4').toEqual(['walk (part 1 of 2)', 'walk (part 2 of 2)']);
+    expect([...(await names(kyoto.id)).values()].map((r) => r.name).sort(), 'names in Kyoto').toEqual(['walk (part 1 of 2)', 'walk (part 2 of 2)']);
+  });
+
   it('suffixes clashing names per gallery', async () => {
     const { olive, kyoto } = await scene();
     await upload(olive.id, [posted('beach.jpg')], [kyoto.id]);

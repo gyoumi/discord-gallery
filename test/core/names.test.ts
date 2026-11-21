@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { Denied } from '../../src/core/errors.js';
-import { NAME_MAX, cleanCaption, cleanName, defaultName, freeName } from '../../src/core/names.js';
+import { NAME_MAX, cleanCaption, cleanName, defaultName, freeName, partName } from '../../src/core/names.js';
+
+describe('partName', () => {
+  it('numbers a part of a split video, shortening the name to keep the suffix within the limit', () => {
+    expect(partName('Kyoto walk', 2, 5)).toBe('Kyoto walk (part 2 of 5)');
+    const long = partName('x'.repeat(NAME_MAX), 10, 12);
+    expect(long.length, 'part name built from a name at the length limit').toBe(NAME_MAX);
+    expect(long.endsWith('x (part 10 of 12)'), long).toBe(true);
+  });
+});
 
 describe('defaultName', () => {
   it('uses the filename without its extension', () => {
