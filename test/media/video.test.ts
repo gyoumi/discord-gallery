@@ -250,6 +250,11 @@ describe('leftovers', () => {
     expect(leftovers(original(tags), clean, Buffer.from('xx HEVC avc1 xx')), 'short encoder value and brand in the bytes').toEqual([]);
   });
 
+  it("ignores an original value that's part of a tag the muxer writes itself", () => {
+    const android = { ...original({}), streams: [{ codec_type: 'video', tags: { handler_name: 'VideoHandle' } }] };
+    expect(leftovers(android, clean, Buffer.from('xx VideoHandler xx')), "Android's VideoHandle inside ffmpeg's VideoHandler").toEqual([]);
+  });
+
   it('flags tags named like built-in object properties, case-only duplicates, and text posing as brands', () => {
     const withFormatTags = (tags: Record<string, string>): Probe => ({ ...clean, format: { tags: { ...clean.format.tags, ...tags } } });
     for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {

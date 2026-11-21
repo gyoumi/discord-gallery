@@ -130,11 +130,12 @@ export function leftovers(original: Probe, cleaned: Probe, data: Buffer): string
     if (!allAllowed(s.tags, ALLOWED_STREAM_TAGS)) found.add('stream tag');
   }
   if (cleaned.chapters?.length) found.add('chapters');
-  const kept = new Set([cleaned.format.tags, ...cleaned.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {})));
+  const kept = [cleaned.format.tags, ...cleaned.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {}));
   const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) =>
     Object.entries(t ?? {}).filter(([k]) => !STRUCTURAL_TAGS.has(k.toLowerCase())).map(([, v]) => v),
   );
-  const scanned = [...new Set(values)].filter((v) => v.length >= MIN_SCANNED && !kept.has(v));
+  // Android names its tracks VideoHandle and SoundHandle, which are inside the muxer's own VideoHandler and SoundHandler.
+  const scanned = [...new Set(values)].filter((v) => v.length >= MIN_SCANNED && !kept.some((k) => k.includes(v)));
   if (scanned.length > MAX_SCANNED) found.add('too many tags to check');
   else if (scanned.some((v) => data.includes(v))) found.add('original tag value');
   return [...found];

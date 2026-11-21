@@ -73,7 +73,13 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
             '-movflags', 'use_metadata_tags',
           ]
         : container === 'mp4'
-          ? ['-metadata', 'location=+35.0394+135.7292/', '-metadata', 'creation_time=2026-11-14T08:42:03Z', '-metadata', 'comment=iPhone 17 Pro SN-PRIVATE']
+          ? [
+              '-metadata', 'location=+35.0394+135.7292/',
+              '-metadata', 'creation_time=2026-11-14T08:42:03Z',
+              '-metadata', 'comment=iPhone 17 Pro SN-PRIVATE',
+              '-metadata:s:v', 'handler_name=VideoHandle',
+              '-metadata:s:a', 'handler_name=SoundHandle',
+            ]
           : ['-metadata', 'title=Kyoto 35.0394,135.7292', '-metadata', 'comment=iPhone 17 Pro SN-PRIVATE'];
     await ffmpeg([...sources, ...codecs, ...tags, ...(brand ? ['-brand', brand] : []), '-f', container, base]);
     let out = base;
