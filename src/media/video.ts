@@ -16,10 +16,18 @@ export const VIDEO_TYPES = {
   webm: { ext: 'webm', mime: 'video/webm' },
 } as const;
 
-/** MP4 and MOV start with an `ftyp` box, as HEIF images do, so check for images first. WebM starts with an EBML header. */
+/** Boxes an older QuickTime file can start with when it has no `ftyp`. */
+const QUICKTIME_FIRST_BOXES = new Set(['moov', 'mdat', 'wide', 'free', 'skip']);
+
+/**
+ * MP4 and MOV start with an `ftyp` box, as HEIF images do, so check for images first; older QuickTime files may start
+ * with another box. ffprobe confirms the container later. WebM starts with an EBML header.
+ */
 export function detectVideo(buf: Buffer): VideoFormat | null {
   if (buf.length < 12) return null;
-  if (buf.toString('latin1', 4, 8) === 'ftyp') return buf.toString('latin1', 8, 12) === 'qt  ' ? 'mov' : 'mp4';
+  const firstBox = buf.toString('latin1', 4, 8);
+  if (firstBox === 'ftyp') return buf.toString('latin1', 8, 12) === 'qt  ' ? 'mov' : 'mp4';
+  if (QUICKTIME_FIRST_BOXES.has(firstBox) && buf.readUInt32BE(0) >= 8) return 'mov';
   if (buf.readUInt32BE(0) === 0x1a45dfa3 && buf.subarray(0, 64).includes('webm')) return 'webm';
   return null;
 }
@@ -101,15 +109,19 @@ function parseDate(value: string | undefined): [string, string] | null {
   const [, y, mo, d, h, mi, s, zone, sign, oh, om] = m as unknown as string[];
   const date = new Date(Date.UTC(+y!, +mo! - 1, +d!, +h!, +mi!, +s!));
   const real = date.getUTCMonth() === +mo! - 1 && date.getUTCDate() === +d! && +h! < 24 && +mi! < 60 && +s! < 60;
-  if (!real || +y! <= 1970 || (zone !== 'Z' && (+oh! > 14 || +om! >= 60))) return null;
+  if (!real || +y! <= 1970 || (zone !== 'Z' && (+om! >= 60 || +oh! * 60 + +om! > 14 * 60))) return null;
   return [`${y}:${mo}:${d} ${h}:${mi}:${s}`, zone === 'Z' ? '+00:00' : `${sign}${oh}:${om}`];
 }
 
-/** The date taken and location, read the way `extractMetadata` reads them from photos. */
-export function videoMetadata(tags: Record<string, string> = {}): PhotoMetadata {
+/**
+ * The date taken and location, read the way `extractMetadata` reads them from photos. The video stream's own
+ * `creation_time` is the fallback when the file has none.
+ */
+export function videoMetadata(tags: Record<string, string> = {}, streamTags: Record<string, string> = {}): PhotoMetadata {
   const t = lowerKeys(tags);
   const meta: PhotoMetadata = { takenAt: null, takenAtOffset: null, lat: null, lon: null, orientation: 1 };
-  const taken = parseDate(t['com.apple.quicktime.creationdate']) ?? parseDate(t.creation_time);
+  const taken =
+    parseDate(t['com.apple.quicktime.creationdate']) ?? parseDate(t.creation_time) ?? parseDate(lowerKeys(streamTags).creation_time);
   if (taken) [meta.takenAt, meta.takenAtOffset] = taken;
   for (const key of ['com.apple.quicktime.location.iso6709', 'location', 'location-eng']) {
     const m = t[key]?.match(/^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/);
@@ -282,7 +294,7 @@ export async function stripVideo(original: Buffer, format: VideoFormat): Promise
       if (moov.icc) problems.push('ICC profile');
     }
     const data = await readFile(output);
-    return { data, meta: videoMetadata(before.format.tags), leftovers: [...problems, ...leftovers(before, await probe(output), data)] };
+    return { data, meta: videoMetadata(before.format.tags, video.tags), leftovers: [...problems, ...leftovers(before, await probe(output), data)] };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

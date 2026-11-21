@@ -142,5 +142,24 @@ describe('videoMetadata', () => {
     expect(videoMetadata({ creation_time: '1970-01-01T00:00:00.000000Z' }).takenAt, 'Unix epoch creation_time').toBeNull();
     expect(videoMetadata({ creation_time: '1904-01-01T00:00:00Z' }).takenAt, 'QuickTime epoch creation_time').toBeNull();
     expect(videoMetadata({ 'com.apple.quicktime.creationdate': '2026-11-14T17:42:03+2500' }).takenAt, '+25:00 offset').toBeNull();
+    expect(videoMetadata({ 'com.apple.quicktime.creationdate': '2026-11-14T17:42:03+1430' }).takenAt, '+14:30 offset').toBeNull();
+    expect(videoMetadata({ 'com.apple.quicktime.creationdate': '2026-11-14T17:42:03-1400' }).takenAtOffset, '-14:00 offset').toBe('-14:00');
+  });
+
+  it("falls back to the video stream's creation time when the file has none", () => {
+    expect(videoMetadata({}, { creation_time: '2026-11-14T08:42:03.000000Z' }), 'creation_time only on the video stream').toMatchObject({
+      takenAt: '2026:11:14 08:42:03',
+      takenAtOffset: '+00:00',
+    });
+  });
+});
+
+describe('older QuickTime files', () => {
+  it('accepts a MOV that starts with another box instead of `ftyp`', async () => {
+    const legacy = Buffer.from(mov);
+    legacy.write('free', 4, 'latin1');
+    expect(legacy.toString('latin1', 4, 8), 'first box of the test MOV').toBe('free');
+    const prepared = await prepareMedia(legacy);
+    expect([prepared.ext, prepared.mime], 'MOV without ftyp').toEqual(['mov', 'video/quicktime']);
   });
 });
