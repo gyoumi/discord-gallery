@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareMedia, Rejected } from '../../src/media/prepare.js';
-import { inspectMoov, leftovers, videoMetadata, type Probe } from '../../src/media/video.js';
+import { inspectMoov, leftovers, stripVideo, videoMetadata, type Probe } from '../../src/media/video.js';
 import { phoneJpeg, uprightPng } from './fixtures.js';
 import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS, webmWithLongDocTypeSize, webmWithPaddedHeader, withFile, withIccProfile } from './video-fixtures.js';
 
@@ -166,12 +166,13 @@ describe('videoMetadata', () => {
 
 describe('embedded ICC profiles', () => {
   it('finds a profile in a sample entry and never stores it', async () => {
-    const withIcc = withIccProfile(await phoneVideo({ container: 'mp4' }), Buffer.from('ICC desc: iPhone 17 Pro SN-PRIVATE', 'latin1'));
+    const marker = 'ICC-ONLY-MARKER';
+    const withIcc = withIccProfile(await phoneVideo({ container: 'mp4' }), Buffer.from(`desc ${marker}`, 'latin1'));
     expect((await withFile(withIcc, inspectMoov)).icc, 'ICC profile detected in the crafted MP4').toBe(true);
-    // ffmpeg 5.1 (production) copies the profile, so verification must refuse the file; newer ffmpeg drops it.
-    const result = await prepareMedia(withIcc).catch((err: unknown) => err as Error);
-    if (result instanceof Error) expect(result, 'refusal of an MP4 whose cleaned copy kept the profile').toBeInstanceOf(Rejected);
-    else expect(result.data.includes('SN-PRIVATE'), 'profile text in the stored MP4').toBe(false);
+    // ffmpeg 5.1 (production) copies the profile, so the ICC check must flag it; newer ffmpeg drops it.
+    const { data, leftovers: found } = await stripVideo(withIcc, 'mp4');
+    if (data.includes(marker)) expect(found, 'reasons for a cleaned MP4 that kept the profile').toEqual(['ICC profile']);
+    else expect(found, 'reasons for a cleaned MP4 whose profile was dropped').toEqual([]);
   });
 });
 
