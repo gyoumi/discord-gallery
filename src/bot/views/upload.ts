@@ -32,14 +32,14 @@ export function uploadForm(
 ): APIModalInteractionResponseCallbackData {
   return {
     custom_id: `${ids.form}:${placeKey(place)}`,
-    title: 'Upload images',
+    title: 'Upload photos and videos',
     components: [
       { type: ComponentType.TextDisplay, content: `-# Saving to: ${describePlace(place)} · up to ${formatSize(sizeLimit)} per file · change with /storage` },
       {
         type: ComponentType.Label,
-        label: 'Images',
+        label: 'Photos and videos',
         description: 'Up to 10. Original quality; private metadata like location is removed.',
-        component: { type: ComponentType.FileUpload, custom_id: ids.files, min_values: 1, max_values: 10, file_types: ['image'] },
+        component: { type: ComponentType.FileUpload, custom_id: ids.files, min_values: 1, max_values: 10, file_types: ['image', 'video'] },
       },
       ...galleriesField(targets, preselect),
       captionField(),

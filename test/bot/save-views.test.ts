@@ -10,9 +10,14 @@ const attachment = (name: string, contentType: string | null, size = 1000) =>
   [name, { name, url: `https://cdn.discordapp.com/attachments/1/2/${name}`, size, contentType }] as const;
 
 describe('imageSources', () => {
-  it('takes attached images first, then images shown from links through Discord\'s proxy, skipping other files', () => {
+  it('takes attached images and videos first, then images shown from links through Discord\'s proxy, skipping other files', () => {
     const message = {
-      attachments: new Map([attachment('a.jpg', 'image/jpeg'), attachment('notes.pdf', 'application/pdf'), attachment('b.png', 'image/png')]),
+      attachments: new Map([
+        attachment('a.jpg', 'image/jpeg'),
+        attachment('notes.pdf', 'application/pdf'),
+        attachment('clip.mov', 'video/quicktime'),
+        attachment('b.png', 'image/png'),
+      ]),
       embeds: [
         { image: { url: 'https://i.imgur.com/x%20y.png', proxyURL: 'https://media.discordapp.net/external/x.png' }, thumbnail: null },
         { image: null, thumbnail: { url: 'https://example.com/preview.jpg?w=200', proxyURL: 'https://media.discordapp.net/external/p.jpg' } },
@@ -22,6 +27,7 @@ describe('imageSources', () => {
     };
     expect(imageSources(message)).toEqual([
       { name: 'a.jpg', url: 'https://cdn.discordapp.com/attachments/1/2/a.jpg', size: 1000, contentType: 'image/jpeg' },
+      { name: 'clip.mov', url: 'https://cdn.discordapp.com/attachments/1/2/clip.mov', size: 1000, contentType: 'video/quicktime' },
       { name: 'b.png', url: 'https://cdn.discordapp.com/attachments/1/2/b.png', size: 1000, contentType: 'image/png' },
       { name: 'x y.png', url: 'https://media.discordapp.net/external/x.png' },
       { name: 'preview.jpg', url: 'https://media.discordapp.net/external/p.jpg' },

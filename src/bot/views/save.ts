@@ -30,12 +30,13 @@ const nameFromUrl = (url: string) => {
 };
 
 /**
- * A message's attached images, then images shown from links (an embed's image, or else its thumbnail). A link's image
- * is fetched through Discord's media proxy, never from the site itself, so a message can't point the bot at any address.
+ * A message's attached images and videos, then images shown from links (an embed's image, or else its thumbnail). A
+ * link's image is fetched through Discord's media proxy, never from the site itself, so a message can't point the bot at
+ * any address.
  */
 export function imageSources(message: MessageImages): Source[] {
   const attached = [...message.attachments.values()]
-    .filter((a) => a.contentType?.startsWith('image/'))
+    .filter((a) => a.contentType?.startsWith('image/') || a.contentType?.startsWith('video/'))
     .map(({ name, url, size, contentType }) => ({ name, url, size, contentType }));
   const shown = message.embeds.flatMap((e) => {
     const asset = e.image ?? e.thumbnail;

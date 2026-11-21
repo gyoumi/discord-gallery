@@ -18,7 +18,7 @@ import { getStorage, type Storage } from '../core/storage.js';
 import { clearAvatarEmoji, leastRecentEmojiUser, needsAvatarEmoji, setAvatarEmoji } from '../core/users.js';
 import { db } from '../db/client.js';
 import { download } from '../media/download.js';
-import { prepareImage, Rejected, type PreparedImage } from '../media/prepare.js';
+import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { storageMessageGone } from './integrity.js';
 import { refreshPostsShowing } from './posts.js';
@@ -54,7 +54,7 @@ export async function destination(
 }
 
 export const upload: Command = {
-  data: command('upload', 'Upload images to My uploads and your galleries').addStringOption((o) =>
+  data: command('upload', 'Upload photos and videos to My uploads and your galleries').addStringOption((o) =>
     o.setName('gallery').setDescription('Gallery to add them to').setAutocomplete(true),
   ),
   defer: 'form',
@@ -104,11 +104,12 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
     }
     try {
       const original = await download(source.url, room, room < sizeLimit ? overTotal : `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`);
-      const prepared = await prepareImage(original, { maxBytes: sizeLimit });
+      const prepared = await prepareMedia(original, { maxBytes: sizeLimit });
       // Some phone pickers (Google Photos collections on Android) send one photo several times when several were picked.
       const first = ready.findIndex((r) => r.prepared.sha256 === prepared.sha256);
       if (first >= 0) {
-        rejected.push({ filename: source.name, reason: `the same photo as image ${first + 1}`, repeat: true });
+        const same = prepared.mime.startsWith('video/') ? `the same video as file ${first + 1}` : `the same photo as image ${first + 1}`;
+        rejected.push({ filename: source.name, reason: same, repeat: true });
       } else if (prepared.data.length > sizeLimit) {
         console.info('Upload over the size limit after cleaning', { original: original.length, stored: prepared.data.length, limit: sizeLimit });
         rejected.push({ filename: source.name, reason: tooBig(prepared.data.length) });
@@ -131,7 +132,7 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
  * index be rebuilt by scanning storage; a rebuild matches the tag anywhere in the message.
  */
 export const storageNote = (uploaderId: string, count: number) =>
-  `-# ${plural(count, 'image')} stored for your galleries\n\n` +
+  `-# ${plural(count, 'file')} stored for your galleries\n\n` +
   `-# This hidden tag lets the bot rebuild your galleries if its database is lost: ||gimg:v1 u=${uploaderId}||`;
 
 const CHANGE_STORAGE = 'Pick another place with `/storage`, then try again.';
