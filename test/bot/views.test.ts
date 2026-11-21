@@ -104,7 +104,16 @@ describe('galleryListView', () => {
   });
 
   it('suggests /create when the user has only My uploads', () => {
-    expect(textOf(galleryListView({ invites: [], uploads, owned: [], shared: [] }))).toContain('/create');
+    const body = textOf(galleryListView({ invites: [], uploads, owned: [], shared: [] }));
+    expect(body, 'one upload, no galleries').toContain('/create');
+    expect(body, 'one upload, no galleries: not new, so no /help hint').not.toContain('/help');
+  });
+
+  it('points a new user with nothing yet to /help', () => {
+    const empty = { ...uploads, imageCount: 0 };
+    expect(textOf(galleryListView({ invites: [], uploads: empty, owned: [], shared: [] })), 'no uploads, galleries or invites').toContain(
+      'New here? Try `/help`',
+    );
   });
 });
 

@@ -68,7 +68,10 @@ export function galleryListView(list: GalleryList, notice?: string): View {
   section('Yours', list.owned);
   section('Shared with you', list.shared);
   if (hidden > 0) parts.push(text(`-# ${plural(hidden, 'more gallery', 'more galleries')} not shown.`));
-  if (!list.owned.length && !list.shared.length) parts.push(text('-# Create a gallery with `/create`.'));
+  if (!list.owned.length && !list.shared.length) {
+    const isNew = !list.invites.length && !list.uploads?.imageCount;
+    parts.push(text(isNew ? '-# New here? Try `/help`, or create a gallery with `/create`.' : '-# Create a gallery with `/create`.'));
+  }
 
   if (listed.length) {
     const options = listed.map((g) => ({

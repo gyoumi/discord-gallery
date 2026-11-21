@@ -126,7 +126,10 @@ All replies use Components V2 (`IS_COMPONENTS_V2`) and are ephemeral, except Pos
 Creates a shared gallery and makes you its owner.
 
 ### `/galleries`
-Lists pending invites first (each with **Accept** / **Decline**), then My uploads, owned galleries and shared galleries, with image and member counts. A select menu opens one.
+Lists pending invites first (each with **Accept** / **Decline**), then My uploads, owned galleries and shared galleries, with image and member counts. A select menu opens one. Someone with no invites, uploads or galleries yet is pointed to `/help`.
+
+### `/help`
+A beginner's manual. It opens on Getting started (`/create`, `/upload`, `/share`), with a topic menu that swaps the page in place: Galleries, Uploading photos, Viewing and posting, Sharing, Where photos are stored, and Add to gallery. The text lives in `src/bot/views/help.ts`; a command or button that changes what users do needs its page updated there.
 
 ### Gallery view (≈11 of the 40 components a message allows)
 ```text
