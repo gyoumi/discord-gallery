@@ -91,6 +91,44 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
   });
 }
 
+const box = (type: string, ...body: Buffer[]) => {
+  const out = Buffer.concat([Buffer.alloc(8), ...body]);
+  out.writeUInt32BE(out.length, 0);
+  out.write(type, 4, 'latin1');
+  return out;
+};
+
+/**
+ * Adds a `colr` box of type `prof` (an embedded ICC profile) to each `avc1` sample entry of an MP4 whose `moov` comes
+ * last, as ffmpeg writes it by default, so sizes can grow without moving sample data.
+ */
+export function withIccProfile(file: Buffer, profile: Buffer): Buffer {
+  const childrenAt: Record<string, number> = { moov: 8, trak: 8, mdia: 8, minf: 8, stbl: 8, stsd: 16 };
+  const rebuild = (b: Buffer): Buffer => {
+    const type = b.toString('latin1', 4, 8);
+    if (type === 'avc1') return box('avc1', b.subarray(8), box('colr', Buffer.from('prof', 'latin1'), profile));
+    const at = childrenAt[type];
+    if (at === undefined) return b;
+    const children: Buffer[] = [];
+    for (let i = at; i < b.length; i += b.readUInt32BE(i)) children.push(rebuild(b.subarray(i, i + b.readUInt32BE(i))));
+    return box(type, b.subarray(8, at), ...children);
+  };
+  let at = 0;
+  while (file.toString('latin1', at + 4, at + 8) !== 'moov') at += file.readUInt32BE(at);
+  if (at + file.readUInt32BE(at) !== file.length) throw new Error('moov is not last');
+  return Buffer.concat([file.subarray(0, at), rebuild(file.subarray(at))]);
+}
+
+/** Puts an EBML Void element of `size` bytes at the start of a WebM's EBML header, before its DocType. */
+export function webmWithPaddedHeader(file: Buffer, size: number): Buffer {
+  const headerSize = file[4]! & 0x7f;
+  if (file[4]! < 0x80) throw new Error('expected a 1-byte EBML header size');
+  const pad = Buffer.concat([Buffer.from([0xec, 0x80 | (size - 2)]), Buffer.alloc(size - 2)]);
+  const newSize = headerSize + size;
+  if (newSize > 0x7e) throw new Error('padded header too big for a 1-byte size');
+  return Buffer.concat([file.subarray(0, 4), Buffer.from([0x80 | newSize]), pad, file.subarray(5)]);
+}
+
 /** Runs `work` on a temporary file holding `buf`. */
 export const withFile = <T>(buf: Buffer, work: (file: string) => Promise<T>) =>
   inTemp(async (dir) => {

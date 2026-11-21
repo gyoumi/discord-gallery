@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareMedia, Rejected } from '../../src/media/prepare.js';
 import { inspectMoov, videoMetadata } from '../../src/media/video.js';
 import { phoneJpeg, uprightPng } from './fixtures.js';
-import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS, withFile } from './video-fixtures.js';
+import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS, webmWithPaddedHeader, withFile, withIccProfile } from './video-fixtures.js';
 
 const leaksIn = (buf: Buffer) => VIDEO_LEAKS.filter((s) => buf.includes(s));
 const MUXER_TAGS = ['major_brand', 'minor_version', 'compatible_brands', 'encoder', 'handler_name', 'vendor_id', 'language', 'DURATION'];
@@ -146,11 +146,41 @@ describe('videoMetadata', () => {
     expect(videoMetadata({ 'com.apple.quicktime.creationdate': '2026-11-14T17:42:03-1400' }).takenAtOffset, '-14:00 offset').toBe('-14:00');
   });
 
+  it('keeps real dates from 1970 and earlier, refusing only the zero-date placeholders', () => {
+    expect(videoMetadata({ creation_time: '1970-06-15T12:34:56Z' }).takenAt, 'mid-1970 creation_time').toBe('1970:06:15 12:34:56');
+    expect(videoMetadata({ creation_time: '1965-03-01T09:00:00Z' }).takenAt, '1965 creation_time').toBe('1965:03:01 09:00:00');
+  });
+
+  it('skips location tags with anything after the coordinates, altitude and slash', () => {
+    const meta = videoMetadata({ 'com.apple.quicktime.location.ISO6709': '+35.0394+135.7292garbage', location: '-33.8688+151.2093+010.000/' });
+    expect([meta.lat, meta.lon], 'malformed Apple location with a valid fallback that has altitude').toEqual([-33.87, 151.21]);
+  });
+
   it("falls back to the video stream's creation time when the file has none", () => {
     expect(videoMetadata({}, { creation_time: '2026-11-14T08:42:03.000000Z' }), 'creation_time only on the video stream').toMatchObject({
       takenAt: '2026:11:14 08:42:03',
       takenAtOffset: '+00:00',
     });
+  });
+});
+
+describe('embedded ICC profiles', () => {
+  it('finds a profile in a sample entry and never stores it', async () => {
+    const withIcc = withIccProfile(await phoneVideo({ container: 'mp4' }), Buffer.from('ICC desc: iPhone 17 Pro SN-PRIVATE', 'latin1'));
+    expect((await withFile(withIcc, inspectMoov)).icc, 'ICC profile detected in the crafted MP4').toBe(true);
+    // ffmpeg 5.1 (production) copies the profile, so verification must refuse the file; newer ffmpeg drops it.
+    const result = await prepareMedia(withIcc).catch((err: unknown) => err as Error);
+    if (result instanceof Error) expect(result, 'refusal of an MP4 whose cleaned copy kept the profile').toBeInstanceOf(Rejected);
+    else expect(result.data.includes('SN-PRIVATE'), 'profile text in the stored MP4').toBe(false);
+  });
+});
+
+describe('WebM detection', () => {
+  it('reads the DocType past padding in the EBML header', async () => {
+    const padded = webmWithPaddedHeader(webm, 80);
+    expect(padded.subarray(0, 64).includes('webm'), '"webm" within the first 64 bytes of the padded file').toBe(false);
+    const prepared = await prepareMedia(padded);
+    expect(prepared.mime, 'WebM with a Void element before DocType').toBe('video/webm');
   });
 });
 

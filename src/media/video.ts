@@ -28,8 +28,22 @@ export function detectVideo(buf: Buffer): VideoFormat | null {
   const firstBox = buf.toString('latin1', 4, 8);
   if (firstBox === 'ftyp') return buf.toString('latin1', 8, 12) === 'qt  ' ? 'mov' : 'mp4';
   if (QUICKTIME_FIRST_BOXES.has(firstBox) && buf.readUInt32BE(0) >= 8) return 'mov';
-  if (buf.readUInt32BE(0) === 0x1a45dfa3 && buf.subarray(0, 64).includes('webm')) return 'webm';
+  if (buf.readUInt32BE(0) === 0x1a45dfa3) return ebmlHeader(buf)?.includes(WEBM_DOCTYPE) ? 'webm' : null;
   return null;
+}
+
+/** The DocType element (ID 0x4282, 4 bytes long) holding "webm". */
+const WEBM_DOCTYPE = Buffer.from([0x42, 0x82, 0x84, ...Buffer.from('webm', 'latin1')]);
+
+/** The body of the EBML header element at the start of a Matroska file, or null if its size is unreadable. */
+function ebmlHeader(buf: Buffer): Buffer | null {
+  const first = buf[4]!;
+  const length = Math.clz32(first) - 23;
+  if (length < 1 || length > 8) return null;
+  let size = first & (0xff >> length);
+  for (let i = 1; i < length; i++) size = size * 256 + buf[4 + i]!;
+  const start = 4 + length;
+  return start + size <= buf.length ? buf.subarray(start, start + size) : null;
 }
 
 /**
@@ -102,14 +116,18 @@ const coordinate = (value: string | undefined, max: number) => {
   return Number.isFinite(n) && Math.abs(n) <= max ? Math.round(n * 100) / 100 : null;
 };
 
-/** `YYYY:MM:DD HH:MM:SS` and `±HH:MM` from an ISO 8601 date, or null if it isn't a real date and offset. */
+/**
+ * `YYYY:MM:DD HH:MM:SS` and `±HH:MM` from an ISO 8601 date, or null if it isn't a real date and offset. Midnight on
+ * the Unix or QuickTime epoch is what an unset date reads as, so it counts as none.
+ */
 function parseDate(value: string | undefined): [string, string] | null {
   const m = value?.match(/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|([+-])(\d\d):?(\d\d))$/);
   if (!m) return null;
   const [, y, mo, d, h, mi, s, zone, sign, oh, om] = m as unknown as string[];
   const date = new Date(Date.UTC(+y!, +mo! - 1, +d!, +h!, +mi!, +s!));
   const real = date.getUTCMonth() === +mo! - 1 && date.getUTCDate() === +d! && +h! < 24 && +mi! < 60 && +s! < 60;
-  if (!real || +y! <= 1970 || (zone !== 'Z' && (+om! >= 60 || +oh! * 60 + +om! > 14 * 60))) return null;
+  const placeholder = /^(1970-01-01|1904-01-01)[T ]00:00:00/.test(value!);
+  if (!real || placeholder || (zone !== 'Z' && (+om! >= 60 || +oh! * 60 + +om! > 14 * 60))) return null;
   return [`${y}:${mo}:${d} ${h}:${mi}:${s}`, zone === 'Z' ? '+00:00' : `${sign}${oh}:${om}`];
 }
 
@@ -124,7 +142,7 @@ export function videoMetadata(tags: Record<string, string> = {}, streamTags: Rec
     parseDate(t['com.apple.quicktime.creationdate']) ?? parseDate(t.creation_time) ?? parseDate(lowerKeys(streamTags).creation_time);
   if (taken) [meta.takenAt, meta.takenAtOffset] = taken;
   for (const key of ['com.apple.quicktime.location.iso6709', 'location', 'location-eng']) {
-    const m = t[key]?.match(/^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/);
+    const m = t[key]?.match(/^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)(?:[+-]\d+(?:\.\d+)?)?\/?$/);
     const [lat, lon] = [coordinate(m?.[1], 90), coordinate(m?.[2], 180)];
     if (lat !== null && lon !== null) return { ...meta, lat, lon };
   }
