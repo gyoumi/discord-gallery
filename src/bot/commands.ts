@@ -4,6 +4,7 @@ import { can } from '../core/permissions.js';
 import { db, sql } from '../db/client.js';
 import { browseComponents, browseModals, renderGallery } from './browse.js';
 import { command, type Command, type ComponentHandler, type MessageCommand, type ModalHandler } from './handlers.js';
+import { help, helpComponents } from './help.js';
 import { image, imageComponents, imageModals } from './image.js';
 import { postComponents } from './posts.js';
 import { saveModals, saveToGallery } from './save.js';
@@ -41,7 +42,7 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, create, galleries, upload, image, add, storage, ...sharingCommands];
+export const commands: Command[] = [ping, help, create, galleries, upload, image, add, storage, ...sharingCommands];
 export const messageCommands: MessageCommand[] = [saveToGallery];
 
 const openGallery: ComponentHandler = {
@@ -56,6 +57,6 @@ const openGallery: ComponentHandler = {
 
 export const components: ComponentHandler[] = [
   openGallery, ...sharingComponents, ...uploadComponents, ...browseComponents, ...imageComponents, ...addComponents,
-  ...postComponents, ...storageComponents,
+  ...postComponents, ...storageComponents, ...helpComponents,
 ];
 export const modals: ModalHandler[] = [...uploadModals, ...browseModals, ...imageModals, ...addModals, ...sharingModals, ...storageModals, ...saveModals];
