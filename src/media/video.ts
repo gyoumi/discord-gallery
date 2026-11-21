@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -24,11 +24,21 @@ export function detectVideo(buf: Buffer): VideoFormat | null {
   return null;
 }
 
-type Probe = {
-  format: { tags?: Record<string, string> };
-  streams: { codec_type: string; disposition?: { attached_pic?: number }; tags?: Record<string, string> }[];
-  chapters?: unknown[];
+/**
+ * Codecs whose in-stream metadata we know how to remove, with the filter that removes it. H.264 and HEVC carry
+ * arbitrary data (encoder strings, camera notes) in SEI units; VP8 and VP9 have nowhere to put it. The audio codecs
+ * have no metadata in their streams or setup data. Anything else is refused rather than copied blind.
+ */
+const VIDEO_CODECS: Record<string, string | null> = {
+  h264: 'filter_units=remove_types=6',
+  hevc: 'filter_units=remove_types=39|40',
+  vp8: null,
+  vp9: null,
 };
+const audioAllowed = (codec: string) => codec === 'aac' || codec === 'opus' || codec === 'alac' || codec.startsWith('pcm_');
+
+type Stream = { codec_type: string; codec_name?: string; disposition?: { attached_pic?: number }; tags?: Record<string, string> };
+type Probe = { format: { tags?: Record<string, string> }; streams: Stream[]; chapters?: unknown[] };
 
 const probe = async (file: string): Promise<Probe> =>
   JSON.parse(
@@ -36,7 +46,7 @@ const probe = async (file: string): Promise<Probe> =>
       .stdout,
   );
 
-const isPicture = (s: Probe['streams'][number]) => s.codec_type === 'video' && s.disposition?.attached_pic === 1;
+const isPicture = (s: Stream) => s.codec_type === 'video' && s.disposition?.attached_pic === 1;
 const lowerKeys = (tags: Record<string, string> = {}) => Object.fromEntries(Object.entries(tags).map(([k, v]) => [k.toLowerCase(), v]));
 
 /** Tags the muxer writes on its own. Anything else in a cleaned file means something got through. */
@@ -53,50 +63,168 @@ const ALLOWED_STREAM_TAGS: Record<string, (v: string) => boolean> = {
   duration: (v) => /^[\d:.]+$/.test(v),
 };
 
-/** Everything in the cleaned file's metadata that shouldn't be there, plus any original tag value still in its bytes. */
-function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
-  const found: string[] = [];
-  for (const [key, value] of Object.entries(lowerKeys(cleaned.format.tags))) if (!ALLOWED_FORMAT_TAGS[key]?.(value)) found.push(`format tag ${key}`);
+/**
+ * What's wrong with a cleaned file, as fixed reasons that are safe to log: never a tag name or value from the file.
+ * Any original tag value still in the bytes counts, as do SEI units left in HEVC setup data.
+ */
+function leftovers(original: Probe, cleaned: Probe, data: Buffer, hvccSei: number): string[] {
+  const found = new Set<string>();
+  if (Object.entries(lowerKeys(cleaned.format.tags)).some(([k, v]) => !ALLOWED_FORMAT_TAGS[k]?.(v))) found.add('format tag');
   for (const s of cleaned.streams) {
-    if (s.codec_type !== 'video' && s.codec_type !== 'audio') found.push(`${s.codec_type} stream`);
-    if (isPicture(s)) found.push('cover picture');
-    for (const [key, value] of Object.entries(lowerKeys(s.tags))) if (!ALLOWED_STREAM_TAGS[key]?.(value)) found.push(`stream tag ${key}`);
+    if (s.codec_type !== 'video' && s.codec_type !== 'audio') found.add('extra stream');
+    if (isPicture(s)) found.add('cover picture');
+    if (Object.entries(lowerKeys(s.tags)).some(([k, v]) => !ALLOWED_STREAM_TAGS[k]?.(v))) found.add('stream tag');
   }
-  if (cleaned.chapters?.length) found.push('chapters');
+  if (cleaned.chapters?.length) found.add('chapters');
+  if (hvccSei) found.add('HEVC setup SEI');
   const kept = new Set([cleaned.format.tags, ...cleaned.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {})));
   const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {}));
-  for (const value of new Set(values)) if (value.length >= 4 && !kept.has(value) && data.includes(value)) found.push(`original value "${value.slice(0, 12)}"`);
-  return found;
+  if ([...new Set(values)].some((v) => v.length >= 4 && !kept.has(v) && data.includes(v))) found.add('original tag value');
+  return [...found];
 }
 
-const round2 = (n: number) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : null);
+const coordinate = (value: string | undefined, max: number) => {
+  const n = Number(value);
+  return Number.isFinite(n) && Math.abs(n) <= max ? Math.round(n * 100) / 100 : null;
+};
+
+/** `YYYY:MM:DD HH:MM:SS` and `±HH:MM` from an ISO 8601 date, or null if it isn't a real date and offset. */
+function parseDate(value: string | undefined): [string, string] | null {
+  const m = value?.match(/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|([+-])(\d\d):?(\d\d))$/);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, s, zone, sign, oh, om] = m as unknown as string[];
+  const date = new Date(Date.UTC(+y!, +mo! - 1, +d!, +h!, +mi!, +s!));
+  const real = date.getUTCMonth() === +mo! - 1 && date.getUTCDate() === +d! && +h! < 24 && +mi! < 60 && +s! < 60;
+  if (!real || +y! <= 1970 || (zone !== 'Z' && (+oh! > 14 || +om! >= 60))) return null;
+  return [`${y}:${mo}:${d} ${h}:${mi}:${s}`, zone === 'Z' ? '+00:00' : `${sign}${oh}:${om}`];
+}
 
 /** The date taken and location, read the way `extractMetadata` reads them from photos. */
 export function videoMetadata(tags: Record<string, string> = {}): PhotoMetadata {
   const t = lowerKeys(tags);
   const meta: PhotoMetadata = { takenAt: null, takenAtOffset: null, lat: null, lon: null, orientation: 1 };
-  const date = (value: string | undefined) =>
-    value?.match(/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)$/);
-  const local = date(t['com.apple.quicktime.creationdate']);
-  const utc = date(t.creation_time);
-  const m = local ?? utc;
-  if (m && Number(m[1]) > 1970) {
-    meta.takenAt = `${m[1]}:${m[2]}:${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
-    const zone = m[7]!;
-    meta.takenAtOffset = zone === 'Z' ? '+00:00' : `${zone.slice(0, 3)}:${zone.slice(-2)}`;
+  const taken = parseDate(t['com.apple.quicktime.creationdate']) ?? parseDate(t.creation_time);
+  if (taken) [meta.takenAt, meta.takenAtOffset] = taken;
+  for (const key of ['com.apple.quicktime.location.iso6709', 'location', 'location-eng']) {
+    const m = t[key]?.match(/^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/);
+    const [lat, lon] = [coordinate(m?.[1], 90), coordinate(m?.[2], 180)];
+    if (lat !== null && lon !== null) return { ...meta, lat, lon };
   }
-  const loc = (t['com.apple.quicktime.location.iso6709'] ?? t.location ?? t['location-eng'])?.match(/^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/);
-  if (loc) [meta.lat, meta.lon] = [round2(Number(loc[1])), round2(Number(loc[2]))];
   return meta;
 }
 
+/** Where child boxes start inside each box on the way from `moov` down to an HEVC sample entry's `hvcC`. */
+const CHILDREN_AT: Record<string, number> = { moov: 8, trak: 8, mdia: 8, minf: 8, stbl: 8, stsd: 16, hvc1: 86, hev1: 86 };
+const SEI_TYPES = new Set([39, 40]);
+
+function* boxes(buf: Buffer, from: number, to: number) {
+  for (let at = from; at + 8 <= to; ) {
+    const size = buf.readUInt32BE(at);
+    if (size < 8 || at + size > to) throw new Error('bad box size');
+    yield { type: buf.toString('latin1', at + 4, at + 8), start: at, end: at + size };
+    at += size;
+  }
+}
+
+/** Rebuilds a box with SEI arrays dropped from any `hvcC` inside it, counting what was dropped. */
+function dropSei(buf: Buffer, type: string, count: { sei: number }): Buffer {
+  if (type === 'hvcC') {
+    const kept: Buffer[] = [];
+    let at = 31;
+    for (let n = buf[30]!; n > 0; n--) {
+      const start = at;
+      const nalType = buf[at]! & 0x3f;
+      at += 3;
+      for (let units = buf.readUInt16BE(start + 1); units > 0; units--) at += 2 + buf.readUInt16BE(at);
+      if (at > buf.length) throw new Error('bad hvcC');
+      if (SEI_TYPES.has(nalType)) count.sei++;
+      else kept.push(buf.subarray(start, at));
+    }
+    const out = Buffer.concat([buf.subarray(0, 31), ...kept]);
+    out.writeUInt32BE(out.length, 0);
+    out[30] = kept.length;
+    return out;
+  }
+  const at = CHILDREN_AT[type];
+  if (at === undefined) return buf;
+  const out = Buffer.concat([buf.subarray(0, at), ...[...boxes(buf, at, buf.length)].map((b) => dropSei(buf.subarray(b.start, b.end), b.type, count))]);
+  out.writeUInt32BE(out.length, 0);
+  return out;
+}
+
+/** Reads the `moov` box of an MP4 or MOV file without loading the rest. */
+async function readMoov(file: string) {
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    const head = Buffer.alloc(16);
+    for (let at = 0; at + 8 <= size; ) {
+      await handle.read(head, 0, 16, at);
+      const boxSize = head.readUInt32BE(0) === 1 ? Number(head.readBigUInt64BE(8)) : head.readUInt32BE(0) || size - at;
+      if (boxSize < 8) throw new Error('bad box size');
+      if (head.toString('latin1', 4, 8) === 'moov') {
+        const moov = Buffer.alloc(boxSize);
+        await handle.read(moov, 0, boxSize, at);
+        return { moov, start: at, last: at + boxSize === size };
+      }
+      at += boxSize;
+    }
+    throw new Error('no moov box');
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * ffmpeg's SEI filter skips the `hvcC` setup box, where encoders also put SEI, so drop those arrays here. Only works
+ * when `moov` is the last box, as ffmpeg writes it without `faststart`: its size can then change without moving the
+ * sample data that the chunk offsets point to.
+ */
+async function dropHvccSei(file: string) {
+  const { moov, start, last } = await readMoov(file);
+  if (!last) throw new Error('moov is not the last box');
+  const count = { sei: 0 };
+  const cleaned = dropSei(moov, 'moov', count);
+  if (!count.sei) return;
+  const handle = await open(file, 'r+');
+  try {
+    await handle.truncate(start);
+    await handle.write(cleaned, 0, cleaned.length, start);
+  } finally {
+    await handle.close();
+  }
+}
+
+const countHvccSei = async (file: string) => {
+  const count = { sei: 0 };
+  dropSei((await readMoov(file)).moov, 'moov', count);
+  return count.sei;
+};
+
 export class NoVideoStream extends Error {}
+
+/** A codec we can't clean in-stream metadata from. The codec name comes from ffprobe, so it's safe to show. */
+export class UnsupportedCodec extends Error {}
+
+const ffmpeg = (input: string, args: string[], output: string) =>
+  run(
+    'ffmpeg',
+    [
+      '-v', 'error', '-y', '-i', input, ...args,
+      '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
+      '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
+      output,
+    ],
+    { timeout: TIMEOUT_MS },
+  );
 
 /**
  * Copies the first video and audio streams into a fresh file with no metadata, chapters, cover pictures or other
- * streams. Players use only those, and extra tracks (iPhone spatial audio) may not be copyable.
+ * streams. Players use only those, and extra tracks (iPhone spatial audio) may not be copyable. SEI units go too.
  * Nothing is re-encoded, so quality and size stay the same, and the rotation (in the stream's display matrix) is kept.
  * `bitexact` keeps the result identical for identical input, so repeats can be matched by hash.
+ * MP4 and MOV take two passes: the first writes `moov` last so `hvcC` can be cleaned, the second moves it to the front
+ * so playback can start before the whole file downloads.
  * `leftovers` lists anything identifying still in the result; the caller must not store it if there is any.
  */
 export async function stripVideo(original: Buffer, format: VideoFormat): Promise<{ data: Buffer; meta: PhotoMetadata; leftovers: string[] }> {
@@ -106,21 +234,24 @@ export async function stripVideo(original: Buffer, format: VideoFormat): Promise
     const output = join(dir, `out.${format}`);
     await writeFile(input, original);
     const before = await probe(input);
-    if (!before.streams.some((s) => s.codec_type === 'video' && !isPicture(s))) throw new NoVideoStream();
-    await run(
-      'ffmpeg',
-      [
-        '-v', 'error', '-y', '-i', input,
-        '-map', '0:V:0', '-map', '0:a:0?', '-c', 'copy',
-        '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
-        '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
-        ...(format === 'webm' ? [] : ['-movflags', '+faststart']),
-        '-f', format, output,
-      ],
-      { timeout: TIMEOUT_MS },
-    );
+    const video = before.streams.find((s) => s.codec_type === 'video' && !isPicture(s));
+    const audio = before.streams.find((s) => s.codec_type === 'audio');
+    if (!video) throw new NoVideoStream();
+    const filter = VIDEO_CODECS[video.codec_name ?? ''];
+    if (filter === undefined) throw new UnsupportedCodec(video.codec_name ?? 'unknown');
+    if (audio && !audioAllowed(audio.codec_name ?? '')) throw new UnsupportedCodec(audio.codec_name ?? 'unknown');
+    const streams = ['-map', '0:V:0', '-map', '0:a:0?', '-c', 'copy', ...(filter ? ['-bsf:v', filter] : [])];
+    if (format === 'webm') {
+      await ffmpeg(input, [...streams, '-f', format], output);
+    } else {
+      const firstPass = join(dir, `pass1.${format}`);
+      await ffmpeg(input, [...streams, '-f', format], firstPass);
+      await dropHvccSei(firstPass);
+      await ffmpeg(firstPass, ['-map', '0', '-c', 'copy', '-movflags', '+faststart', '-f', format], output);
+    }
     const data = await readFile(output);
-    return { data, meta: videoMetadata(before.format.tags), leftovers: leftovers(before, await probe(output), data) };
+    const hvccSei = format === 'webm' ? 0 : await countHvccSei(output);
+    return { data, meta: videoMetadata(before.format.tags), leftovers: leftovers(before, await probe(output), data, hvccSei) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,9 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareMedia, Rejected } from '../../src/media/prepare.js';
+import { videoMetadata } from '../../src/media/video.js';
 import { phoneJpeg, uprightPng } from './fixtures.js';
-import { phoneVideo, probeVideo, VIDEO_LEAKS } from './video-fixtures.js';
+import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS } from './video-fixtures.js';
 
 const leaksIn = (buf: Buffer) => VIDEO_LEAKS.filter((s) => buf.includes(s));
+const MUXER_TAGS = ['major_brand', 'minor_version', 'compatible_brands', 'encoder', 'handler_name', 'vendor_id', 'language', 'DURATION'];
+const extraTags = async (buf: Buffer) => Object.keys((await probeVideo(buf)).tags).filter((k) => !MUXER_TAGS.includes(k));
 
 let mov: Buffer;
 let mp4: Buffer;
@@ -18,19 +21,23 @@ beforeAll(async () => {
 });
 
 describe('prepareMedia with videos', () => {
-  it('cleans an iPhone MOV: no location or device details, still rotated, stored as MOV', async () => {
-    expect(leaksIn(mov), 'leaks in the iPhone-style test MOV before cleaning').toEqual(expect.arrayContaining(['35.0394', 'iPhone 17 Pro', 'ISO6709']));
+  it('cleans an iPhone-style HEVC MOV: no location, device or encoder details, still rotated, still plays', async () => {
+    expect(leaksIn(mov), 'leaks in the test MOV before cleaning').toEqual(expect.arrayContaining(['35.0394', 'iPhone 17 Pro', 'ISO6709', SEI_LEAKS.hevc]));
+    const rotation = (await probeVideo(mov)).rotation;
+    expect(rotation, 'display rotation of the test MOV before cleaning').not.toBe(0);
     const prepared = await prepareMedia(mov);
-    expect([prepared.ext, prepared.mime], 'iPhone MOV type').toEqual(['mov', 'video/quicktime']);
-    expect(leaksIn(prepared.data), 'location and device strings left in the cleaned iPhone MOV').toEqual([]);
+    expect([prepared.ext, prepared.mime], 'MOV type').toEqual(['mov', 'video/quicktime']);
+    expect(leaksIn(prepared.data), 'leaks left in the cleaned MOV').toEqual([]);
+    expect(await extraTags(prepared.data), 'tags left in the cleaned MOV beyond what the muxer writes').toEqual([]);
     const probe = await probeVideo(prepared.data);
-    expect(probe.rotation, 'display rotation of the cleaned iPhone MOV, recorded at 90').toBe(90);
-    expect(probe.streams, 'streams in the cleaned iPhone MOV').toEqual(['video', 'audio']);
+    expect(probe.rotation, 'display rotation after cleaning').toBe(rotation);
+    expect(probe.streams, 'streams in the cleaned MOV').toEqual(['video', 'audio']);
+    expect(await decodes(prepared.data), 'the cleaned HEVC MOV decodes without errors').toBe(true);
   });
 
   it('keeps the date taken and rounded location from an iPhone MOV for the database', async () => {
     const { meta } = await prepareMedia(mov);
-    expect(meta, 'metadata read from the iPhone MOV (creationdate 2026-11-14T17:42:03+0900, location +35.0394+135.7292)').toMatchObject({
+    expect(meta, 'metadata read from the MOV (creationdate 2026-11-14T17:42:03+0900, location +35.0394+135.7292)').toMatchObject({
       takenAt: '2026:11:14 17:42:03',
       takenAtOffset: '+09:00',
       lat: 35.04,
@@ -38,10 +45,16 @@ describe('prepareMedia with videos', () => {
     });
   });
 
-  it('cleans an Android-style MP4 and reads its UTC creation time', async () => {
+  it('cleans an Android-style H.264 MP4, SEI in its frames included, and reads its UTC creation time', async () => {
+    expect(leaksIn(mp4), 'leaks in the test MP4 before cleaning').toEqual(expect.arrayContaining(['SN-PRIVATE', SEI_LEAKS.h264, SEI_LEAKS.x264]));
+    expect(await extraTags(mp4), 'tags in the test MP4 before cleaning (newer ffmpeg stores location as binary `loci`)').toEqual(
+      expect.arrayContaining(['location', 'creation_time', 'comment']),
+    );
     const prepared = await prepareMedia(mp4);
-    expect([prepared.ext, prepared.mime], 'Android MP4 type').toEqual(['mp4', 'video/mp4']);
-    expect(leaksIn(prepared.data), 'location and comment strings left in the cleaned MP4').toEqual([]);
+    expect([prepared.ext, prepared.mime], 'MP4 type').toEqual(['mp4', 'video/mp4']);
+    expect(leaksIn(prepared.data), 'leaks left in the cleaned MP4').toEqual([]);
+    expect(await extraTags(prepared.data), 'tags left in the cleaned MP4 beyond what the muxer writes').toEqual([]);
+    expect(await decodes(prepared.data), 'the cleaned H.264 MP4 decodes without errors').toBe(true);
     expect(prepared.meta, 'metadata read from the MP4 (creation_time 2026-11-14T08:42:03Z, location +35.0394+135.7292)').toMatchObject({
       takenAt: '2026:11:14 08:42:03',
       takenAtOffset: '+00:00',
@@ -50,10 +63,12 @@ describe('prepareMedia with videos', () => {
     });
   });
 
-  it('cleans a WebM', async () => {
+  it('cleans a VP9 and Opus WebM', async () => {
+    expect(leaksIn(webm), 'leaks in the test WebM before cleaning').toEqual(expect.arrayContaining(['35.0394', 'SN-PRIVATE']));
     const prepared = await prepareMedia(webm);
     expect([prepared.ext, prepared.mime], 'WebM type').toEqual(['webm', 'video/webm']);
-    expect(leaksIn(prepared.data), 'title and comment strings left in the cleaned WebM').toEqual([]);
+    expect(leaksIn(prepared.data), 'leaks left in the cleaned WebM').toEqual([]);
+    expect(await extraTags(prepared.data), 'tags left in the cleaned WebM beyond what the muxer writes').toEqual([]);
   });
 
   it('drops an embedded cover picture, which can carry its own EXIF', async () => {
@@ -66,13 +81,17 @@ describe('prepareMedia with videos', () => {
   });
 
   it('cleans the same video to the same bytes, so a repeat in one upload is caught', async () => {
-    const [a, b] = [await prepareMedia(mp4), await prepareMedia(mp4)];
-    expect(b.sha256, 'hash of the same MP4 cleaned twice').toBe(a.sha256);
+    const [a, b] = [await prepareMedia(mov), await prepareMedia(mov)];
+    expect(b.sha256, 'hash of the same MOV cleaned twice').toBe(a.sha256);
   });
 
-  it('refuses audio-only files and broken videos', async () => {
+  it('refuses audio-only files, codecs it cannot clean, and broken videos', async () => {
     const audio = await phoneVideo({ container: 'mp4', audioOnly: true });
     await expect(prepareMedia(audio), 'audio-only MP4').rejects.toEqual(new Rejected('has no video in it'));
+    const vorbis = await phoneVideo({ container: 'webm', webmAudio: 'vorbis' });
+    await expect(prepareMedia(vorbis), 'WebM with Vorbis audio, whose setup data holds comments').rejects.toEqual(
+      new Rejected("uses vorbis, which the bot can't clean safely"),
+    );
     const broken = Buffer.concat([mp4.subarray(0, 64), Buffer.alloc(4096)]);
     await expect(prepareMedia(broken), 'MP4 cut off after 64 bytes').rejects.toThrow(Rejected);
   });
@@ -83,5 +102,25 @@ describe('prepareMedia with videos', () => {
     await expect(prepareMedia(Buffer.from('%PDF-1.7 not an image')), 'a PDF').rejects.toEqual(
       new Rejected('not a supported photo or video type (JPEG, PNG, WebP, GIF, HEIC, AVIF, MP4, MOV or WebM)'),
     );
+  });
+});
+
+describe('videoMetadata', () => {
+  it('skips impossible dates and out-of-range coordinates, falling back to the next tag', () => {
+    expect(
+      videoMetadata({
+        'com.apple.quicktime.creationdate': '2026-02-30T10:00:00+0900',
+        creation_time: '2026-02-27T01:00:00.000000Z',
+        'com.apple.quicktime.location.ISO6709': '+95.0000+200.0000/',
+        location: '-33.8688+151.2093/',
+      }),
+      'Feb 30 local date with a valid UTC fallback; latitude 95 with a valid fallback location',
+    ).toEqual({ takenAt: '2026:02:27 01:00:00', takenAtOffset: '+00:00', lat: -33.87, lon: 151.21, orientation: 1 });
+  });
+
+  it('ignores zero dates and offsets past ±14 hours', () => {
+    expect(videoMetadata({ creation_time: '1970-01-01T00:00:00.000000Z' }).takenAt, 'Unix epoch creation_time').toBeNull();
+    expect(videoMetadata({ creation_time: '1904-01-01T00:00:00Z' }).takenAt, 'QuickTime epoch creation_time').toBeNull();
+    expect(videoMetadata({ 'com.apple.quicktime.creationdate': '2026-11-14T17:42:03+2500' }).takenAt, '+25:00 offset').toBeNull();
   });
 });
