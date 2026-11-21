@@ -87,7 +87,7 @@ export const HELP_TOPICS = {
       '## Add to gallery',
       '- Right-click a message with images (long-press on mobile), then choose **Apps › Add to gallery**.',
       '- The images are copied into your storage like an upload, up to 10 per message. On someone else\'s message, the caption starts as "From" and their name, which you can change.',
-      '- On photos that are already in your storage, it adds them to a gallery without making copies.',
+      '- To add photos you\'ve already uploaded without making copies, use it on the bot\'s storage message that holds them.',
       MORE,
     ],
   },
