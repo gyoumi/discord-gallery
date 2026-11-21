@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { detectFormat, extractMetadata, stripMetadata, type PhotoMetadata } from './strip.js';
 import { leftoverMetadata } from './verify.js';
-import { detectVideo, NoVideoStream, stripVideo, UnsupportedCodec, VIDEO_TYPES } from './video.js';
+import { CutOff, detectVideo, NoVideoStream, stripVideo, UnsupportedCodec, VIDEO_TYPES } from './video.js';
 
 export type PreparedImage = {
   data: Buffer;
@@ -76,6 +76,7 @@ export async function prepareMedia(original: Buffer, { maxBytes = Infinity } = {
     stripped = await stripVideo(original, video);
   } catch (err) {
     if (err instanceof NoVideoStream) throw new Rejected('has no video in it');
+    if (err instanceof CutOff) throw new Rejected("seems to be cut off partway, so it wasn't uploaded");
     if (err instanceof UnsupportedCodec) throw new Rejected(`uses ${err.message}, which the bot can't clean safely`);
     console.warn('Video cleaning failed:', err instanceof Error ? err.message.split('\n')[0] : err);
     throw new Rejected("couldn't be read safely, so it wasn't uploaded");

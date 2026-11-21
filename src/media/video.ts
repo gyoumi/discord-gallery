@@ -75,7 +75,7 @@ const VIDEO_CODECS: Record<string, string | null> = {
 const audioAllowed = (codec: string) => codec === 'aac' || codec === 'opus' || codec === 'alac' || codec.startsWith('pcm_');
 
 type Stream = { codec_type: string; codec_name?: string; disposition?: { attached_pic?: number }; tags?: Record<string, string> };
-export type Probe = { format: { tags?: Record<string, string> }; streams: Stream[]; chapters?: unknown[] };
+export type Probe = { format: { tags?: Record<string, string>; duration?: string }; streams: Stream[]; chapters?: unknown[] };
 
 const probe = async (file: string): Promise<Probe> =>
   JSON.parse(
@@ -287,6 +287,9 @@ export async function inspectMoov(file: string) {
 
 export class NoVideoStream extends Error {}
 
+/** The cleaned copy came out shorter than the file says it is. */
+export class CutOff extends Error {}
+
 /** A codec we can't clean in-stream metadata from. The codec name comes from ffprobe, so it's safe to show. */
 export class UnsupportedCodec extends Error {}
 
@@ -341,7 +344,11 @@ export async function stripVideo(original: Buffer, format: VideoFormat): Promise
       if (moov.icc) problems.push('ICC profile');
     }
     const data = await readFile(output);
-    return { data, meta: videoMetadata(before.format.tags, video.tags), leftovers: [...problems, ...leftovers(before, await probe(output), data)] };
+    const after = await probe(output);
+    // A cut-off WebM just ends early without an error, but its header still has the full duration.
+    const [claimed, kept] = [Number(before.format.duration), Number(after.format.duration)];
+    if (Number.isFinite(claimed) && Number.isFinite(kept) && kept < claimed - Math.max(0.5, claimed * 0.01)) throw new CutOff();
+    return { data, meta: videoMetadata(before.format.tags, video.tags), leftovers: [...problems, ...leftovers(before, after, data)] };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

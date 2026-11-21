@@ -104,9 +104,11 @@ describe('prepareMedia with videos', () => {
   });
 
   it('refuses a video cut off partway through its frames instead of storing a shorter clip', async () => {
-    const { data } = await prepareMedia(mp4);
-    const cut = data.subarray(0, Math.floor(data.length * 0.6));
-    await expect(prepareMedia(cut), 'fast-start MP4 cut off at 60%, its index intact').rejects.toThrow(Rejected);
+    for (const [name, original] of [['fast-start MP4', mp4], ['MOV', mov], ['WebM', webm]] as const) {
+      const { data } = await prepareMedia(original);
+      const cut = data.subarray(0, Math.floor(data.length * 0.6));
+      await expect(prepareMedia(cut), `${name} cut off at 60%`).rejects.toThrow(Rejected);
+    }
   });
 
   it('accepts MP4s whose brands reappear in the cleaned file', async () => {
