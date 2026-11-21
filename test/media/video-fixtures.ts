@@ -33,6 +33,8 @@ type Options = {
   audioSeconds?: number;
   /** Frames between keyframes (30 frames a second), where a split can cut. */
   keyframeEvery?: number;
+  /** Seconds at which the only keyframes are, instead of `keyframeEvery` (H.264 only). */
+  keyframesAt?: number[];
   /** Seconds the first frame's timestamp starts at, as in a clip cut from a longer recording without re-timing. */
   startsAt?: number;
 };
@@ -53,7 +55,7 @@ const ffmpeg = (args: string[]) => run('ffmpeg', ['-v', 'error', '-y', ...args])
  * model). MP4 is H.264 with an Android camera's `location` and UTC `creation_time`, plus SEI user data in its frames.
  * WebM has title and comment tags.
  */
-export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, seconds = 2, audioSeconds = seconds, keyframeEvery, startsAt }: Options): Promise<Buffer> {
+export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, seconds = 2, audioSeconds = seconds, keyframeEvery, keyframesAt, startsAt }: Options): Promise<Buffer> {
   return inTemp(async (dir) => {
     const base = join(dir, `base.${container}`);
     const sources = audioOnly
@@ -66,7 +68,11 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
       webm: ['-c:v', 'libvpx-vp9', '-b:v', '200k'],
     }[container];
     const audio = container !== 'webm' ? ['aac'] : webmAudio === 'vorbis' ? ['vorbis', '-strict', 'experimental', '-ac', '2'] : [webmAudio];
-    const keyframes = keyframeEvery ? ['-g', String(keyframeEvery), '-keyint_min', String(keyframeEvery), '-sc_threshold', '0'] : [];
+    const keyframes = keyframesAt
+      ? ['-force_key_frames', keyframesAt.join(','), '-g', '100000', '-sc_threshold', '0']
+      : keyframeEvery
+        ? ['-g', String(keyframeEvery), '-keyint_min', String(keyframeEvery), '-sc_threshold', '0']
+        : [];
     const codecs = [...(audioOnly ? [] : [...video, ...keyframes]), '-c:a', ...audio];
     const tags =
       container === 'mov'

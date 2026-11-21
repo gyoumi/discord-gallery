@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { prepareMedia, Rejected } from './prepare.js';
 import { detectFormat, type PhotoMetadata } from './strip.js';
-import { detectVideo, isPicture, leftovers, probe, VIDEO_TYPES, videoMetadata, type Probe, type VideoFormat } from './video.js';
+import { cutOff, detectVideo, isPicture, leftovers, probe, VIDEO_TYPES, videoMetadata, type Probe, type VideoFormat } from './video.js';
 
 const run = promisify(execFile);
 
@@ -12,10 +12,11 @@ const run = promisify(execFile);
 export const MAX_SPLIT_BYTES = 500 * 1024 * 1024;
 /** Parts aim below the limit, since cuts land on keyframes rather than at exact sizes. */
 const MARGIN = 0.9;
-const MAX_PARTS = 100;
 /** Cutting copies frames, so even 500 MB takes seconds; this only stops a stuck ffmpeg. */
 const SEGMENT_TIMEOUT_MS = 5 * 60_000;
 const UNREADABLE = "couldn't be read safely, so it wasn't uploaded";
+const CUT_OFF = "seems to be cut off partway, so it wasn't uploaded";
+const TOO_FAR_APART = "can't be cut into small enough parts: its keyframes are too far apart";
 
 /** How many parts a video of `size` bytes is likely to need. */
 export const estimateParts = (size: number, maxPartBytes: number) => Math.max(2, Math.ceil(size / (maxPartBytes * MARGIN)));
@@ -51,18 +52,82 @@ async function readHead(file: string): Promise<Buffer> {
   }
 }
 
-/** Cuts at the first keyframe after every `seconds`, keeping only the streams cleaning keeps. */
-async function segment(input: string, dir: string, format: VideoFormat, seconds: number): Promise<string[]> {
+type Packet = { stream: number; start: number; end: number; size: number; key: boolean };
+
+/** Every packet of the given streams, in seconds on the file's own timeline. */
+async function packets(input: string, streams: number[]): Promise<Packet[]> {
+  const { stdout } = await run(
+    'ffprobe',
+    ['-v', 'error', '-show_entries', 'packet=stream_index,pts_time,dts_time,duration_time,size,flags', '-of', 'compact=p=0', input],
+    { timeout: SEGMENT_TIMEOUT_MS, maxBuffer: 256 << 20 },
+  );
+  return stdout.split('\n').flatMap((line) => {
+    const f = Object.fromEntries(line.split('|').map((kv) => kv.split('=')));
+    const stream = Number(f.stream_index);
+    const pts = Number(f.pts_time);
+    const start = Number.isFinite(pts) ? pts : Number(f.dts_time);
+    if (!streams.includes(stream) || !Number.isFinite(start)) return [];
+    const duration = Number(f.duration_time);
+    return [{ stream, start, end: start + (Number.isFinite(duration) ? duration : 0), size: Number(f.size), key: f.flags?.startsWith('K') ?? false }];
+  });
+}
+
+/** How long a stream's packets run, or NaN if it has none. */
+function span(list: Packet[], stream?: number): number {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const p of list) {
+    if (p.stream !== stream) continue;
+    first = Math.min(first, p.start);
+    last = Math.max(last, p.end);
+  }
+  return last > first ? last - first : NaN;
+}
+
+/**
+ * Times to cut at so each part holds at most `target` bytes of packets. Parts can only start at keyframes, so each cut
+ * is between two of them, where it can only land on the later one. `offset` is the file's start, which ffmpeg takes
+ * off every timestamp.
+ */
+function plan(list: Packet[], video: number, offset: number, target: number, maxPartBytes: number): number[] {
+  const keys = list.filter((p) => p.stream === video && p.key).map((p) => p.start).sort((a, b) => a - b);
+  const bytes = keys.map(() => 0);
+  for (const p of list) {
+    let i = 0;
+    for (let lo = 0, hi = keys.length - 1; lo <= hi; ) {
+      const mid = (lo + hi) >> 1;
+      if (keys[mid]! <= p.start) (i = mid), (lo = mid + 1);
+      else hi = mid - 1;
+    }
+    bytes[i]! += p.size;
+  }
+  const cuts: number[] = [];
+  let sum = 0;
+  for (const [i, b] of bytes.entries()) {
+    if (b > maxPartBytes) throw new Rejected(TOO_FAR_APART);
+    if (sum && sum + b > target) {
+      cuts.push((keys[i - 1]! + keys[i]!) / 2 - offset);
+      sum = 0;
+    }
+    sum += b;
+  }
+  return cuts;
+}
+
+/** Cuts at the given times, keeping only the streams cleaning keeps. */
+async function segment(input: string, dir: string, format: VideoFormat, cuts: number[]): Promise<string[]> {
   await run(
     'ffmpeg',
     [
       '-v', 'error', '-y', '-xerror', '-i', input,
       '-map', '0:V:0', '-map', '0:a:0?', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1',
-      '-f', 'segment', '-segment_time', seconds.toFixed(3), '-reset_timestamps', '1', '-segment_format', format,
+      '-f', 'segment', '-segment_times', cuts.map((t) => t.toFixed(6)).join(','), '-reset_timestamps', '1', '-segment_format', format,
       join(dir, `raw-%03d.${format}`),
     ],
     { timeout: SEGMENT_TIMEOUT_MS },
-  );
+  ).catch(() => {
+    throw new Rejected(UNREADABLE);
+  });
   return (await readdir(dir)).filter((f) => f.startsWith('raw-')).sort().map((f) => join(dir, f));
 }
 
@@ -104,21 +169,31 @@ export async function splitVideo(input: string, dir: string, maxPartBytes: numbe
   });
   const video = original.streams.find((s) => s.codec_type === 'video' && !isPicture(s));
   if (!video) throw new Rejected('has no video in it');
-  const seconds = Number(original.format.duration);
-  if (!(seconds > 0)) throw new Rejected(UNREADABLE);
+  const audio = original.streams.find((s) => s.codec_type === 'audio');
+  const kept = [video, ...(audio ? [audio] : [])];
+  const list = await packets(input, kept.map((s) => s.index!)).catch(() => {
+    throw new Rejected(UNREADABLE);
+  });
+  if (!list.some((p) => p.key)) throw new Rejected(UNREADABLE);
 
-  let count = estimateParts((await stat(input)).size, maxPartBytes);
-  let previous = 0;
-  while (count <= MAX_PARTS) {
-    const raw = await segment(input, dir, format, seconds / count);
-    const largest = Math.max(...(await Promise.all(raw.map(async (f) => (await stat(f)).size))));
-    const parts = largest <= maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
+  // Each part's own header states only its own length, so a file that ends early has to be caught here, the way
+  // cleaning catches it, by comparing what the kept tracks hold with what the original claims.
+  const lengths = kept.map((s) => span(list, s.index));
+  const held: Probe = {
+    format: { duration: String(Math.max(...lengths)) },
+    streams: kept.map((s, i) => ({ codec_type: s.codec_type, duration: String(lengths[i]) })),
+  };
+  if (cutOff(original, held)) throw new Rejected(CUT_OFF);
+
+  const offset = Number(original.format.start_time ?? 0);
+  // Packets are sorted into parts by timestamp, not by where ffmpeg interleaves them, so leave more room on a retry.
+  for (const margin of [MARGIN, 0.8, 0.7]) {
+    const cuts = plan(list, video.index!, offset, maxPartBytes * margin, maxPartBytes);
+    const raw = cuts.length ? await segment(input, dir, format, cuts) : [];
+    const largest = Math.max(0, ...(await Promise.all(raw.map(async (f) => (await stat(f)).size))));
+    const parts = raw.length && largest <= maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
     if (parts) return { parts, ...VIDEO_TYPES[format], meta: videoMetadata(original.format.tags, video.tags) };
     await Promise.all(raw.map((f) => rm(f, { force: true })));
-    // Asking for more parts than there are keyframes to cut at gives no more parts.
-    if (raw.length <= previous) break;
-    previous = raw.length;
-    count = Math.max(count + 1, Math.ceil((count * largest) / (maxPartBytes * MARGIN)));
   }
-  throw new Rejected("can't be cut into small enough parts: its keyframes are too far apart");
+  throw new Rejected("can't be cut into small enough parts");
 }

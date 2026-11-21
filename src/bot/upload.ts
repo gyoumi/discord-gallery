@@ -232,7 +232,8 @@ export async function storeUpload(interaction: ModalSubmitInteraction, request: 
     waitedTooLong(interaction);
     const dest = await unchangedDestination(interaction, request);
     const { ready, rejected, oversized } = await prepareAll(files, dest);
-    const splits = oversized.map((source) => offerSplit({ ...request, userId: user.id, source }, dest.sizeLimit));
+    const { files: _files, ...rest } = request;
+    const splits = oversized.map((source) => offerSplit({ ...rest, userId: user.id, source }, dest.sizeLimit));
     if (!ready.length) {
       await interaction.editReply(nothingUploadedView(rejected, splits));
       return;
@@ -391,7 +392,10 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
         }
         const result = uploadResultView({ ...(await storeReady(interaction, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
         onPosted();
-        await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result)));
+        // A reply can fail once the interaction's 15 minutes are up; the rest of the parts still need storing.
+        await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result))).catch((error) =>
+          console.warn('Split result reply failed', user.id, error),
+        );
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

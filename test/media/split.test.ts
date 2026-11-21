@@ -53,6 +53,21 @@ describe('splitVideo', () => {
     });
   });
 
+  it('cuts at unevenly spaced keyframes when evenly spaced cuts would land on the same one', async () => {
+    const original = await phoneVideo({ container: 'mp4', seconds: 8, keyframesAt: [0, 1, 6] });
+    const limit = Math.ceil(original.length * 0.7);
+    const result = await split(original, limit);
+    const what = `8 s MP4 of ${original.length} bytes with keyframes at 0, 1 and 6 s, ${limit}-byte limit`;
+    expect(result.parts.length, `parts for ${what}`).toBe(3);
+    for (const [i, part] of result.parts.entries()) expect(part.size, `part ${i + 1} of ${what}: bytes`).toBeLessThanOrEqual(limit);
+  });
+
+  it('refuses a WebM cut off partway, though its cut parts would each look whole', async () => {
+    const original = await phoneVideo({ container: 'webm', seconds: 8, keyframeEvery: 30 });
+    const cut = original.subarray(0, Math.floor(original.length * 0.7));
+    await expect(split(cut, Math.ceil(cut.length / 3)), '8 s WebM cut off at 70%').rejects.toThrow(/cut off partway|couldn't be read/);
+  });
+
   it('refuses a video whose keyframes are too far apart to cut parts small enough', async () => {
     const original = await phoneVideo({ container: 'mp4', seconds: 8, keyframeEvery: 240 });
     await expect(split(original, Math.ceil(original.length / 3)), '8 s MP4 with a single keyframe, split three ways').rejects.toThrow(/keyframes/);

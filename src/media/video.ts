@@ -75,6 +75,7 @@ const VIDEO_CODECS: Record<string, string | null> = {
 const audioAllowed = (codec: string) => codec === 'aac' || codec === 'opus' || codec === 'alac' || codec.startsWith('pcm_');
 
 type Stream = {
+  index?: number;
   codec_type: string;
   codec_name?: string;
   duration?: string;
@@ -322,7 +323,7 @@ const shorter = (claimed: number, kept: number) =>
  * own duration (WebM's `DURATION` tags are optional), the whole file's is compared too, but only if the file has no
  * other tracks that cleaning drops and that could run longer.
  */
-function cutOff(before: Probe, after: Probe): boolean {
+export function cutOff(before: Probe, after: Probe): boolean {
   const types = ['video', 'audio'] as const;
   if (types.some((type) => shorter(trackDuration(before, type), trackDuration(after, type)))) return true;
   const kept = types.filter((type) => after.streams.some((s) => s.codec_type === type));
