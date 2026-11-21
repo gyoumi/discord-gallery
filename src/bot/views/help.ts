@@ -77,7 +77,7 @@ export const HELP_TOPICS = {
       '- In the server, pick an existing channel, or have the bot create a private one that only you and the bot can see (server admins can see every channel). Creating one needs the Manage Channels permission.',
       '- Boosted servers take bigger files: up to 50 MB at level 2 and 100 MB at level 3, and up to 250 MB per upload in total.',
       '- Changing storage affects new uploads only. **Use my DMs** in `/storage` switches back.',
-      '- Deleting a stored message, or its channel, takes those photos out of every gallery.',
+      '- Deleting a stored message, or its channel, takes those photos out of every gallery. If a photo ever shows as broken, **Delete everywhere** on it clears it out.',
       MORE,
     ],
   },
@@ -85,7 +85,7 @@ export const HELP_TOPICS = {
     label: 'Add to gallery (Apps menu)',
     body: [
       '## Add to gallery',
-      '- Right-click a message with images (long-press on mobile), then choose **Apps › Add to gallery**.',
+      '- Right-click a message with attached images or link previews (long-press on mobile), then choose **Apps › Add to gallery**. It doesn\'t work on the bot\'s own gallery and photo posts.',
       '- The images are copied into your storage like an upload, up to 10 per message. On someone else\'s message, the caption starts as "From" and their name, which you can change.',
       '- To add photos you\'ve already uploaded without making copies, use it on the bot\'s storage message that holds them.',
       MORE,
