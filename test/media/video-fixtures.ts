@@ -89,6 +89,14 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
   });
 }
 
+/** Runs `work` on a temporary file holding `buf`. */
+export const withFile = <T>(buf: Buffer, work: (file: string) => Promise<T>) =>
+  inTemp(async (dir) => {
+    const file = join(dir, 'file');
+    await writeFile(file, buf);
+    return work(file);
+  });
+
 /** Decodes every frame; rejects if ffmpeg reports any error. */
 export const decodes = (buf: Buffer) =>
   inTemp(async (dir) => {

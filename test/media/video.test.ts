@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareMedia, Rejected } from '../../src/media/prepare.js';
-import { videoMetadata } from '../../src/media/video.js';
+import { inspectMoov, videoMetadata } from '../../src/media/video.js';
 import { phoneJpeg, uprightPng } from './fixtures.js';
-import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS } from './video-fixtures.js';
+import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS, withFile } from './video-fixtures.js';
 
 const leaksIn = (buf: Buffer) => VIDEO_LEAKS.filter((s) => buf.includes(s));
 const MUXER_TAGS = ['major_brand', 'minor_version', 'compatible_brands', 'encoder', 'handler_name', 'vendor_id', 'language', 'DURATION'];
@@ -33,6 +33,13 @@ describe('prepareMedia with videos', () => {
     expect(probe.rotation, 'display rotation after cleaning').toBe(rotation);
     expect(probe.streams, 'streams in the cleaned MOV').toEqual(['video', 'audio']);
     expect(await decodes(prepared.data), 'the cleaned HEVC MOV decodes without errors').toBe(true);
+  });
+
+  it('drops SEI arrays from the HEVC setup box itself, not just from frames', async () => {
+    const before = await withFile(mov, inspectMoov);
+    expect(before.sei, 'SEI arrays in the test MOV hvcC before cleaning (x265 writes its settings there)').toBeGreaterThan(0);
+    const { data } = await prepareMedia(mov);
+    expect(await withFile(data, inspectMoov), 'hvcC of the cleaned MOV').toEqual({ hvcc: 1, sei: 0, icc: false });
   });
 
   it('keeps the date taken and rounded location from an iPhone MOV for the database', async () => {

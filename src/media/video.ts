@@ -64,10 +64,10 @@ const ALLOWED_STREAM_TAGS: Record<string, (v: string) => boolean> = {
 };
 
 /**
- * What's wrong with a cleaned file, as fixed reasons that are safe to log: never a tag name or value from the file.
- * Any original tag value still in the bytes counts, as do SEI units left in HEVC setup data.
+ * What's wrong with a cleaned file's tags and streams, as fixed reasons that are safe to log: never a tag name or value
+ * from the file. Any original tag value still in the bytes counts.
  */
-function leftovers(original: Probe, cleaned: Probe, data: Buffer, hvccSei: number): string[] {
+function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
   const found = new Set<string>();
   if (Object.entries(lowerKeys(cleaned.format.tags)).some(([k, v]) => !ALLOWED_FORMAT_TAGS[k]?.(v))) found.add('format tag');
   for (const s of cleaned.streams) {
@@ -76,7 +76,6 @@ function leftovers(original: Probe, cleaned: Probe, data: Buffer, hvccSei: numbe
     if (Object.entries(lowerKeys(s.tags)).some(([k, v]) => !ALLOWED_STREAM_TAGS[k]?.(v))) found.add('stream tag');
   }
   if (cleaned.chapters?.length) found.add('chapters');
-  if (hvccSei) found.add('HEVC setup SEI');
   const kept = new Set([cleaned.format.tags, ...cleaned.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {})));
   const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {}));
   if ([...new Set(values)].some((v) => v.length >= 4 && !kept.has(v) && data.includes(v))) found.add('original tag value');
@@ -114,11 +113,16 @@ export function videoMetadata(tags: Record<string, string> = {}): PhotoMetadata 
 }
 
 /** Where child boxes start inside each box on the way from `moov` down to an HEVC sample entry's `hvcC`. */
-const CHILDREN_AT: Record<string, number> = { moov: 8, trak: 8, mdia: 8, minf: 8, stbl: 8, stsd: 16, hvc1: 86, hev1: 86 };
+const CHILDREN_AT: Record<string, number> = {
+  moov: 8, trak: 8, mdia: 8, minf: 8, stbl: 8, stsd: 16, hvc1: 86, hev1: 86, dvh1: 86, dvhe: 86,
+};
 const SEI_TYPES = new Set([39, 40]);
 
+/** Child boxes filling `from`..`to` exactly. Only plain 32-bit sizes, which is what ffmpeg writes inside `moov`. */
 function* boxes(buf: Buffer, from: number, to: number) {
-  for (let at = from; at + 8 <= to; ) {
+  let at = from;
+  while (at < to) {
+    if (at + 8 > to) throw new Error('bad box size');
     const size = buf.readUInt32BE(at);
     if (size < 8 || at + size > to) throw new Error('bad box size');
     yield { type: buf.toString('latin1', at + 4, at + 8), start: at, end: at + size };
@@ -126,20 +130,29 @@ function* boxes(buf: Buffer, from: number, to: number) {
   }
 }
 
-/** Rebuilds a box with SEI arrays dropped from any `hvcC` inside it, counting what was dropped. */
-function dropSei(buf: Buffer, type: string, count: { sei: number }): Buffer {
+type MoovCount = { sei: number; hvcc: number };
+
+/** Rebuilds a box with SEI arrays dropped from any `hvcC` inside it, counting `hvcC` boxes and what was dropped. */
+function dropSei(buf: Buffer, type: string, count: MoovCount): Buffer {
   if (type === 'hvcC') {
+    if (buf.length < 31) throw new Error('bad hvcC');
+    count.hvcc++;
     const kept: Buffer[] = [];
     let at = 31;
     for (let n = buf[30]!; n > 0; n--) {
       const start = at;
+      if (at + 3 > buf.length) throw new Error('bad hvcC');
       const nalType = buf[at]! & 0x3f;
       at += 3;
-      for (let units = buf.readUInt16BE(start + 1); units > 0; units--) at += 2 + buf.readUInt16BE(at);
+      for (let units = buf.readUInt16BE(start + 1); units > 0; units--) {
+        if (at + 2 > buf.length) throw new Error('bad hvcC');
+        at += 2 + buf.readUInt16BE(at);
+      }
       if (at > buf.length) throw new Error('bad hvcC');
       if (SEI_TYPES.has(nalType)) count.sei++;
       else kept.push(buf.subarray(start, at));
     }
+    if (at !== buf.length) throw new Error('bad hvcC');
     const out = Buffer.concat([buf.subarray(0, 31), ...kept]);
     out.writeUInt32BE(out.length, 0);
     out[30] = kept.length;
@@ -164,7 +177,7 @@ async function readMoov(file: string) {
       if (boxSize < 8) throw new Error('bad box size');
       if (head.toString('latin1', 4, 8) === 'moov') {
         const moov = Buffer.alloc(boxSize);
-        await handle.read(moov, 0, boxSize, at);
+        if ((await handle.read(moov, 0, boxSize, at)).bytesRead !== boxSize) throw new Error('short moov');
         return { moov, start: at, last: at + boxSize === size };
       }
       at += boxSize;
@@ -183,23 +196,28 @@ async function readMoov(file: string) {
 async function dropHvccSei(file: string) {
   const { moov, start, last } = await readMoov(file);
   if (!last) throw new Error('moov is not the last box');
-  const count = { sei: 0 };
+  const count = { sei: 0, hvcc: 0 };
   const cleaned = dropSei(moov, 'moov', count);
   if (!count.sei) return;
   const handle = await open(file, 'r+');
   try {
     await handle.truncate(start);
-    await handle.write(cleaned, 0, cleaned.length, start);
+    if ((await handle.write(cleaned, 0, cleaned.length, start)).bytesWritten !== cleaned.length) throw new Error('short write');
   } finally {
     await handle.close();
   }
 }
 
-const countHvccSei = async (file: string) => {
-  const count = { sei: 0 };
-  dropSei((await readMoov(file)).moov, 'moov', count);
-  return count.sei;
-};
+/**
+ * What's in a finished file's `moov`: `hvcC` boxes and SEI arrays left in them, and whether a track embeds an ICC
+ * profile (`colr` of type `prof`), which can name the device.
+ */
+export async function inspectMoov(file: string) {
+  const { moov } = await readMoov(file);
+  const count = { sei: 0, hvcc: 0 };
+  dropSei(moov, 'moov', count);
+  return { ...count, icc: moov.includes('colrprof') };
+}
 
 export class NoVideoStream extends Error {}
 
@@ -249,9 +267,15 @@ export async function stripVideo(original: Buffer, format: VideoFormat): Promise
       await dropHvccSei(firstPass);
       await ffmpeg(firstPass, ['-map', '0', '-c', 'copy', '-movflags', '+faststart', '-f', format], output);
     }
+    const problems: string[] = [];
+    if (format !== 'webm') {
+      const moov = await inspectMoov(output);
+      if (moov.sei) problems.push('HEVC setup SEI');
+      if (video.codec_name === 'hevc' && !moov.hvcc) problems.push('HEVC setup not inspected');
+      if (moov.icc) problems.push('ICC profile');
+    }
     const data = await readFile(output);
-    const hvccSei = format === 'webm' ? 0 : await countHvccSei(output);
-    return { data, meta: videoMetadata(before.format.tags), leftovers: leftovers(before, await probe(output), data, hvccSei) };
+    return { data, meta: videoMetadata(before.format.tags), leftovers: [...problems, ...leftovers(before, await probe(output), data)] };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
