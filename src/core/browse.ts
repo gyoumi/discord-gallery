@@ -21,6 +21,7 @@ export type Entry = {
   attachmentId: string;
   filename: string;
   originalFilename: string;
+  mime: string;
   size: number;
   scanFlags: number;
   takenAt: string | null;
@@ -40,6 +41,7 @@ const entryColumns = {
   attachmentId: images.attachmentId,
   filename: images.filename,
   originalFilename: images.originalFilename,
+  mime: images.mime,
   size: images.size,
   scanFlags: images.scanFlags,
   takenAt: sql<string | null>`to_char(${images.takenAt}, 'YYYY-MM-DD HH24:MI')`,

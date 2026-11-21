@@ -5,7 +5,7 @@ import {
 import type { AddedImage } from '../../core/add.js';
 import type { Page } from '../../core/browse.js';
 import { NAME_MAX } from '../../core/names.js';
-import { button, container, GRID_ORDER, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
+import { button, capitalized, container, countFiles, fileKind, fileRange, GRID_ORDER, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
 import { ids as galleryIds } from './galleries.js';
 import { ids as imageIds } from './image.js';
 import { NAMES_PER_FORM } from './upload.js';
@@ -28,7 +28,7 @@ type Target = { id: string; name: string };
 export function addStartView(target: Target): View {
   return view(
     container(
-      text(`## Add to ${safe(target.name)}\nUpload new images, or pick ones you've already uploaded.`),
+      text(`## Add to ${safe(target.name)}\nUpload new photos and videos, or pick ones you've already uploaded.`),
       row(button(ids.uploadNew(target.id), 'Upload new', ButtonStyle.Primary), button(ids.pick(target.id, 1), 'Pick from my uploads')),
     ),
   );
@@ -39,7 +39,7 @@ export type PickerInput = { target: Target; page: Page; urls: string[]; hasUploa
 
 /** A page of My uploads that aren't in the target gallery yet, with a multi-select of them. */
 export function pickerView({ target, page, urls, hasUploads }: PickerInput): View {
-  const where = page.pages > 1 ? `Page ${page.page} of ${page.pages}` : plural(page.total, 'image');
+  const where = page.pages > 1 ? `Page ${page.page} of ${page.pages}` : countFiles(page.entries.map((e) => e.mime));
   const header = text(`## Add to ${safe(target.name)}\n-# From My uploads that aren't here yet · ${where}\n${GRID_ORDER}`);
   if (!page.entries.length) {
     const why = hasUploads ? `Everything in My uploads is already in ${safe(target.name)}.` : 'Nothing in My uploads yet.';
@@ -71,18 +71,15 @@ export function pickerView({ target, page, urls, hasUploads }: PickerInput): Vie
   return view(container(...parts));
 }
 
-const range = (start: number, count: number) =>
-  count === 1 ? `image ${start + 1}` : `images ${start + 1}–${start + count}`;
-
 /** The naming form after adding: each new entry prefilled with its current name. */
 export function addNamingForm(galleryId: string, batch: string, start: number, images: AddedImage[]): APIModalInteractionResponseCallbackData {
   const slice = images.slice(start, start + NAMES_PER_FORM);
   return {
     custom_id: ids.name(galleryId, batch, images.length, start),
-    title: `Name ${range(start, slice.length)}`,
+    title: `Name ${fileRange(slice.map((img) => img.mime), start)}`,
     components: slice.map((img, i) => ({
       type: ComponentType.Label,
-      label: `Image ${start + i + 1}`,
+      label: `${capitalized(fileKind(img.mime))} ${start + i + 1}`,
       description: plain(img.originalFilename),
       component: {
         type: ComponentType.TextInput,
@@ -109,18 +106,22 @@ export type AddedInput = {
 
 /** After adding (and after each naming form): the new entries, buttons to name them, and a way back. */
 export function addedView({ target, batch, images, clashes, already = 0, renumbered = false }: AddedInput): View {
-  const position = new Map(images.map((img, i) => [img.imageId, i + 1]));
-  const lines = [`## Added ${plural(images.length, 'image')} to ${safe(target.name)}`];
+  const position = new Map(images.map((img, i) => [img.imageId, i]));
+  const mimes = images.map((img) => img.mime);
+  const lines = [`## Added ${countFiles(mimes)} to ${safe(target.name)}`];
   lines.push(images.map((img, i) => `${i + 1}. ${safe(img.name)}`).join('\n'));
-  const notes = clashes.map((c) => `-# Image ${position.get(c.imageId)} is called ${safe(c.name)} (name taken).`);
+  const notes = clashes.map((c) => {
+    const i = position.get(c.imageId)!;
+    return `-# ${capitalized(fileKind(mimes[i]))} ${i + 1} is called ${safe(c.name)} (name taken).`;
+  });
   if (renumbered) notes.push(`-# Some of these were removed from ${safe(target.name)}, so the numbers changed.`);
-  if (already) notes.push(`-# ${plural(already, 'image')} ${already === 1 ? 'was' : 'were'} already there.`);
+  if (already) notes.push(`-# ${plural(already, 'other')} ${already === 1 ? 'was' : 'were'} already there.`);
   if (notes.length) lines.push(notes.join('\n'));
 
   const naming = [];
   for (let start = 0; start < images.length; start += NAMES_PER_FORM) {
-    const count = Math.min(NAMES_PER_FORM, images.length - start);
-    naming.push(button(ids.name(target.id, batch, images.length, start), `Name ${range(start, count)}`, ButtonStyle.Primary));
+    const range = fileRange(mimes.slice(start, start + NAMES_PER_FORM), start);
+    naming.push(button(ids.name(target.id, batch, images.length, start), `Name ${range}`, ButtonStyle.Primary));
   }
   return view(
     container(

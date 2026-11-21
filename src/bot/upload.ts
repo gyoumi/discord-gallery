@@ -289,7 +289,7 @@ export async function storeUpload(interaction: ModalSubmitInteraction, { files, 
       uploadResultView({
         messageId: message.id,
         place: dest.place,
-        images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]! })),
+        images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]!, mime: ready[i]!.prepared.mime })),
         galleries: recorded.galleries.map((g) => g.name),
         differs: recorded.galleries.flatMap((g) =>
           g.placed.flatMap((p, i) => (p.name !== recorded.uploads[i]!.name ? [{ gallery: g.name, image: i, name: p.name }] : [])),
@@ -326,7 +326,9 @@ const submitNames: ModalHandler = {
     });
     const named = await nameUpload(db, interaction.user.id, messageId, changes);
     const positions = new Map(changes.map((c) => [c.imageId, c.position]));
-    await interaction.editReply(namedView(named.map((n) => ({ ...n, position: positions.get(n.imageId)! }))));
+    await interaction.editReply(
+      namedView(named.map((n) => ({ ...n, position: positions.get(n.imageId)!, mime: batch[positions.get(n.imageId)!]!.mime }))),
+    );
   },
 };
 

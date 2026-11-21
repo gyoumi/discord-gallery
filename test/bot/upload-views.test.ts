@@ -47,7 +47,7 @@ describe('uploadForm', () => {
 const summary = (count: number, over: Partial<UploadSummary> = {}): UploadSummary => ({
   messageId: SNOWFLAKE,
   place: { kind: 'dm' },
-  images: Array.from({ length: count }, (_, i) => ({ name: `photo ${i + 1}`, url: `https://cdn.example/${i}.jpg` })),
+  images: Array.from({ length: count }, (_, i) => ({ name: `photo ${i + 1}`, url: `https://cdn.example/${i}.jpg`, mime: 'image/jpeg' })),
   galleries: ['Kyoto'],
   differs: [],
   rejected: [],
@@ -88,6 +88,22 @@ describe('uploadResultView', () => {
     expect(text).not.toContain('sent the same photo');
   });
 
+  it('calls videos videos, and a mix of photos and videos files', () => {
+    const video = { name: 'clip', url: 'https://cdn.example/v.mp4', mime: 'video/mp4' };
+    const one = walk(uploadResultView(summary(0, { images: [video], differs: [{ gallery: 'Kyoto', image: 0, name: 'clip-2' }] })).components as Node[]);
+    const oneText = one.map((n) => n.content ?? '').join('\n');
+    expect(oneText, 'heading for one video').toContain('## Uploaded 1 video\n');
+    expect(oneText, 'clash note for a video').toContain('In Kyoto, video 1 is called clip\\-2');
+    expect(one.filter((n) => n.type === ComponentType.Button).map((b) => b.label), 'naming button for one video').toEqual(['Name video 1']);
+
+    const mixed = walk(uploadResultView(summary(5, { images: [...summary(5).images, video] })).components as Node[]);
+    expect(mixed.find((n) => n.type === ComponentType.TextDisplay)!.content, 'heading for photos and a video').toContain('## Uploaded 5 images and 1 video\n');
+    expect(mixed.filter((n) => n.type === ComponentType.Button).map((b) => b.label), 'naming buttons for photos then a video').toEqual([
+      'Name images 1–5',
+      'Name video 6',
+    ]);
+  });
+
   it('explains repeated photos once, below the list', () => {
     const repeat = (filename: string) => ({ filename, reason: 'the same photo as image 1', repeat: true });
     const text = walk(uploadResultView(summary(1, { rejected: [repeat('b.jpg'), repeat('c.jpg')] })).components as Node[])
@@ -108,7 +124,7 @@ describe('reply size', () => {
     const galleries = Array.from({ length: 25 }, (_, g) => `${'_'.repeat(78)}${g}`);
     const view = uploadResultView(
       summary(uploaded, {
-        images: Array.from({ length: uploaded }, (_, i) => ({ name, url: `https://cdn.example/${i}.jpg` })),
+        images: Array.from({ length: uploaded }, (_, i) => ({ name, url: `https://cdn.example/${i}.jpg`, mime: i % 2 ? 'video/mp4' : 'image/jpeg' })),
         galleries,
         differs: galleries.flatMap((gallery) => Array.from({ length: uploaded }, (_, image) => ({ gallery, image, name }))),
         skipped: galleries,
@@ -124,7 +140,7 @@ describe('reply size', () => {
 
 describe('namingForm', () => {
   it('prefills up to five names with the original filename as the description', () => {
-    const batch = Array.from({ length: 7 }, (_, i) => ({ id: `I${i}`, originalFilename: `IMG_${i}.HEIC`, name: `IMG_${i}` }));
+    const batch = Array.from({ length: 7 }, (_, i) => ({ id: `I${i}`, originalFilename: `IMG_${i}.HEIC`, name: `IMG_${i}`, mime: 'image/heic' }));
     const form = namingForm(SNOWFLAKE, 5, batch);
     expect(form.title).toBe('Name images 6–7');
     expect(form.custom_id).toBe(`nm:${SNOWFLAKE}:5`);
@@ -134,13 +150,26 @@ describe('namingForm', () => {
       ['Image 7', 'IMG_6.HEIC', 'I6', 'IMG_6'],
     ]);
   });
+
+  it('names videos as videos', () => {
+    const video = { id: 'V', originalFilename: 'PXL_1.mp4', name: 'PXL_1', mime: 'video/mp4' };
+    const one = namingForm(SNOWFLAKE, 0, [video]);
+    expect([one.title, (one.components as Node[])[0]!.label], 'form for one video').toEqual(['Name video 1', 'Video 1']);
+    const mixed = namingForm(SNOWFLAKE, 0, [{ ...video, id: 'P', mime: 'image/jpeg' }, video]);
+    expect([mixed.title, ...(mixed.components as Node[]).map((l) => l.label)], 'form for a photo and a video').toEqual(['Name files 1–2', 'Image 1', 'Video 2']);
+  });
 });
 
 describe('namedView', () => {
   it('shows the final names', () => {
-    const view = namedView([{ imageId: 'a', name: 'Shrine', position: 2, differs: [{ gallery: 'Kyoto', name: 'Shrine-2' }] }]);
+    const view = namedView([{ imageId: 'a', name: 'Shrine', position: 2, mime: 'image/jpeg', differs: [{ gallery: 'Kyoto', name: 'Shrine-2' }] }]);
     const text = walk(view.components as Node[]).map((n) => n.content ?? '').join('\n');
     expect(text).toContain('3. Shrine');
     expect(text).toContain('In Kyoto, image 3 is called Shrine\\-2');
+  });
+
+  it('calls a renamed video a video in clash notes', () => {
+    const view = namedView([{ imageId: 'a', name: 'Clip', position: 0, mime: 'video/mp4', differs: [{ gallery: 'Kyoto', name: 'Clip-2' }] }]);
+    expect(walk(view.components as Node[]).map((n) => n.content ?? '').join('\n')).toContain('In Kyoto, video 1 is called Clip\\-2');
   });
 });

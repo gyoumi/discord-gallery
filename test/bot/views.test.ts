@@ -4,7 +4,7 @@ import type { Entry, Page, Sort } from '../../src/core/browse.js';
 import type { GallerySummary } from '../../src/core/galleries.js';
 import type { GalleryAccess } from '../../src/core/permissions.js';
 import { galleryListView, galleryView, ids } from '../../src/bot/views/galleries.js';
-import { avatarUrl, deleteConfirmView, entryView, ids as imageIds, publicEntryView } from '../../src/bot/views/image.js';
+import { avatarUrl, deleteConfirmView, entryView, ids as imageIds, publicEntryView, renameForm } from '../../src/bot/views/image.js';
 import { addedView, addNamingForm, ids as addIds, imageTargetsView, pickerView } from '../../src/bot/views/add.js';
 import type { View } from '../../src/bot/ui.js';
 import { postIds } from '../../src/bot/views/post-ids.js';
@@ -133,6 +133,7 @@ const entry = (n: number, over: Partial<Entry> = {}): Entry => ({
   attachmentId: `a${n}`,
   filename: `${n}.jpg`,
   originalFilename: `IMG_${n}.jpg`,
+  mime: 'image/jpeg',
   size: 2_500_000,
   scanFlags: 0,
   takenAt: null,
@@ -351,6 +352,15 @@ describe('entryView', () => {
   });
 });
 
+describe('renameForm', () => {
+  it('calls a video a video', () => {
+    const form = renameForm(GALLERY_ID, entry(1, { mime: 'video/mp4' }), true);
+    expect(form.title).toBe('Rename video');
+    expect((form.components[0] as { description?: string }).description).toBe('Your name for this video. Galleries keep the names they have.');
+    expect(renameForm(GALLERY_ID, entry(1), true).title).toBe('Rename image');
+  });
+});
+
 describe('/add views', () => {
   const target = { id: GALLERY_ID, name: 'Kyoto_trip' };
   const picker = (entries: Entry[], hasUploads = true, page = pageOf(entries)) =>
@@ -378,11 +388,11 @@ describe('/add views', () => {
   });
 
   it('offers one naming button per 5 images, plus Add more and Open gallery, all within custom_id limits', () => {
-    const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: 'x.jpg' }));
+    const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: 'x.jpg', mime: 'image/jpeg' }));
     const batch = '1794873600123456';
     const v = addedView({ target, batch, images, clashes: [{ imageId: images[2]!.imageId, name: 'Photo 3-2' }], already: 2 });
     expect(textOf(v)).toContain('## Added 7 images to Kyoto\\_trip\n1. Photo 1');
-    expect(textOf(v)).toContain('-# Image 3 is called Photo 3\\-2 (name taken).\n-# 2 images were already there.');
+    expect(textOf(v)).toContain('-# Image 3 is called Photo 3\\-2 (name taken).\n-# 2 others were already there.');
     const buttons = buttonsOf(v);
     expect(buttons.map((b) => b.label)).toEqual(['Name images 1–5', 'Name images 6–7', 'Add more', 'Open gallery']);
     expect(buttons[1]!.custom_id).toBe(addIds.name(GALLERY_ID, batch, 7, 5));
@@ -390,14 +400,14 @@ describe('/add views', () => {
   });
 
   it('notes when removals since the list was shown changed its numbers', () => {
-    const images = [{ imageId: entry(2).imageId, name: 'Photo 2', originalFilename: 'x.jpg' }];
+    const images = [{ imageId: entry(2).imageId, name: 'Photo 2', originalFilename: 'x.jpg', mime: 'image/jpeg' }];
     const v = addedView({ target, batch: '1', images, clashes: [], renumbered: true });
     expect(textOf(v)).toContain('-# Some of these were removed from Kyoto\\_trip, so the numbers changed.');
     expect(buttonsOf(v)[0]).toMatchObject({ label: 'Name image 1', custom_id: addIds.name(GALLERY_ID, '1', 1, 0) });
   });
 
   it('prefills the naming form with the current names, five at a time', () => {
-    const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: `IMG_${i + 1}.jpg` }));
+    const images = Array.from({ length: 7 }, (_, i) => ({ imageId: entry(i + 1).imageId, name: `Photo ${i + 1}`, originalFilename: `IMG_${i + 1}.jpg`, mime: 'image/jpeg' }));
     const form = addNamingForm(GALLERY_ID, '1', 5, images);
     expect(form.title).toBe('Name images 6–7');
     expect(form.custom_id).toBe(addIds.name(GALLERY_ID, '1', 7, 5));
@@ -405,6 +415,22 @@ describe('/add views', () => {
     expect(fields.map((f) => [f.label, f.component.custom_id, f.component.value])).toEqual([
       ['Image 6', images[5]!.imageId, 'Photo 6'],
       ['Image 7', images[6]!.imageId, 'Photo 7'],
+    ]);
+  });
+
+  it('calls added videos videos', () => {
+    const clip = { imageId: entry(1).imageId, name: 'Clip', originalFilename: 'PXL_1.mp4', mime: 'video/mp4' };
+    const photo = { imageId: entry(2).imageId, name: 'Photo 2', originalFilename: 'x.jpg', mime: 'image/jpeg' };
+    const one = addedView({ target, batch: '1', images: [clip], clashes: [{ imageId: clip.imageId, name: 'Clip-2' }] });
+    expect(textOf(one), 'one video added').toContain('## Added 1 video to Kyoto\\_trip');
+    expect(textOf(one), 'clash note for a video').toContain('-# Video 1 is called Clip\\-2 (name taken).');
+    expect(buttonsOf(one)[0]!.label, 'naming button for one video').toBe('Name video 1');
+    expect(textOf(addedView({ target, batch: '1', images: [photo, clip], clashes: [] })), 'a photo and a video added').toContain('## Added 1 image and 1 video to');
+    const form = addNamingForm(GALLERY_ID, '1', 0, [photo, clip]);
+    expect([form.title, ...(form.components as unknown as { label: string }[]).map((f) => f.label)], 'form for a photo and a video').toEqual([
+      'Name files 1–2',
+      'Image 1',
+      'Video 2',
     ]);
   });
 

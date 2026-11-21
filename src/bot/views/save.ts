@@ -1,5 +1,5 @@
 import { ComponentType, type APIModalInteractionResponseCallbackData } from 'discord.js';
-import { plural } from '../ui.js';
+import { kindOf, plural } from '../ui.js';
 import type { Source } from '../upload.js';
 import { describePlace, placeKey, type Place } from './storage.js';
 import { captionField, formatSize, galleriesField } from './upload.js';
@@ -45,12 +45,15 @@ export function imageSources(message: MessageImages): Source[] {
   return [...attached, ...shown];
 }
 
-const counted = (total: number) =>
-  total > MAX_SAVED ? `The first ${MAX_SAVED} of ${total} images` : total === 1 ? 'The image' : `All ${total} images`;
+function counted(mimes: readonly (string | null | undefined)[]) {
+  const kind = kindOf(mimes);
+  const total = mimes.length;
+  return total > MAX_SAVED ? `The first ${MAX_SAVED} of ${total} ${kind}s` : total === 1 ? `The ${kind}` : `All ${total} ${kind}s`;
+}
 
 export function saveForm(
   key: string,
-  total: number,
+  mimes: readonly (string | null | undefined)[],
   targets: { id: string; name: string }[],
   sizeLimit: number,
   place: Place,
@@ -63,7 +66,7 @@ export function saveForm(
       {
         type: ComponentType.TextDisplay,
         content:
-          `${counted(total)} in this message will be copied to your storage and My uploads.\n` +
+          `${counted(mimes)} in this message will be copied to your storage and My uploads.\n` +
           `-# Saving to: ${describePlace(place)} · up to ${formatSize(sizeLimit)} per file · change with /storage`,
       },
       ...galleriesField(targets),
@@ -76,6 +79,7 @@ export function saveExistingForm(
   channelId: string,
   messageId: string,
   count: number,
+  kind: 'image' | 'video' | 'file',
   targets: { id: string; name: string }[],
 ): APIModalInteractionResponseCallbackData {
   return {
@@ -84,7 +88,7 @@ export function saveExistingForm(
     components: [
       {
         type: ComponentType.TextDisplay,
-        content: `${count === 1 ? 'This image is' : `These ${plural(count, 'image')} are`} already in your storage and My uploads.`,
+        content: `${count === 1 ? `This ${kind} is` : `These ${plural(count, kind)} are`} already in your storage and My uploads.`,
       },
       {
         type: ComponentType.Label,

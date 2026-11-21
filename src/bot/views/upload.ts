@@ -4,7 +4,7 @@ import {
 } from 'discord.js';
 import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
 import type { BatchImage, NamedImage } from '../../core/uploads.js';
-import { button, container, GRID_ORDER, plural, row, safe, text, view, type View } from '../ui.js';
+import { button, capitalized, container, countFiles, fileKind, fileRange, GRID_ORDER, plural, row, safe, text, view, type View } from '../ui.js';
 import { describePlace, placeKey, shortPlace, type Place } from './storage.js';
 
 export const ids = {
@@ -71,7 +71,7 @@ export const galleriesField = (targets: { id: string; name: string }[], preselec
 export const captionField = (value?: string) => ({
   type: ComponentType.Label as const,
   label: 'Caption',
-  description: 'Optional. Added to every image in this upload.',
+  description: 'Optional. Added to every file in this upload.',
   component: {
     type: ComponentType.TextInput as const,
     custom_id: ids.caption,
@@ -86,7 +86,7 @@ export type UploadSummary = {
   messageId: string;
   place: Place;
   /** Global names in upload order, with each stored file's URL for the preview strip. */
-  images: { name: string; url: string }[];
+  images: { name: string; url: string; mime: string }[];
   galleries: string[];
   /** Names that came out different in a gallery because of a clash there. */
   differs: { gallery: string; image: number; name: string }[];
@@ -100,10 +100,10 @@ const numbered = (names: string[], from = 0) => names.map((n, i) => `${from + i 
 /** One upload can clash in up to 25 galleries per image, so only the first few are listed, to stay under 4,000 characters. */
 const MAX_CLASH_NOTES = 5;
 
-function clashNotes(clashes: { gallery: string; image: number; name: string }[]): string[] {
+function clashNotes(clashes: { gallery: string; image: number; name: string; mime: string }[]): string[] {
   const lines = clashes
     .slice(0, MAX_CLASH_NOTES)
-    .map((d) => `-# In ${safe(d.gallery, 60)}, image ${d.image + 1} is called ${safe(d.name)} (name taken).`);
+    .map((d) => `-# In ${safe(d.gallery, 60)}, ${fileKind(d.mime)} ${d.image + 1} is called ${safe(d.name)} (name taken).`);
   const more = clashes.length - MAX_CLASH_NOTES;
   if (more > 0) lines.push(`-# …and ${plural(more, 'more name')} changed because of clashes.`);
   return lines;
@@ -128,8 +128,9 @@ const listed = (galleries: string[], max = 3) => {
 
 export function uploadResultView(s: UploadSummary): View {
   const where = listed(['My uploads', ...s.galleries], 4);
+  const mimes = s.images.map((i) => i.mime);
   const parts: APIComponentInContainer[] = [
-    text(`## Uploaded ${plural(s.images.length, 'image')}\n-# Saved to ${shortPlace(s.place)} · in ${where}\n${GRID_ORDER}`),
+    text(`## Uploaded ${countFiles(mimes)}\n-# Saved to ${shortPlace(s.place)} · in ${where}\n${GRID_ORDER}`),
     {
       type: ComponentType.MediaGallery,
       items: s.images.map((img, i) => ({ media: { url: img.url }, description: label(`${i + 1} · ${img.name}`) })),
@@ -137,7 +138,7 @@ export function uploadResultView(s: UploadSummary): View {
     text(numbered(s.images.map((i) => i.name))),
   ];
   const notes = [
-    ...clashNotes(s.differs),
+    ...clashNotes(s.differs.map((d) => ({ ...d, mime: mimes[d.image]! }))),
     ...(s.skipped.length ? [`-# Not added to ${listed(s.skipped)}: you're no longer a member.`] : []),
   ];
   if (notes.length) parts.push(text(notes.join('\n')));
@@ -146,8 +147,7 @@ export function uploadResultView(s: UploadSummary): View {
 
   const buttons = [];
   for (let start = 0; start < s.images.length; start += NAMES_PER_FORM) {
-    const end = Math.min(start + NAMES_PER_FORM, s.images.length);
-    const range = end - start === 1 ? `image ${end}` : `images ${start + 1}–${end}`;
+    const range = fileRange(mimes.slice(start, start + NAMES_PER_FORM), start);
     buttons.push(button(ids.name(s.messageId, start), `Name ${range}`, ButtonStyle.Primary));
   }
   parts.push(row(...buttons));
@@ -162,10 +162,10 @@ export function namingForm(messageId: string, start: number, batch: BatchImage[]
   const slice = batch.slice(start, start + NAMES_PER_FORM);
   return {
     custom_id: ids.name(messageId, start),
-    title: slice.length === 1 ? `Name image ${start + 1}` : `Name images ${start + 1}–${start + slice.length}`,
+    title: `Name ${fileRange(slice.map((img) => img.mime), start)}`,
     components: slice.map((img, i) => ({
       type: ComponentType.Label,
-      label: `Image ${start + i + 1}`,
+      label: `${capitalized(fileKind(img.mime))} ${start + i + 1}`,
       description: label(img.originalFilename),
       component: {
         type: ComponentType.TextInput,
@@ -179,9 +179,9 @@ export function namingForm(messageId: string, start: number, batch: BatchImage[]
   };
 }
 
-export function namedView(named: (NamedImage & { position: number })[]): View {
+export function namedView(named: (NamedImage & { position: number; mime: string })[]): View {
   if (!named.length) return view(container(text('No names changed.')));
   const lines = named.map((n) => `${n.position + 1}. ${safe(n.name)}`);
-  const notes = clashNotes(named.flatMap((n) => n.differs.map((d) => ({ ...d, image: n.position }))));
+  const notes = clashNotes(named.flatMap((n) => n.differs.map((d) => ({ ...d, image: n.position, mime: n.mime }))));
   return view(container(text([`**Renamed**`, ...lines, ...notes].join('\n'))));
 }
