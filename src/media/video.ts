@@ -74,8 +74,15 @@ const VIDEO_CODECS: Record<string, string | null> = {
 };
 const audioAllowed = (codec: string) => codec === 'aac' || codec === 'opus' || codec === 'alac' || codec.startsWith('pcm_');
 
-type Stream = { codec_type: string; codec_name?: string; duration?: string; disposition?: { attached_pic?: number }; tags?: Record<string, string> };
-export type Probe = { format: { tags?: Record<string, string>; duration?: string }; streams: Stream[]; chapters?: unknown[] };
+type Stream = {
+  codec_type: string;
+  codec_name?: string;
+  duration?: string;
+  start_time?: string;
+  disposition?: { attached_pic?: number };
+  tags?: Record<string, string>;
+};
+export type Probe = { format: { tags?: Record<string, string>; duration?: string; start_time?: string }; streams: Stream[]; chapters?: unknown[] };
 
 const probe = async (file: string): Promise<Probe> =>
   JSON.parse(
@@ -300,23 +307,28 @@ function trackDuration(p: Probe, type: 'video' | 'audio'): number {
   if (track?.duration !== undefined) return Number(track.duration);
   const tag = Object.entries(track?.tags ?? {}).find(([k]) => k.toLowerCase() === 'duration')?.[1];
   const hms = tag?.match(/^(\d+):(\d\d):(\d\d(?:\.\d+)?)$/);
-  return hms ? +hms[1]! * 3600 + +hms[2]! * 60 + +hms[3]! : NaN;
+  // The tag is where the track ends, and cleaning restarts timestamps at zero.
+  return hms ? +hms[1]! * 3600 + +hms[2]! * 60 + +hms[3]! - Number(track?.start_time ?? 0) : NaN;
 }
+
+/** WebM states where the file ends rather than how long it is, so a clip that starts late needs its start taken off. */
+const fileDuration = (p: Probe) => Number(p.format.duration) - Number(p.format.start_time ?? 0);
 
 const shorter = (claimed: number, kept: number) =>
   Number.isFinite(claimed) && Number.isFinite(kept) && kept < claimed - Math.max(0.1, claimed * 0.01);
 
 /**
- * Whether either kept track came out shorter than it claims, beyond timestamp rounding. When neither track states its
- * own duration (WebM's `DURATION` tags are optional), the whole file's is compared instead, but only if the file has
- * no other tracks that cleaning drops and that could run longer.
+ * Whether either kept track came out shorter than it claims, beyond timestamp rounding. When a track doesn't state its
+ * own duration (WebM's `DURATION` tags are optional), the whole file's is compared too, but only if the file has no
+ * other tracks that cleaning drops and that could run longer.
  */
 function cutOff(before: Probe, after: Probe): boolean {
   const types = ['video', 'audio'] as const;
   if (types.some((type) => shorter(trackDuration(before, type), trackDuration(after, type)))) return true;
-  const stated = types.some((type) => Number.isFinite(trackDuration(before, type)));
+  const kept = types.filter((type) => after.streams.some((s) => s.codec_type === type));
+  const allStated = kept.every((type) => Number.isFinite(trackDuration(before, type)));
   const nothingDropped = before.streams.length === after.streams.length;
-  return !stated && nothingDropped && shorter(Number(before.format.duration), Number(after.format.duration));
+  return !allStated && nothingDropped && shorter(fileDuration(before), fileDuration(after));
 }
 
 /** A codec we can't clean in-stream metadata from. The codec name comes from ffprobe, so it's safe to show. */

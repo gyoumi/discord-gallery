@@ -122,6 +122,19 @@ describe('prepareMedia with videos', () => {
     await expect(prepareMedia(untagged.subarray(0, Math.floor(untagged.length * 0.85))), 'WebM without per-track durations cut off at 85%').rejects.toThrow(
       Rejected,
     );
+    const latin = longAudio.data.toString('latin1');
+    const last = latin.lastIndexOf('DURATION');
+    const audioUntagged = Buffer.from(`${latin.slice(0, last)}DURATIOX${latin.slice(last + 8)}`, 'latin1');
+    expect(Object.keys((await probeVideo(audioUntagged)).tags), 'one DURATION tag left after renaming the last').toContain('DURATION');
+    await prepareMedia(audioUntagged);
+    await expect(prepareMedia(audioUntagged.subarray(0, Math.floor(audioUntagged.length * 0.95))), 'WebM with only a video DURATION, cut in the audio tail').rejects.toThrow(
+      Rejected,
+    );
+  });
+
+  it('accepts a complete WebM whose timestamps start late', async () => {
+    const late = await phoneVideo({ container: 'webm', startsAt: 5 });
+    expect((await prepareMedia(late)).mime, 'WebM starting at 5 s').toBe('video/webm');
   });
 
   it('accepts a complete video whose dropped extra track ran longer', async () => {

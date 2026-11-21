@@ -29,6 +29,8 @@ type Options = {
   extraAudioSeconds?: number;
   /** Length of the main audio track; the video is 2 seconds. */
   audioSeconds?: number;
+  /** Seconds the first frame's timestamp starts at, as in a clip cut from a longer recording without re-timing. */
+  startsAt?: number;
 };
 
 async function inTemp<T>(work: (dir: string) => Promise<T>): Promise<T> {
@@ -47,7 +49,7 @@ const ffmpeg = (args: string[]) => run('ffmpeg', ['-v', 'error', '-y', ...args])
  * model). MP4 is H.264 with an Android camera's `location` and UTC `creation_time`, plus SEI user data in its frames.
  * WebM has title and comment tags.
  */
-export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, audioSeconds = 2 }: Options): Promise<Buffer> {
+export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, audioSeconds = 2, startsAt }: Options): Promise<Buffer> {
   return inTemp(async (dir) => {
     const base = join(dir, `base.${container}`);
     const sources = audioOnly
@@ -81,7 +83,8 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
               '-metadata:s:a', 'handler_name=SoundHandle',
             ]
           : ['-metadata', 'title=Kyoto 35.0394,135.7292', '-metadata', 'comment=iPhone 17 Pro SN-PRIVATE'];
-    await ffmpeg([...sources, ...codecs, ...tags, ...(brand ? ['-brand', brand] : []), '-f', container, base]);
+    const offset = startsAt ? ['-output_ts_offset', String(startsAt)] : [];
+    await ffmpeg([...sources, ...codecs, ...tags, ...(brand ? ['-brand', brand] : []), ...offset, '-f', container, base]);
     let out = base;
     if (rotation !== undefined) {
       out = join(dir, `rotated.${container}`);
