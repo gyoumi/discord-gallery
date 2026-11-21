@@ -128,7 +128,7 @@ describe('prepareMedia with videos', () => {
     expect(Object.keys((await probeVideo(audioUntagged)).tags), 'one DURATION tag left after renaming the last').toContain('DURATION');
     await prepareMedia(audioUntagged);
     await expect(prepareMedia(audioUntagged.subarray(0, Math.floor(audioUntagged.length * 0.95))), 'WebM with only a video DURATION, cut in the audio tail').rejects.toThrow(
-      Rejected,
+      /cut off partway/,
     );
   });
 
