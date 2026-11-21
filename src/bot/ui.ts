@@ -64,5 +64,29 @@ export const plain = (s: string, max = 100) => (s.length > max ? `${s.slice(0, m
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+export const capitalized = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+
+/** A file without a type (an image shown from a link) counts as an image. */
+export const fileKind = (mime: string | null | undefined): 'image' | 'video' => (mime?.startsWith('video/') ? 'video' : 'image');
+
+/** What to call files together: "image" or "video" when they're all one kind, else "file". */
+export function kindOf(mimes: readonly (string | null | undefined)[]): 'image' | 'video' | 'file' {
+  const kinds = new Set(mimes.map(fileKind));
+  return kinds.size === 1 ? [...kinds][0]! : 'file';
+}
+
+/** "3 images", "1 video", or "2 images and 1 video". */
+export function countFiles(mimes: readonly (string | null | undefined)[]): string {
+  const videos = mimes.filter((m) => fileKind(m) === 'video').length;
+  const images = mimes.length - videos;
+  return [images && plural(images, 'image'), videos && plural(videos, 'video')].filter(Boolean).join(' and ');
+}
+
+/** "image 6", "videos 1–3", or "files 1–5" when they're mixed, for a run of files numbered from `start + 1`. */
+export function fileRange(mimes: readonly (string | null | undefined)[], start: number): string {
+  const kind = kindOf(mimes);
+  return mimes.length === 1 ? `${kind} ${start + 1}` : `${kind}s ${start + 1}–${start + mimes.length}`;
+}
+
 /** Under every grid that a numbered menu or list refers to, since the grid itself shows no numbers. */
 export const GRID_ORDER = '-# Numbered left to right, top to bottom.';

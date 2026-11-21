@@ -4,7 +4,7 @@ import { uploadTargets } from '../core/uploads.js';
 import { db } from '../db/client.js';
 import { addTarget } from './add.js';
 import { messageCommand, type MessageCommand, type ModalHandler } from './handlers.js';
-import { safe } from './ui.js';
+import { kindOf, safe } from './ui.js';
 import { destination, selectValues, storeUpload, type Source } from './upload.js';
 import { addedView } from './views/add.js';
 import { ids, imageSources, MAX_SAVED, saveExistingForm, saveForm } from './views/save.js';
@@ -40,14 +40,15 @@ export const saveToGallery: MessageCommand = {
       ownStoredImages(db, userId, message.channelId, message.id),
       destination(interaction),
     ]);
+    const mimes = sources.map((s) => s.contentType);
     if (own.length) {
       if (!targets.length) deny('These are already in My uploads. Create a gallery with `/create` to add them to one.');
-      await interaction.showModal(saveExistingForm(message.channelId, message.id, own.length, targets));
+      await interaction.showModal(saveExistingForm(message.channelId, message.id, own.length, kindOf(mimes), targets));
       return;
     }
     remember(interaction.id, sources.slice(0, MAX_SAVED));
     const author = message.author.id === userId ? null : (message.member?.displayName ?? message.author.displayName);
-    await interaction.showModal(saveForm(interaction.id, sources.length, targets, sizeLimit, place, author && `From ${author}`));
+    await interaction.showModal(saveForm(interaction.id, mimes, targets, sizeLimit, place, author && `From ${author}`));
   },
 };
 

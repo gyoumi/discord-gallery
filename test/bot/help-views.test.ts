@@ -27,7 +27,7 @@ describe('helpView', () => {
 
   it('offers every topic in one menu, with the open one selected', () => {
     const labels = [
-      'Getting started', 'Galleries', 'Uploading photos', 'Viewing and posting', 'Sharing', 'Where photos are stored',
+      'Getting started', 'Galleries', 'Uploading photos and videos', 'Viewing and posting', 'Sharing', 'Where photos are stored',
       'Add to gallery (Apps menu)',
     ];
     for (const topic of topics) {

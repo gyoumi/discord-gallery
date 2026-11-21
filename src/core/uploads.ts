@@ -130,12 +130,12 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
   });
 }
 
-export type BatchImage = { id: string; originalFilename: string; name: string };
+export type BatchImage = { id: string; originalFilename: string; name: string; mime: string };
 
 /** The images of one upload, in upload order, with their global names. Only the uploader can load it. */
 export async function uploadBatch(ex: Executor, userId: string, messageId: string): Promise<BatchImage[]> {
   const rows = await ex
-    .select({ id: images.id, originalFilename: images.originalFilename, name: galleryImages.name })
+    .select({ id: images.id, originalFilename: images.originalFilename, name: galleryImages.name, mime: images.mime })
     .from(images)
     .innerJoin(galleryImages, eq(galleryImages.imageId, images.id))
     .innerJoin(galleries, and(eq(galleries.id, galleryImages.galleryId), eq(galleries.kind, 'uploads')))

@@ -29,8 +29,8 @@ const ULID = '[0-9A-HJKMNP-TV-Z]{26}';
 const ENTRY_VALUE = new RegExp(`^(${ULID}):(${ULID})$`);
 
 export const image: Command = {
-  data: command('image', 'Show an image from any gallery you can open').addStringOption((o) =>
-    o.setName('name').setDescription('Image name').setRequired(true).setAutocomplete(true).setMaxLength(100),
+  data: command('image', 'Show a photo or video from any gallery you can open').addStringOption((o) =>
+    o.setName('name').setDescription('Photo or video name').setRequired(true).setAutocomplete(true).setMaxLength(100),
   ),
   async run(interaction) {
     const userId = interaction.user.id;

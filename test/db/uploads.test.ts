@@ -145,8 +145,8 @@ describe('naming step', () => {
     const files = [posted('one.jpg'), posted('two.jpg')];
     await upload(olive.id, files);
     expect(await uploadBatch(db, olive.id, `msg-${files[0]!.id}`)).toEqual([
-      { id: files[0]!.id, originalFilename: 'one.jpg', name: 'one' },
-      { id: files[1]!.id, originalFilename: 'two.jpg', name: 'two' },
+      { id: files[0]!.id, originalFilename: 'one.jpg', name: 'one', mime: 'image/jpeg' },
+      { id: files[1]!.id, originalFilename: 'two.jpg', name: 'two', mime: 'image/jpeg' },
     ]);
     await expect(uploadBatch(db, max.id, `msg-${files[0]!.id}`)).rejects.toThrow(Denied);
   });

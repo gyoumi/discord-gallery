@@ -4,7 +4,7 @@ import {
 import type { Entry } from '../../core/browse.js';
 import { CAPTION_MAX, NAME_MAX } from '../../core/names.js';
 import { can, type GalleryAccess } from '../../core/permissions.js';
-import { button, container, plain, plural, row, safe, text, view, type View } from '../ui.js';
+import { button, container, fileKind, plain, plural, row, safe, text, view, type View } from '../ui.js';
 import { spoilered } from './galleries.js';
 import { postIds } from './post-ids.js';
 import { formatSize } from './upload.js';
@@ -132,13 +132,13 @@ export const doneView = (message: string): View => view(container(text(message))
 export function renameForm(galleryId: string, e: Entry, inUploads: boolean): APIModalInteractionResponseCallbackData {
   return {
     custom_id: ids.rename(galleryId, e.imageId),
-    title: 'Rename image',
+    title: `Rename ${fileKind(e.mime)}`,
     components: [
       {
         type: ComponentType.Label,
         label: 'Name',
         description: inUploads
-          ? 'Your name for this image. Galleries keep the names they have.'
+          ? `Your name for this ${fileKind(e.mime)}. Galleries keep the names they have.`
           : 'The name in this gallery only. Other galleries keep theirs.',
         component: {
           type: ComponentType.TextInput,

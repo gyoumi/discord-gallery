@@ -57,13 +57,13 @@ export async function addFromUploads(ex: Executor, actorId: string, galleryId: s
   });
 }
 
-export type AddedImage = { imageId: string; name: string; originalFilename: string };
+export type AddedImage = { imageId: string; name: string; originalFilename: string; mime: string };
 
 /** One batch added by the actor, newest upload first (the order the picker lists them). */
 export async function addedBatch(ex: Executor, actorId: string, galleryId: string, batch: string): Promise<AddedImage[]> {
   if (!/^\d{1,20}$/.test(batch)) deny(BATCH_GONE);
   const rows = await ex
-    .select({ imageId: galleryImages.imageId, name: galleryImages.name, originalFilename: images.originalFilename })
+    .select({ imageId: galleryImages.imageId, name: galleryImages.name, originalFilename: images.originalFilename, mime: images.mime })
     .from(galleryImages)
     .innerJoin(images, eq(images.id, galleryImages.imageId))
     .where(
