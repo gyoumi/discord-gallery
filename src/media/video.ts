@@ -28,22 +28,37 @@ export function detectVideo(buf: Buffer): VideoFormat | null {
   const firstBox = buf.toString('latin1', 4, 8);
   if (firstBox === 'ftyp') return buf.toString('latin1', 8, 12) === 'qt  ' ? 'mov' : 'mp4';
   if (QUICKTIME_FIRST_BOXES.has(firstBox) && buf.readUInt32BE(0) >= 8) return 'mov';
-  if (buf.readUInt32BE(0) === 0x1a45dfa3) return ebmlHeader(buf)?.includes(WEBM_DOCTYPE) ? 'webm' : null;
+  if (buf.readUInt32BE(0) === 0x1a45dfa3) return ebmlDocType(buf) === 'webm' ? 'webm' : null;
   return null;
 }
 
-/** The DocType element (ID 0x4282, 4 bytes long) holding "webm". */
-const WEBM_DOCTYPE = Buffer.from([0x42, 0x82, 0x84, ...Buffer.from('webm', 'latin1')]);
-
-/** The body of the EBML header element at the start of a Matroska file, or null if its size is unreadable. */
-function ebmlHeader(buf: Buffer): Buffer | null {
-  const first = buf[4]!;
+/** An EBML variable-length integer at `at`: element IDs keep their length marker bit, sizes don't. */
+function readVint(buf: Buffer, at: number, keepMarker: boolean) {
+  const first = buf[at];
+  if (first === undefined) return null;
   const length = Math.clz32(first) - 23;
-  if (length < 1 || length > 8) return null;
-  let size = first & (0xff >> length);
-  for (let i = 1; i < length; i++) size = size * 256 + buf[4 + i]!;
-  const start = 4 + length;
-  return start + size <= buf.length ? buf.subarray(start, start + size) : null;
+  if (length < 1 || length > 8 || at + length > buf.length) return null;
+  let value = keepMarker ? first : first & (0xff >> length);
+  for (let i = 1; i < length; i++) value = value * 256 + buf[at + i]!;
+  return { value, length };
+}
+
+/** The DocType (ID 0x4282) in the EBML header at the start of a Matroska file, or null if it can't be read. */
+function ebmlDocType(buf: Buffer): string | null {
+  const headerSize = readVint(buf, 4, false);
+  if (!headerSize) return null;
+  const end = 4 + headerSize.length + headerSize.value;
+  if (end > buf.length) return null;
+  for (let at = 4 + headerSize.length; at < end; ) {
+    const id = readVint(buf, at, true);
+    const size = id && readVint(buf, at + id.length, false);
+    if (!id || !size) return null;
+    const start = at + id.length + size.length;
+    if (start + size.value > end) return null;
+    if (id.value === 0x4282) return buf.toString('latin1', start, start + size.value).replace(/\0+$/, '');
+    at = start + size.value;
+  }
+  return null;
 }
 
 /**
@@ -60,7 +75,7 @@ const VIDEO_CODECS: Record<string, string | null> = {
 const audioAllowed = (codec: string) => codec === 'aac' || codec === 'opus' || codec === 'alac' || codec.startsWith('pcm_');
 
 type Stream = { codec_type: string; codec_name?: string; disposition?: { attached_pic?: number }; tags?: Record<string, string> };
-type Probe = { format: { tags?: Record<string, string> }; streams: Stream[]; chapters?: unknown[] };
+export type Probe = { format: { tags?: Record<string, string> }; streams: Stream[]; chapters?: unknown[] };
 
 const probe = async (file: string): Promise<Probe> =>
   JSON.parse(
@@ -89,12 +104,14 @@ const ALLOWED_STREAM_TAGS: Record<string, (v: string) => boolean> = {
 const STRUCTURAL_TAGS = new Set(['major_brand', 'minor_version', 'compatible_brands']);
 /** Shorter values (an `encoder` tag of "HEVC") turn up by chance in large files: 4 bytes match about once per 4 GB. */
 const MIN_SCANNED = 6;
+/** Each value is a full pass over the file on the main thread. Phones write 10 to 20 tags. */
+const MAX_SCANNED = 64;
 
 /**
  * What's wrong with a cleaned file's tags and streams, as fixed reasons that are safe to log: never a tag name or value
  * from the file. Any original tag value still in the bytes counts.
  */
-function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
+export function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
   const found = new Set<string>();
   if (Object.entries(lowerKeys(cleaned.format.tags)).some(([k, v]) => !ALLOWED_FORMAT_TAGS[k]?.(v))) found.add('format tag');
   for (const s of cleaned.streams) {
@@ -107,7 +124,9 @@ function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
   const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) =>
     Object.entries(lowerKeys(t)).filter(([k]) => !STRUCTURAL_TAGS.has(k)).map(([, v]) => v),
   );
-  if ([...new Set(values)].some((v) => v.length >= MIN_SCANNED && !kept.has(v) && data.includes(v))) found.add('original tag value');
+  const scanned = [...new Set(values)].filter((v) => v.length >= MIN_SCANNED && !kept.has(v));
+  if (scanned.length > MAX_SCANNED) found.add('too many tags to check');
+  else if (scanned.some((v) => data.includes(v))) found.add('original tag value');
   return [...found];
 }
 

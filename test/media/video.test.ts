@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prepareMedia, Rejected } from '../../src/media/prepare.js';
-import { inspectMoov, videoMetadata } from '../../src/media/video.js';
+import { inspectMoov, leftovers, videoMetadata, type Probe } from '../../src/media/video.js';
 import { phoneJpeg, uprightPng } from './fixtures.js';
-import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS, webmWithPaddedHeader, withFile, withIccProfile } from './video-fixtures.js';
+import { decodes, phoneVideo, probeVideo, SEI_LEAKS, VIDEO_LEAKS, webmWithLongDocTypeSize, webmWithPaddedHeader, withFile, withIccProfile } from './video-fixtures.js';
 
 const leaksIn = (buf: Buffer) => VIDEO_LEAKS.filter((s) => buf.includes(s));
 const MUXER_TAGS = ['major_brand', 'minor_version', 'compatible_brands', 'encoder', 'handler_name', 'vendor_id', 'language', 'DURATION'];
@@ -181,6 +181,53 @@ describe('WebM detection', () => {
     expect(padded.subarray(0, 64).includes('webm'), '"webm" within the first 64 bytes of the padded file').toBe(false);
     const prepared = await prepareMedia(padded);
     expect(prepared.mime, 'WebM with a Void element before DocType').toBe('video/webm');
+  });
+
+  it('reads a DocType whose size uses a longer encoding', async () => {
+    const prepared = await prepareMedia(webmWithLongDocTypeSize(webm));
+    expect(prepared.mime, 'WebM with DocType size written as 40 04').toBe('video/webm');
+  });
+});
+
+describe('leftovers', () => {
+  const clean: Probe = {
+    format: { tags: { major_brand: 'isom', minor_version: '512', compatible_brands: 'isomiso2avc1mp41' } },
+    streams: [
+      { codec_type: 'video', tags: { handler_name: 'VideoHandler', vendor_id: '[0][0][0][0]', language: 'und' } },
+      { codec_type: 'audio', tags: { handler_name: 'SoundHandler' } },
+    ],
+  };
+  const data = Buffer.from('cleaned bytes');
+  const original = (tags: Record<string, string>): Probe => ({ format: { tags }, streams: [] });
+
+  it('passes a file with only muxer tags', () => {
+    expect(leftovers(original({ location: '+35.0394+135.7292/' }), clean, data), 'muxer-only cleaned file').toEqual([]);
+  });
+
+  it('flags tags outside the allowlists, extra streams, cover pictures and chapters', () => {
+    const dirty: Probe = {
+      format: { tags: { ...clean.format.tags, location: '+35.0394+135.7292/' } },
+      streams: [
+        { codec_type: 'video', tags: { handler_name: 'Core Media Video' } },
+        { codec_type: 'video', disposition: { attached_pic: 1 } },
+        { codec_type: 'data' },
+      ],
+      chapters: [{}],
+    };
+    expect(leftovers(original({}), dirty, data).sort(), 'reasons for a file with every kind of leftover').toEqual(
+      ['chapters', 'cover picture', 'extra stream', 'format tag', 'stream tag'],
+    );
+  });
+
+  it("flags an original tag value still in the bytes, but not short values or the file's brands", () => {
+    const tags = { 'com.apple.quicktime.model': 'iPhone 17 Pro', encoder: 'HEVC', major_brand: 'avc1' };
+    expect(leftovers(original(tags), clean, Buffer.from('xx iPhone 17 Pro xx')), 'model string in the cleaned bytes').toEqual(['original tag value']);
+    expect(leftovers(original(tags), clean, Buffer.from('xx HEVC avc1 xx')), 'short encoder value and brand in the bytes').toEqual([]);
+  });
+
+  it('refuses a file with too many tag values to check', () => {
+    const many = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`tag${i}`, `value-${i}`]));
+    expect(leftovers(original(many), clean, data), '65 distinct tag values').toEqual(['too many tags to check']);
   });
 });
 

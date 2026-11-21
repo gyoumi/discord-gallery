@@ -129,6 +129,13 @@ export function webmWithPaddedHeader(file: Buffer, size: number): Buffer {
   return Buffer.concat([file.subarray(0, 4), Buffer.from([0x80 | newSize]), pad, file.subarray(5)]);
 }
 
+/** Rewrites a WebM's DocType size from the 1-byte `84` to the equally valid 2-byte `40 04`. */
+export function webmWithLongDocTypeSize(file: Buffer): Buffer {
+  const at = file.indexOf(Buffer.from([0x42, 0x82, 0x84]));
+  if (at < 0 || at > 64 || file[4]! < 0x80 || (file[4]! & 0x7f) >= 0x7e) throw new Error('unexpected EBML header');
+  return Buffer.concat([file.subarray(0, 4), Buffer.from([file[4]! + 1]), file.subarray(5, at + 2), Buffer.from([0x40, 0x04]), file.subarray(at + 3)]);
+}
+
 /** Runs `work` on a temporary file holding `buf`. */
 export const withFile = <T>(buf: Buffer, work: (file: string) => Promise<T>) =>
   inTemp(async (dir) => {
