@@ -26,10 +26,14 @@ describe('helpView', () => {
   });
 
   it('offers every topic in one menu, with the open one selected', () => {
+    const labels = [
+      'Getting started', 'Galleries', 'Uploading photos', 'Viewing and posting', 'Sharing', 'Where photos are stored',
+      'Add to gallery (Apps menu)',
+    ];
     for (const topic of topics) {
       const menu = menuOf(helpView(topic));
       expect(menu.custom_id, `menu ID on ${topic}`).toBe(ids.topic);
-      expect(menu.options!.map((o) => o.value), `menu options on ${topic}`).toEqual(topics);
+      expect(menu.options!.map((o) => o.label), `menu labels on ${topic}`).toEqual(labels);
       expect(menu.options!.filter((o) => o.default).map((o) => o.value), `selected option on ${topic}`).toEqual([topic]);
     }
   });
