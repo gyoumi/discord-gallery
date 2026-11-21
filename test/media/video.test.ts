@@ -116,6 +116,12 @@ describe('prepareMedia with videos', () => {
     const probe = await probeVideo(audioCut).catch(() => null);
     expect(probe?.streams, 'WebM with 4 s of audio after 2 s of video, cut in the audio tail').toEqual(['video', 'audio']);
     await expect(prepareMedia(audioCut), 'WebM whose audio, not video, is cut off').rejects.toThrow(Rejected);
+    const untagged = Buffer.from(data.toString('latin1').replaceAll('DURATION', 'DURATIOX'), 'latin1');
+    expect((await probeVideo(untagged)).tags.DURATION, 'per-track DURATION tags after renaming').toBeUndefined();
+    await prepareMedia(untagged);
+    await expect(prepareMedia(untagged.subarray(0, Math.floor(untagged.length * 0.85))), 'WebM without per-track durations cut off at 85%').rejects.toThrow(
+      Rejected,
+    );
   });
 
   it('accepts a complete video whose dropped extra track ran longer', async () => {

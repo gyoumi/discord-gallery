@@ -302,12 +302,21 @@ function trackDuration(p: Probe, type: 'video' | 'audio'): number {
   return hms ? +hms[1]! * 3600 + +hms[2]! * 60 + +hms[3]! : NaN;
 }
 
-/** Whether either kept track came out shorter than it claims, beyond timestamp rounding. */
-const cutOff = (before: Probe, after: Probe) =>
-  (['video', 'audio'] as const).some((type) => {
-    const [claimed, kept] = [trackDuration(before, type), trackDuration(after, type)];
-    return Number.isFinite(claimed) && Number.isFinite(kept) && kept < claimed - Math.max(0.1, claimed * 0.01);
-  });
+const shorter = (claimed: number, kept: number) =>
+  Number.isFinite(claimed) && Number.isFinite(kept) && kept < claimed - Math.max(0.1, claimed * 0.01);
+
+/**
+ * Whether either kept track came out shorter than it claims, beyond timestamp rounding. When neither track states its
+ * own duration (WebM's `DURATION` tags are optional), the whole file's is compared instead, but only if the file has
+ * no other tracks that cleaning drops and that could run longer.
+ */
+function cutOff(before: Probe, after: Probe): boolean {
+  const types = ['video', 'audio'] as const;
+  if (types.some((type) => shorter(trackDuration(before, type), trackDuration(after, type)))) return true;
+  const stated = types.some((type) => Number.isFinite(trackDuration(before, type)));
+  const nothingDropped = before.streams.length === after.streams.length;
+  return !stated && nothingDropped && shorter(Number(before.format.duration), Number(after.format.duration));
+}
 
 /** A codec we can't clean in-stream metadata from. The codec name comes from ffprobe, so it's safe to show. */
 export class UnsupportedCodec extends Error {}
