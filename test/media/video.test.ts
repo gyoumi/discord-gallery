@@ -109,6 +109,17 @@ describe('prepareMedia with videos', () => {
       const cut = data.subarray(0, Math.floor(data.length * 0.6));
       await expect(prepareMedia(cut), `${name} cut off at 60%`).rejects.toThrow(Rejected);
     }
+    const { data } = await prepareMedia(webm);
+    await expect(prepareMedia(data.subarray(0, Math.floor(data.length * 0.85))), '2-second WebM cut off at 85%').rejects.toThrow(Rejected);
+  });
+
+  it('accepts a complete video whose dropped extra track ran longer', async () => {
+    for (const container of ['webm', 'mp4'] as const) {
+      const longer = await phoneVideo({ container, extraAudioSeconds: 4 });
+      expect((await probeVideo(longer)).streams, `${container} streams before cleaning`).toEqual(['video', 'audio', 'audio']);
+      const prepared = await prepareMedia(longer);
+      expect((await probeVideo(prepared.data)).streams, `${container} streams after cleaning`).toEqual(['video', 'audio']);
+    }
   });
 
   it('accepts MP4s whose brands reappear in the cleaned file', async () => {

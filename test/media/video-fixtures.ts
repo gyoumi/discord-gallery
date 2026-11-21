@@ -25,6 +25,8 @@ type Options = {
   webmAudio?: 'libopus' | 'vorbis';
   /** MP4 major brand, such as `avc1`, which also appears in the cleaned file's compatible brands. */
   brand?: string;
+  /** Adds a second audio track this many seconds long, which cleaning drops. */
+  extraAudioSeconds?: number;
 };
 
 async function inTemp<T>(work: (dir: string) => Promise<T>): Promise<T> {
@@ -43,12 +45,13 @@ const ffmpeg = (args: string[]) => run('ffmpeg', ['-v', 'error', '-y', ...args])
  * model). MP4 is H.264 with an Android camera's `location` and UTC `creation_time`, plus SEI user data in its frames.
  * WebM has title and comment tags.
  */
-export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand }: Options): Promise<Buffer> {
+export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds }: Options): Promise<Buffer> {
   return inTemp(async (dir) => {
     const base = join(dir, `base.${container}`);
     const sources = audioOnly
       ? ['-f', 'lavfi', '-i', 'sine=duration=2']
       : ['-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2', '-f', 'lavfi', '-i', 'sine=duration=2'];
+    if (extraAudioSeconds) sources.push('-f', 'lavfi', '-i', `sine=frequency=880:duration=${extraAudioSeconds}`, '-map', '0', '-map', '1', '-map', '2');
     const video = {
       mov: ['-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p'],
       mp4: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bsf:v', `h264_metadata=sei_user_data=086f3693-b7b3-4f2c-9653-21492feee5b8+${SEI_LEAKS.h264}`],
