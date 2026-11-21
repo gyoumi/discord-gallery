@@ -86,19 +86,29 @@ const probe = async (file: string): Promise<Probe> =>
 const isPicture = (s: Stream) => s.codec_type === 'video' && s.disposition?.attached_pic === 1;
 const lowerKeys = (tags: Record<string, string> = {}) => Object.fromEntries(Object.entries(tags).map(([k, v]) => [k.toLowerCase(), v]));
 
-/** Tags the muxer writes on its own. Anything else in a cleaned file means something got through. */
-const ALLOWED_FORMAT_TAGS: Record<string, (v: string) => boolean> = {
-  major_brand: (v) => /^[\w ]{4}$/.test(v),
-  minor_version: (v) => /^\d+$/.test(v),
-  compatible_brands: (v) => /^([\w ]{4})*$/.test(v),
-  encoder: (v) => v === 'Lavf',
-};
-const ALLOWED_STREAM_TAGS: Record<string, (v: string) => boolean> = {
-  handler_name: (v) => v === 'VideoHandler' || v === 'SoundHandler',
-  vendor_id: (v) => v === '[0][0][0][0]' || v === 'FFMP',
-  language: (v) => /^[a-z]{3}$/.test(v),
-  duration: (v) => /^[\d:.]+$/.test(v),
-};
+/** File type brands ffmpeg writes for MP4 and MOV. */
+const BRANDS = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'hvc1', 'qt  ', 'M4V ', 'dash']);
+const brandList = (v: string) => v.length % 4 === 0 && (v.match(/.{4}/gs) ?? []).every((b) => BRANDS.has(b));
+
+/**
+ * Tags the muxer writes on its own. Anything else in a cleaned file means something got through. Maps, not object
+ * literals, so a tag named `constructor` or `toString` can't match an inherited property.
+ */
+const ALLOWED_FORMAT_TAGS = new Map<string, (v: string) => boolean>([
+  ['major_brand', (v) => BRANDS.has(v)],
+  ['minor_version', (v) => /^\d{1,10}$/.test(v)],
+  ['compatible_brands', brandList],
+  ['encoder', (v) => v === 'Lavf'],
+]);
+const ALLOWED_STREAM_TAGS = new Map<string, (v: string) => boolean>([
+  ['handler_name', (v) => v === 'VideoHandler' || v === 'SoundHandler'],
+  ['vendor_id', (v) => v === '[0][0][0][0]' || v === 'FFMP'],
+  ['language', (v) => /^[a-z]{3}$/.test(v)],
+  ['duration', (v) => /^\d{1,3}:\d\d:\d\d(\.\d{1,9})?$/.test(v)],
+]);
+/** Checks every tag on its own: lowercasing keys into one object would let `encoder` hide behind `ENCODER`. */
+const allAllowed = (tags: Record<string, string> = {}, allowed: Map<string, (v: string) => boolean>) =>
+  Object.entries(tags).every(([k, v]) => allowed.get(k.toLowerCase())?.(v) === true);
 
 /** File type brands, which legitimately reappear in the cleaned file's own `ftyp`. */
 const STRUCTURAL_TAGS = new Set(['major_brand', 'minor_version', 'compatible_brands']);
@@ -113,16 +123,16 @@ const MAX_SCANNED = 64;
  */
 export function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
   const found = new Set<string>();
-  if (Object.entries(lowerKeys(cleaned.format.tags)).some(([k, v]) => !ALLOWED_FORMAT_TAGS[k]?.(v))) found.add('format tag');
+  if (!allAllowed(cleaned.format.tags, ALLOWED_FORMAT_TAGS)) found.add('format tag');
   for (const s of cleaned.streams) {
     if (s.codec_type !== 'video' && s.codec_type !== 'audio') found.add('extra stream');
     if (isPicture(s)) found.add('cover picture');
-    if (Object.entries(lowerKeys(s.tags)).some(([k, v]) => !ALLOWED_STREAM_TAGS[k]?.(v))) found.add('stream tag');
+    if (!allAllowed(s.tags, ALLOWED_STREAM_TAGS)) found.add('stream tag');
   }
   if (cleaned.chapters?.length) found.add('chapters');
   const kept = new Set([cleaned.format.tags, ...cleaned.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {})));
   const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) =>
-    Object.entries(lowerKeys(t)).filter(([k]) => !STRUCTURAL_TAGS.has(k)).map(([, v]) => v),
+    Object.entries(t ?? {}).filter(([k]) => !STRUCTURAL_TAGS.has(k.toLowerCase())).map(([, v]) => v),
   );
   const scanned = [...new Set(values)].filter((v) => v.length >= MIN_SCANNED && !kept.has(v));
   if (scanned.length > MAX_SCANNED) found.add('too many tags to check');

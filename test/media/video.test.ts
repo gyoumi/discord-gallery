@@ -225,6 +225,19 @@ describe('leftovers', () => {
     expect(leftovers(original(tags), clean, Buffer.from('xx HEVC avc1 xx')), 'short encoder value and brand in the bytes').toEqual([]);
   });
 
+  it('flags tags named like built-in object properties, case-only duplicates, and text posing as brands', () => {
+    const withFormatTags = (tags: Record<string, string>): Probe => ({ ...clean, format: { tags: { ...clean.format.tags, ...tags } } });
+    for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      const probe = withFormatTags({});
+      Object.defineProperty(probe.format.tags, key, { value: 'Kyoto 35.0394', enumerable: true });
+      expect(leftovers(original({}), probe, data), `format tag named ${key}`).toEqual(['format tag']);
+    }
+    expect(leftovers(original({}), withFormatTags({ ENCODER: 'Lavf', encoder: 'iPhone 17 Pro' }), data), 'encoder and ENCODER tags').toEqual(['format tag']);
+    expect(leftovers(original({}), withFormatTags({ compatible_brands: 'isomKyotoPhon' }), data), 'compatible_brands holding text').toEqual(['format tag']);
+    const dupes = { 'com.apple.quicktime.model': 'iPhone 17 Pro', 'COM.APPLE.QUICKTIME.MODEL': 'SN-PRIVATE' };
+    expect(leftovers(original(dupes), clean, Buffer.from('xx iPhone 17 Pro xx')), 'original value under the first of two case-only duplicate keys').toEqual(['original tag value']);
+  });
+
   it('refuses a file with too many tag values to check', () => {
     const many = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`tag${i}`, `value-${i}`]));
     expect(leftovers(original(many), clean, data), '65 distinct tag values').toEqual(['too many tags to check']);
