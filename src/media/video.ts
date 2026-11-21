@@ -63,6 +63,11 @@ const ALLOWED_STREAM_TAGS: Record<string, (v: string) => boolean> = {
   duration: (v) => /^[\d:.]+$/.test(v),
 };
 
+/** File type brands, which legitimately reappear in the cleaned file's own `ftyp`. */
+const STRUCTURAL_TAGS = new Set(['major_brand', 'minor_version', 'compatible_brands']);
+/** Shorter values (an `encoder` tag of "HEVC") turn up by chance in large files: 4 bytes match about once per 4 GB. */
+const MIN_SCANNED = 6;
+
 /**
  * What's wrong with a cleaned file's tags and streams, as fixed reasons that are safe to log: never a tag name or value
  * from the file. Any original tag value still in the bytes counts.
@@ -77,8 +82,10 @@ function leftovers(original: Probe, cleaned: Probe, data: Buffer): string[] {
   }
   if (cleaned.chapters?.length) found.add('chapters');
   const kept = new Set([cleaned.format.tags, ...cleaned.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {})));
-  const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) => Object.values(t ?? {}));
-  if ([...new Set(values)].some((v) => v.length >= 4 && !kept.has(v) && data.includes(v))) found.add('original tag value');
+  const values = [original.format.tags, ...original.streams.map((s) => s.tags)].flatMap((t) =>
+    Object.entries(lowerKeys(t)).filter(([k]) => !STRUCTURAL_TAGS.has(k)).map(([, v]) => v),
+  );
+  if ([...new Set(values)].some((v) => v.length >= MIN_SCANNED && !kept.has(v) && data.includes(v))) found.add('original tag value');
   return [...found];
 }
 
@@ -228,7 +235,7 @@ const ffmpeg = (input: string, args: string[], output: string) =>
   run(
     'ffmpeg',
     [
-      '-v', 'error', '-y', '-i', input, ...args,
+      '-v', 'error', '-y', '-xerror', '-i', input, ...args,
       '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
       '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
       output,

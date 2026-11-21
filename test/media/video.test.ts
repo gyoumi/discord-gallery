@@ -103,6 +103,19 @@ describe('prepareMedia with videos', () => {
     await expect(prepareMedia(broken), 'MP4 cut off after 64 bytes').rejects.toThrow(Rejected);
   });
 
+  it('refuses a video cut off partway through its frames instead of storing a shorter clip', async () => {
+    const { data } = await prepareMedia(mp4);
+    const cut = data.subarray(0, Math.floor(data.length * 0.6));
+    await expect(prepareMedia(cut), 'fast-start MP4 cut off at 60%, its index intact').rejects.toThrow(Rejected);
+  });
+
+  it('accepts MP4s whose brands reappear in the cleaned file', async () => {
+    for (const brand of ['avc1', 'iso2']) {
+      const prepared = await prepareMedia(await phoneVideo({ container: 'mp4', brand }));
+      expect(prepared.mime, `MP4 with major brand ${brand}`).toBe('video/mp4');
+    }
+  });
+
   it('still handles photos, and names both in the unsupported-type message', async () => {
     const photo = await prepareMedia(await phoneJpeg(await uprightPng(), 1));
     expect(photo.mime, 'a phone JPEG through prepareMedia').toBe('image/jpeg');

@@ -23,6 +23,8 @@ type Options = {
   audioOnly?: boolean;
   /** WebM audio codec; Vorbis keeps comments in its setup data. */
   webmAudio?: 'libopus' | 'vorbis';
+  /** MP4 major brand, such as `avc1`, which also appears in the cleaned file's compatible brands. */
+  brand?: string;
 };
 
 async function inTemp<T>(work: (dir: string) => Promise<T>): Promise<T> {
@@ -41,7 +43,7 @@ const ffmpeg = (args: string[]) => run('ffmpeg', ['-v', 'error', '-y', ...args])
  * model). MP4 is H.264 with an Android camera's `location` and UTC `creation_time`, plus SEI user data in its frames.
  * WebM has title and comment tags.
  */
-export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus' }: Options): Promise<Buffer> {
+export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand }: Options): Promise<Buffer> {
   return inTemp(async (dir) => {
     const base = join(dir, `base.${container}`);
     const sources = audioOnly
@@ -68,7 +70,7 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
         : container === 'mp4'
           ? ['-metadata', 'location=+35.0394+135.7292/', '-metadata', 'creation_time=2026-11-14T08:42:03Z', '-metadata', 'comment=iPhone 17 Pro SN-PRIVATE']
           : ['-metadata', 'title=Kyoto 35.0394,135.7292', '-metadata', 'comment=iPhone 17 Pro SN-PRIVATE'];
-    await ffmpeg([...sources, ...codecs, ...tags, '-f', container, base]);
+    await ffmpeg([...sources, ...codecs, ...tags, ...(brand ? ['-brand', brand] : []), '-f', container, base]);
     let out = base;
     if (rotation !== undefined) {
       out = join(dir, `rotated.${container}`);
