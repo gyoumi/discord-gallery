@@ -111,6 +111,11 @@ describe('prepareMedia with videos', () => {
     }
     const { data } = await prepareMedia(webm);
     await expect(prepareMedia(data.subarray(0, Math.floor(data.length * 0.85))), '2-second WebM cut off at 85%').rejects.toThrow(Rejected);
+    const longAudio = await prepareMedia(await phoneVideo({ container: 'webm', audioSeconds: 4 }));
+    const audioCut = longAudio.data.subarray(0, Math.floor(longAudio.data.length * 0.95));
+    const probe = await probeVideo(audioCut).catch(() => null);
+    expect(probe?.streams, 'WebM with 4 s of audio after 2 s of video, cut in the audio tail').toEqual(['video', 'audio']);
+    await expect(prepareMedia(audioCut), 'WebM whose audio, not video, is cut off').rejects.toThrow(Rejected);
   });
 
   it('accepts a complete video whose dropped extra track ran longer', async () => {

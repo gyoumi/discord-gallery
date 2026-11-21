@@ -27,6 +27,8 @@ type Options = {
   brand?: string;
   /** Adds a second audio track this many seconds long, which cleaning drops. */
   extraAudioSeconds?: number;
+  /** Length of the main audio track; the video is 2 seconds. */
+  audioSeconds?: number;
 };
 
 async function inTemp<T>(work: (dir: string) => Promise<T>): Promise<T> {
@@ -45,12 +47,12 @@ const ffmpeg = (args: string[]) => run('ffmpeg', ['-v', 'error', '-y', ...args])
  * model). MP4 is H.264 with an Android camera's `location` and UTC `creation_time`, plus SEI user data in its frames.
  * WebM has title and comment tags.
  */
-export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds }: Options): Promise<Buffer> {
+export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, audioSeconds = 2 }: Options): Promise<Buffer> {
   return inTemp(async (dir) => {
     const base = join(dir, `base.${container}`);
     const sources = audioOnly
-      ? ['-f', 'lavfi', '-i', 'sine=duration=2']
-      : ['-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2', '-f', 'lavfi', '-i', 'sine=duration=2'];
+      ? ['-f', 'lavfi', '-i', `sine=duration=${audioSeconds}`]
+      : ['-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2', '-f', 'lavfi', '-i', `sine=duration=${audioSeconds}`];
     if (extraAudioSeconds) sources.push('-f', 'lavfi', '-i', `sine=frequency=880:duration=${extraAudioSeconds}`, '-map', '0', '-map', '1', '-map', '2');
     const video = {
       mov: ['-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p'],

@@ -291,16 +291,23 @@ export class NoVideoStream extends Error {}
 export class CutOff extends Error {}
 
 /**
- * Seconds in the first video track: its own duration (MP4, MOV) or `DURATION` tag (WebM), else the whole file's,
- * which can include longer tracks that cleaning drops.
+ * Seconds in the first video or audio track, the ones cleaning keeps: the track's own duration (MP4, MOV) or
+ * `DURATION` tag (WebM), else NaN. The whole file's duration would include longer tracks that cleaning drops.
  */
-function videoDuration(p: Probe): number {
-  const video = p.streams.find((s) => s.codec_type === 'video' && !isPicture(s));
-  if (video?.duration !== undefined) return Number(video.duration);
-  const tag = Object.entries(video?.tags ?? {}).find(([k]) => k.toLowerCase() === 'duration')?.[1];
+function trackDuration(p: Probe, type: 'video' | 'audio'): number {
+  const track = p.streams.find((s) => s.codec_type === type && !isPicture(s));
+  if (track?.duration !== undefined) return Number(track.duration);
+  const tag = Object.entries(track?.tags ?? {}).find(([k]) => k.toLowerCase() === 'duration')?.[1];
   const hms = tag?.match(/^(\d+):(\d\d):(\d\d(?:\.\d+)?)$/);
-  return hms ? +hms[1]! * 3600 + +hms[2]! * 60 + +hms[3]! : Number(p.format.duration);
+  return hms ? +hms[1]! * 3600 + +hms[2]! * 60 + +hms[3]! : NaN;
 }
+
+/** Whether either kept track came out shorter than it claims, beyond timestamp rounding. */
+const cutOff = (before: Probe, after: Probe) =>
+  (['video', 'audio'] as const).some((type) => {
+    const [claimed, kept] = [trackDuration(before, type), trackDuration(after, type)];
+    return Number.isFinite(claimed) && Number.isFinite(kept) && kept < claimed - Math.max(0.1, claimed * 0.01);
+  });
 
 /** A codec we can't clean in-stream metadata from. The codec name comes from ffprobe, so it's safe to show. */
 export class UnsupportedCodec extends Error {}
@@ -357,10 +364,9 @@ export async function stripVideo(original: Buffer, format: VideoFormat): Promise
     }
     const data = await readFile(output);
     const after = await probe(output);
-    // A cut-off WebM just ends early without an error, but its header still has the full duration. Frames are copied,
-    // so the kept video track should come out as long as it claims, give or take timestamp rounding.
-    const [claimed, kept] = [videoDuration(before), videoDuration(after)];
-    if (Number.isFinite(claimed) && Number.isFinite(kept) && kept < claimed - Math.max(0.1, claimed * 0.01)) throw new CutOff();
+    // A cut-off WebM just ends early without an error, but its header still has the full durations. Frames are
+    // copied, so the kept tracks should come out as long as they claim.
+    if (cutOff(before, after)) throw new CutOff();
     return { data, meta: videoMetadata(before.format.tags, video.tags), leftovers: [...problems, ...leftovers(before, after, data)] };
   } finally {
     await rm(dir, { recursive: true, force: true });
