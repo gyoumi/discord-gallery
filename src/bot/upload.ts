@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { deny } from '../core/errors.js';
+import { deny, Denied } from '../core/errors.js';
 import { getAccess } from '../core/galleries.js';
 import { defaultName, partName } from '../core/names.js';
 import { can, type GalleryAccess } from '../core/permissions.js';
@@ -339,17 +339,16 @@ async function storeReady(
 
 /** What a Split button needs to store a video's parts as the upload it came from would have. */
 type SplitRequest = Omit<UploadRequest, 'files'> & { userId: string; source: Source };
-const splitRequests = new Map<string, SplitRequest & { expires: number }>();
+const splitRequests = new Map<string, SplitRequest>();
 /** Discord's links to uploaded files last about a day. */
 const SPLIT_OFFER_MS = 60 * 60_000;
 /** Discord's limit on files in one message. */
 const MAX_FILES_PER_MESSAGE = 10;
 
 function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
-  const now = Date.now();
-  for (const [key, r] of splitRequests) if (r.expires < now) splitRequests.delete(key);
   const key = randomBytes(9).toString('base64url');
-  splitRequests.set(key, { ...request, expires: now + SPLIT_OFFER_MS });
+  splitRequests.set(key, request);
+  setTimeout(() => splitRequests.delete(key), SPLIT_OFFER_MS).unref();
   return { key, filename: request.source.name, parts: estimateParts(request.source.size!, sizeLimit) };
 }
 
@@ -379,23 +378,34 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
       // Splitting can take minutes, and the storage may have been changed meanwhile.
       const dest = await unchangedDestination(interaction, request);
       const groups = batches(split.parts.map((p) => p.size), MAX_FILES_PER_MESSAGE, MAX_UPLOAD_BYTES);
-      for (const [i, group] of groups.entries()) {
-        const ready: Ready[] = [];
-        for (const p of group) {
-          const part = split.parts[p]!;
-          ready.push({
-            id: newImageId(),
-            source: request.source,
-            name: partName(base, p + 1, split.parts.length),
-            prepared: { data: await readFile(part.file), ext: split.ext, mime: split.mime, sha256: part.sha256, meta: split.meta },
-          });
+      let stored = 0;
+      try {
+        for (const [i, group] of groups.entries()) {
+          const ready: Ready[] = [];
+          for (const p of group) {
+            const part = split.parts[p]!;
+            ready.push({
+              id: newImageId(),
+              source: request.source,
+              name: partName(base, p + 1, split.parts.length),
+              prepared: { data: await readFile(part.file), ext: split.ext, mime: split.mime, sha256: part.sha256, meta: split.meta },
+            });
+          }
+          const result = uploadResultView({ ...(await storeReady(interaction, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
+          stored += group.length;
+          onPosted();
+          // A reply can fail once the interaction's 15 minutes are up; the rest of the parts still need storing.
+          await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result))).catch((error) =>
+            console.warn('Split result reply failed', user.id, error),
+          );
         }
-        const result = uploadResultView({ ...(await storeReady(interaction, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
-        onPosted();
-        // A reply can fail once the interaction's 15 minutes are up; the rest of the parts still need storing.
-        await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result))).catch((error) =>
-          console.warn('Split result reply failed', user.id, error),
-        );
+      } catch (error) {
+        if (!stored) throw error;
+        console.error('Split stopped partway', user.id, error);
+        const why = error instanceof Denied ? error.message : 'Something went wrong storing the rest.';
+        await interaction
+          .followUp({ content: `Only parts 1 to ${stored} of ${split.parts.length} were stored. ${why}`, flags: MessageFlags.Ephemeral })
+          .catch(() => {});
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -409,7 +419,7 @@ const splitOversized: ComponentHandler = {
   defer: 'reply',
   async run(interaction, [key]) {
     const request = key ? splitRequests.get(key) : undefined;
-    if (!key || !request || request.expires < Date.now() || request.userId !== interaction.user.id) {
+    if (!key || !request || request.userId !== interaction.user.id) {
       deny('This button has expired. Upload the video again to split it.');
     }
     // Taken at once, so pressing the button twice can't store the parts twice.

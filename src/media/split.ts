@@ -1,6 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { prepareMedia, Rejected } from './prepare.js';
 import { detectFormat, type PhotoMetadata } from './strip.js';
@@ -54,42 +56,51 @@ async function readHead(file: string): Promise<Buffer> {
 
 type Packet = { stream: number; start: number; end: number; size: number; key: boolean };
 
-/** Every packet of the given streams, in seconds on the file's own timeline. */
+/**
+ * Every packet of the given streams, in seconds on the file's own timeline. Read line by line, since a long video at a
+ * low bitrate has millions of packets.
+ */
 async function packets(input: string, streams: number[]): Promise<Packet[]> {
-  const { stdout } = await run(
+  const ffprobe = spawn(
     'ffprobe',
     ['-v', 'error', '-show_entries', 'packet=stream_index,pts_time,dts_time,duration_time,size,flags', '-of', 'compact=p=0', input],
-    { timeout: SEGMENT_TIMEOUT_MS, maxBuffer: 256 << 20 },
+    { stdio: ['ignore', 'pipe', 'ignore'], timeout: SEGMENT_TIMEOUT_MS },
   );
-  return stdout.split('\n').flatMap((line) => {
+  const exited = once(ffprobe, 'close');
+  const list: Packet[] = [];
+  for await (const line of createInterface({ input: ffprobe.stdout })) {
     const f = Object.fromEntries(line.split('|').map((kv) => kv.split('=')));
     const stream = Number(f.stream_index);
     const pts = Number(f.pts_time);
     const start = Number.isFinite(pts) ? pts : Number(f.dts_time);
-    if (!streams.includes(stream) || !Number.isFinite(start)) return [];
+    if (!streams.includes(stream) || !Number.isFinite(start)) continue;
     const duration = Number(f.duration_time);
-    return [{ stream, start, end: start + (Number.isFinite(duration) ? duration : 0), size: Number(f.size), key: f.flags?.startsWith('K') ?? false }];
-  });
+    list.push({ stream, start, end: start + (Number.isFinite(duration) ? duration : 0), size: Number(f.size), key: f.flags?.startsWith('K') ?? false });
+  }
+  const [code] = await exited;
+  if (code !== 0) throw new Error(`ffprobe exited with ${code}`);
+  return list;
 }
 
-/** How long a stream's packets run, or NaN if it has none. */
-function span(list: Packet[], stream?: number): number {
+/** How long the given streams' packets run together, from the first start to the last end; 0 if they have none. */
+function span(list: Packet[], streams: (number | undefined)[]): number {
   let first = Infinity;
   let last = -Infinity;
   for (const p of list) {
-    if (p.stream !== stream) continue;
+    if (!streams.includes(p.stream)) continue;
     first = Math.min(first, p.start);
     last = Math.max(last, p.end);
   }
-  return last > first ? last - first : NaN;
+  return last > first ? last - first : 0;
 }
 
 /**
- * Times to cut at so each part holds at most `target` bytes of packets. Parts can only start at keyframes, so each cut
- * is between two of them, where it can only land on the later one. `offset` is the file's start, which ffmpeg takes
- * off every timestamp.
+ * Times to cut at so each part holds at most `target` bytes of packets, and there are at least two parts: dropping
+ * other tracks can leave less than `target`. Parts can only start at keyframes, so each cut is between two of them,
+ * where it can only land on the later one. `offset` is the file's start, which ffmpeg takes off every timestamp.
  */
-function plan(list: Packet[], video: number, offset: number, target: number, maxPartBytes: number): number[] {
+function plan(list: Packet[], video: number, offset: number, margin: number, maxPartBytes: number): number[] {
+  const target = Math.min(maxPartBytes * margin, list.reduce((sum, p) => sum + p.size, 0) / 2);
   const keys = list.filter((p) => p.stream === video && p.key).map((p) => p.start).sort((a, b) => a - b);
   const bytes = keys.map(() => 0);
   for (const p of list) {
@@ -111,6 +122,7 @@ function plan(list: Packet[], video: number, offset: number, target: number, max
     }
     sum += b;
   }
+  if (!cuts.length) throw new Rejected(TOO_FAR_APART);
   return cuts;
 }
 
@@ -178,20 +190,18 @@ export async function splitVideo(input: string, dir: string, maxPartBytes: numbe
 
   // Each part's own header states only its own length, so a file that ends early has to be caught here, the way
   // cleaning catches it, by comparing what the kept tracks hold with what the original claims.
-  const lengths = kept.map((s) => span(list, s.index));
   const held: Probe = {
-    format: { duration: String(Math.max(...lengths)) },
-    streams: kept.map((s, i) => ({ codec_type: s.codec_type, duration: String(lengths[i]) })),
+    format: { duration: String(span(list, kept.map((s) => s.index))) },
+    streams: kept.map((s) => ({ codec_type: s.codec_type, duration: String(span(list, [s.index])) })),
   };
   if (cutOff(original, held)) throw new Rejected(CUT_OFF);
 
   const offset = Number(original.format.start_time ?? 0);
   // Packets are sorted into parts by timestamp, not by where ffmpeg interleaves them, so leave more room on a retry.
   for (const margin of [MARGIN, 0.8, 0.7]) {
-    const cuts = plan(list, video.index!, offset, maxPartBytes * margin, maxPartBytes);
-    const raw = cuts.length ? await segment(input, dir, format, cuts) : [];
-    const largest = Math.max(0, ...(await Promise.all(raw.map(async (f) => (await stat(f)).size))));
-    const parts = raw.length && largest <= maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
+    const raw = await segment(input, dir, format, plan(list, video.index!, offset, margin, maxPartBytes));
+    const largest = Math.max(...(await Promise.all(raw.map(async (f) => (await stat(f)).size))));
+    const parts = largest <= maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
     if (parts) return { parts, ...VIDEO_TYPES[format], meta: videoMetadata(original.format.tags, video.tags) };
     await Promise.all(raw.map((f) => rm(f, { force: true })));
   }

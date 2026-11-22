@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
 import { batches, estimateParts, splitVideo } from '../../src/media/split.js';
 import { decodes, phoneVideo, probeVideo, VIDEO_LEAKS } from './video-fixtures.js';
@@ -60,6 +61,17 @@ describe('splitVideo', () => {
     const what = `8 s MP4 of ${original.length} bytes with keyframes at 0, 1 and 6 s, ${limit}-byte limit`;
     expect(result.parts.length, `parts for ${what}`).toBe(3);
     for (const [i, part] of result.parts.entries()) expect(part.size, `part ${i + 1} of ${what}: bytes`).toBeLessThanOrEqual(limit);
+  });
+
+  it('still makes two parts when the tracks it keeps would fit in one', async () => {
+    const noise = { type: 'gaussian', mean: 128, sigma: 60 } as const;
+    const cover = await sharp({ create: { width: 1200, height: 1200, channels: 3, background: '#808080', noise } }).jpeg({ quality: 100 }).toBuffer();
+    const plain = await phoneVideo({ container: 'mp4', seconds: 8, keyframeEvery: 30 });
+    const original = await phoneVideo({ container: 'mp4', seconds: 8, keyframeEvery: 30, cover });
+    const limit = Math.ceil(plain.length * 1.6);
+    expect(original.length, `MP4 with a ${cover.length}-byte cover against a ${limit}-byte limit`).toBeGreaterThan(limit);
+    const result = await split(original, limit);
+    expect(result.parts.length, `parts of an 8 s MP4 whose video and audio alone fit in ${limit} bytes`).toBeGreaterThanOrEqual(2);
   });
 
   it('refuses a WebM cut off partway, though its cut parts would each look whole', async () => {
