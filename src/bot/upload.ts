@@ -55,7 +55,7 @@ export async function destination(
     storage.kind === 'channel'
       ? serverSizeLimit(interaction.client.guilds.cache.get(storage.guildId)?.premiumTier ?? 0)
       : interaction.context === InteractionContextType.BotDM
-        ? interaction.attachmentSizeLimit
+        ? Math.min(interaction.attachmentSizeLimit, DEFAULT_SIZE_LIMIT)
         : DEFAULT_SIZE_LIMIT;
   return { storage, place: placeOf(interaction.client, storage), sizeLimit };
 }
@@ -192,7 +192,7 @@ async function postToStorage(client: Client, user: User, { storage, place }: Des
 export const selectValues = (interaction: ModalSubmitInteraction, id: string) =>
   interaction.fields.fields.has(id) ? [...interaction.fields.getStringSelectValues(id)] : [];
 
-/** Uploads run one at a time: each holds up to ten 25 MiB files in memory until posted, on a 512 MB machine (fly.toml). */
+/** Uploads run one at a time: each holds up to `MAX_UPLOAD_BYTES` of files in memory until posted, on a 512 MB machine (fly.toml). */
 const oneUploadAtATime = serial();
 /** Longest an upload waits in the queue, leaving time to finish within the 15-minute interaction token (SPEC §8). */
 const MAX_QUEUE_WAIT_MS = 10 * 60_000;

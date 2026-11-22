@@ -121,12 +121,14 @@ describe('storage rules', () => {
   });
 
   it('sizes uploads by boost level', () => {
-    expect([0, 1, 2, 3].map((t) => serverSizeLimit(t) / 1024 / 1024)).toEqual([25, 25, 50, 100]);
+    // Discord refused a 22 MiB file from the bot and took a 19.5 MiB one (22 Nov 2026).
+    expect(DEFAULT_SIZE_LIMIT / 1024 / 1024, 'default per-file limit').toBe(20);
+    expect([0, 1, 2, 3].map((t) => serverSizeLimit(t) / 1024 / 1024)).toEqual([20, 20, 50, 100]);
   });
 
-  it('caps what one upload holds at ten default-size files', () => {
+  it('caps what one upload holds at 250 MiB', () => {
     const MB = 1024 * 1024;
-    expect(roomForNextFile(9 * 25 * MB, DEFAULT_SIZE_LIMIT) / MB, 'tenth 25 MB file, unboosted').toBe(25);
+    expect(roomForNextFile(9 * 20 * MB, DEFAULT_SIZE_LIMIT) / MB, 'tenth 20 MB file, unboosted').toBe(20);
     expect(roomForNextFile(100 * MB, 100 * MB) / MB, 'second 100 MB file, level 3').toBe(100);
     expect(roomForNextFile(200 * MB, 100 * MB) / MB, 'third 100 MB file, level 3').toBe(50);
     expect(roomForNextFile(260 * MB, 100 * MB), 'past the cap').toBe(0);
