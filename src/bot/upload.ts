@@ -375,12 +375,12 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
       });
       await rm(input);
       const base = defaultName(request.source.name, split.meta.takenAt);
-      // Splitting can take minutes, and the storage may have been changed meanwhile.
-      const dest = await unchangedDestination(interaction, request);
       const groups = batches(split.parts.map((p) => p.size), MAX_FILES_PER_MESSAGE, MAX_UPLOAD_BYTES);
       let stored = 0;
       try {
         for (const [i, group] of groups.entries()) {
+          // Splitting and posting take minutes, and the storage may have been changed meanwhile.
+          const dest = await unchangedDestination(interaction, request);
           const ready: Ready[] = [];
           for (const p of group) {
             const part = split.parts[p]!;
@@ -403,9 +403,12 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
         if (!stored) throw error;
         console.error('Split stopped partway', user.id, error);
         const why = error instanceof Denied ? error.message : 'Something went wrong storing the rest.';
+        const content = `Only parts 1 to ${stored} of ${split.parts.length} of ${safe(request.source.name, 40)} were stored. ${why}`;
+        // After the interaction's 15 minutes a follow-up fails, so say it in a DM instead.
         await interaction
-          .followUp({ content: `Only parts 1 to ${stored} of ${split.parts.length} were stored. ${why}`, flags: MessageFlags.Ephemeral })
-          .catch(() => {});
+          .followUp({ content, flags: MessageFlags.Ephemeral })
+          .catch(() => user.send({ content }))
+          .catch((error) => console.warn('Partial split report failed', user.id, error));
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

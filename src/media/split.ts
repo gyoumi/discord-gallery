@@ -201,7 +201,8 @@ export async function splitVideo(input: string, dir: string, maxPartBytes: numbe
   for (const margin of [MARGIN, 0.8, 0.7]) {
     const raw = await segment(input, dir, format, plan(list, video.index!, offset, margin, maxPartBytes));
     const largest = Math.max(...(await Promise.all(raw.map(async (f) => (await stat(f)).size))));
-    const parts = largest <= maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
+    // Cleaning can shrink a part below the limit, but one far over it means a bad cut, and cleaning loads it into memory.
+    const parts = largest <= 2 * maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
     if (parts) return { parts, ...VIDEO_TYPES[format], meta: videoMetadata(original.format.tags, video.tags) };
     await Promise.all(raw.map((f) => rm(f, { force: true })));
   }
