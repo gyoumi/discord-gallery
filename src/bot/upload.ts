@@ -345,10 +345,14 @@ const SPLIT_OFFER_MS = 60 * 60_000;
 /** Discord's limit on files in one message. */
 const MAX_FILES_PER_MESSAGE = 10;
 
-function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
-  const key = randomBytes(9).toString('base64url');
+function keepSplitRequest(key: string, request: SplitRequest) {
   splitRequests.set(key, request);
   setTimeout(() => splitRequests.delete(key), SPLIT_OFFER_MS).unref();
+}
+
+function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
+  const key = randomBytes(9).toString('base64url');
+  keepSplitRequest(key, request);
   return { key, filename: request.source.name, parts: estimateParts(request.source.size!, sizeLimit) };
 }
 
@@ -430,7 +434,7 @@ const splitOversized: ComponentHandler = {
         posted = true;
       });
     } catch (error) {
-      if (!posted) splitRequests.set(key, request);
+      if (!posted) keepSplitRequest(key, request);
       throw error;
     }
   },

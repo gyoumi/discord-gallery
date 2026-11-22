@@ -164,7 +164,7 @@ export function uploadResultView(s: UploadSummary): View {
 /** Five buttons fit in a row. */
 function splitRows(splits: SplitOffer[]) {
   const buttons = splits.map((s) => {
-    const parts = ` into ${s.parts} parts`;
+    const parts = ` into about ${s.parts} parts`;
     return button(ids.split(s.key), `Split ${label(s.filename, 80 - 'Split '.length - parts.length)}${parts}`);
   });
   return Array.from({ length: Math.ceil(buttons.length / 5) }, (_, i) => row(...buttons.slice(i * 5, i * 5 + 5)));

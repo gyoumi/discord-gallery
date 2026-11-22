@@ -67,7 +67,7 @@ describe('split offers', () => {
     ] as const) {
       const nodes = walk(components as Node[]);
       const buttons = nodes.filter((n) => n.type === ComponentType.Button && n.custom_id!.startsWith('sp:'));
-      expect(buttons.map((b) => [b.label, b.custom_id]), `split button on the ${what}`).toEqual([['Split walk.mp4 into 8 parts', 'sp:k1']]);
+      expect(buttons.map((b) => [b.label, b.custom_id]), `split button on the ${what}`).toEqual([['Split walk.mp4 into about 8 parts', 'sp:k1']]);
       expect(nodes.map((n) => n.content ?? '').join('\n'), `explanation on the ${what}`).toContain('can be split into parts');
     }
   });
@@ -76,7 +76,7 @@ describe('split offers', () => {
     const long = uploadResultView(summary(1, { rejected: [big], splits: [{ key: 'k', filename: `${'v'.repeat(120)}.mov`, parts: 3 }] }));
     const label = walk(long.components as Node[]).find((n) => n.custom_id === 'sp:k')!.label!;
     expect(label.length, `label for a 124-character filename: ${label}`).toBeLessThanOrEqual(80);
-    expect(label.endsWith(' into 3 parts'), label).toBe(true);
+    expect(label.endsWith(' into about 3 parts'), label).toBe(true);
     const text = walk(uploadResultView(summary(1, { rejected: [big] })).components as Node[]).map((n) => n.content ?? '').join('\n');
     expect(text, 'upload result with no split offered').not.toContain('can be split');
   });
