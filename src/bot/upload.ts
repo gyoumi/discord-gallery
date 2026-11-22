@@ -339,20 +339,16 @@ async function storeReady(
 
 /** What a Split button needs to store a video's parts as the upload it came from would have. */
 type SplitRequest = Omit<UploadRequest, 'files'> & { userId: string; source: Source };
-const splitRequests = new Map<string, SplitRequest>();
+const splitRequests = new Map<string, SplitRequest & { expires: number }>();
 /** Discord's links to uploaded files last about a day. */
 const SPLIT_OFFER_MS = 60 * 60_000;
 /** Discord's limit on files in one message. */
 const MAX_FILES_PER_MESSAGE = 10;
 
-function keepSplitRequest(key: string, request: SplitRequest) {
-  splitRequests.set(key, request);
-  setTimeout(() => splitRequests.delete(key), SPLIT_OFFER_MS).unref();
-}
-
 function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
   const key = randomBytes(9).toString('base64url');
-  keepSplitRequest(key, request);
+  splitRequests.set(key, { ...request, expires: Date.now() + SPLIT_OFFER_MS });
+  setTimeout(() => splitRequests.delete(key), SPLIT_OFFER_MS).unref();
   return { key, filename: request.source.name, parts: estimateParts(request.source.size!, sizeLimit) };
 }
 
@@ -434,7 +430,8 @@ const splitOversized: ComponentHandler = {
         posted = true;
       });
     } catch (error) {
-      if (!posted) keepSplitRequest(key, request);
+      // Put back for another try until the offer's hour is up; the timer set when it was made still removes it.
+      if (!posted && Date.now() < request.expires) splitRequests.set(key, request);
       throw error;
     }
   },
