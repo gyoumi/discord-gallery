@@ -69,17 +69,20 @@ export const permissionLabel = (name: string) => name.replace(/([a-z])([A-Z])/g,
 
 const MB = 1024 * 1024;
 
-/** Per-file upload limit for the bot's DMs and unboosted servers: Discord's 25 MiB message cap (SPEC §8). */
-export const DEFAULT_SIZE_LIMIT = 25 * MB;
+/**
+ * Per-file upload limit for the bot's DMs and unboosted servers (SPEC §8). Discord refuses bigger files from the bot even
+ * where an interaction reports 25 MiB.
+ */
+export const DEFAULT_SIZE_LIMIT = 20 * MB;
 
 /** A server's per-file upload limit by boost level. Level 1 keeps the default. */
 export const serverSizeLimit = (premiumTier: number) => (premiumTier >= 3 ? 100 * MB : premiumTier === 2 ? 50 * MB : DEFAULT_SIZE_LIMIT);
 
 /**
- * The most one upload holds in memory until it's posted: ten files at the default limit. The bot runs in 512 MB
+ * The most one upload holds in memory until it's posted: ten full-size files before Discord lowered its limit. The bot runs in 512 MB
  * (SPEC §8), so boosted servers' larger files fit fewer per upload.
  */
-export const MAX_UPLOAD_BYTES = 10 * DEFAULT_SIZE_LIMIT;
+export const MAX_UPLOAD_BYTES = 250 * MB;
 
 /** How big the next file can be, given the bytes the upload already holds. */
 export const roomForNextFile = (held: number, sizeLimit: number) => Math.max(0, Math.min(sizeLimit, MAX_UPLOAD_BYTES - held));

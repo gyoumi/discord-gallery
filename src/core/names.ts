@@ -29,6 +29,12 @@ export function defaultName(filename: string, exifTakenAt?: string | null): stri
   return base.slice(0, NAME_MAX).trim() || 'Untitled';
 }
 
+/** "Name (part 2 of 5)" for a part of a split video, shortening the name so the suffix fits. */
+export function partName(name: string, part: number, of: number): string {
+  const suffix = ` (part ${part} of ${of})`;
+  return name.slice(0, NAME_MAX - suffix.length).trimEnd() + suffix;
+}
+
 /** `name`, or `name-2`, `name-3`… whichever isn't taken. `taken` holds lower-cased names. */
 export function freeName(name: string, taken: ReadonlySet<string>): string {
   if (!taken.has(name.toLowerCase())) return name;

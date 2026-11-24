@@ -1,6 +1,6 @@
 import { ComponentType } from 'discord.js';
 import { describe, expect, it } from 'vitest';
-import { namedView, namingForm, uploadForm, uploadResultView, type UploadSummary } from '../../src/bot/views/upload.js';
+import { namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary } from '../../src/bot/views/upload.js';
 
 type Node = {
   type: number;
@@ -52,7 +52,34 @@ const summary = (count: number, over: Partial<UploadSummary> = {}): UploadSummar
   differs: [],
   rejected: [],
   skipped: [],
+  splits: [],
   ...over,
+});
+
+describe('split offers', () => {
+  const big = { filename: 'walk.mp4', reason: '180 MB, over the 25 MB limit for your DMs' };
+  const splits = [{ key: 'k1', filename: 'walk.mp4', parts: 8 }];
+
+  it('offers to split an oversized video, under the upload result or on its own', () => {
+    for (const [what, components] of [
+      ['upload result', uploadResultView(summary(2, { rejected: [big], splits })).components],
+      ['nothing uploaded', nothingUploadedView([big], splits).components],
+    ] as const) {
+      const nodes = walk(components as Node[]);
+      const buttons = nodes.filter((n) => n.type === ComponentType.Button && n.custom_id!.startsWith('sp:'));
+      expect(buttons.map((b) => [b.label, b.custom_id]), `split button on the ${what}`).toEqual([['Split walk.mp4 into about 8 parts', 'sp:k1']]);
+      expect(nodes.map((n) => n.content ?? '').join('\n'), `explanation on the ${what}`).toContain('can be split into parts');
+    }
+  });
+
+  it('keeps long filenames within the button label limit and offers no split when there is none', () => {
+    const long = uploadResultView(summary(1, { rejected: [big], splits: [{ key: 'k', filename: `${'v'.repeat(120)}.mov`, parts: 3 }] }));
+    const label = walk(long.components as Node[]).find((n) => n.custom_id === 'sp:k')!.label!;
+    expect(label.length, `label for a 124-character filename: ${label}`).toBeLessThanOrEqual(80);
+    expect(label.endsWith(' into about 3 parts'), label).toBe(true);
+    const text = walk(uploadResultView(summary(1, { rejected: [big] })).components as Node[]).map((n) => n.content ?? '').join('\n');
+    expect(text, 'upload result with no split offered').not.toContain('can be split');
+  });
 });
 
 describe('uploadResultView', () => {

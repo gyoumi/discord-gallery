@@ -27,8 +27,14 @@ type Options = {
   brand?: string;
   /** Adds a second audio track this many seconds long, which cleaning drops. */
   extraAudioSeconds?: number;
-  /** Length of the main audio track; the video is 2 seconds. */
+  /** Length of the video, 2 seconds unless set. */
+  seconds?: number;
+  /** Length of the main audio track; the same as the video unless set. */
   audioSeconds?: number;
+  /** Frames between keyframes (30 frames a second), where a split can cut. */
+  keyframeEvery?: number;
+  /** Seconds at which the only keyframes are, instead of `keyframeEvery` (H.264 only). */
+  keyframesAt?: number[];
   /** Seconds the first frame's timestamp starts at, as in a clip cut from a longer recording without re-timing. */
   startsAt?: number;
 };
@@ -49,12 +55,12 @@ const ffmpeg = (args: string[]) => run('ffmpeg', ['-v', 'error', '-y', ...args])
  * model). MP4 is H.264 with an Android camera's `location` and UTC `creation_time`, plus SEI user data in its frames.
  * WebM has title and comment tags.
  */
-export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, audioSeconds = 2, startsAt }: Options): Promise<Buffer> {
+export function phoneVideo({ container, rotation, cover, audioOnly = false, webmAudio = 'libopus', brand, extraAudioSeconds, seconds = 2, audioSeconds = seconds, keyframeEvery, keyframesAt, startsAt }: Options): Promise<Buffer> {
   return inTemp(async (dir) => {
     const base = join(dir, `base.${container}`);
     const sources = audioOnly
       ? ['-f', 'lavfi', '-i', `sine=duration=${audioSeconds}`]
-      : ['-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2', '-f', 'lavfi', '-i', `sine=duration=${audioSeconds}`];
+      : ['-f', 'lavfi', '-i', `testsrc=size=320x240:rate=30:duration=${seconds}`, '-f', 'lavfi', '-i', `sine=duration=${audioSeconds}`];
     if (extraAudioSeconds) sources.push('-f', 'lavfi', '-i', `sine=frequency=880:duration=${extraAudioSeconds}`, '-map', '0', '-map', '1', '-map', '2');
     const video = {
       mov: ['-c:v', 'libx265', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p'],
@@ -62,7 +68,12 @@ export function phoneVideo({ container, rotation, cover, audioOnly = false, webm
       webm: ['-c:v', 'libvpx-vp9', '-b:v', '200k'],
     }[container];
     const audio = container !== 'webm' ? ['aac'] : webmAudio === 'vorbis' ? ['vorbis', '-strict', 'experimental', '-ac', '2'] : [webmAudio];
-    const codecs = [...(audioOnly ? [] : video), '-c:a', ...audio];
+    const keyframes = keyframesAt
+      ? ['-force_key_frames', keyframesAt.join(','), '-g', '100000', '-sc_threshold', '0']
+      : keyframeEvery
+        ? ['-g', String(keyframeEvery), '-keyint_min', String(keyframeEvery), '-sc_threshold', '0']
+        : [];
+    const codecs = [...(audioOnly ? [] : [...video, ...keyframes]), '-c:a', ...audio];
     const tags =
       container === 'mov'
         ? [
@@ -167,20 +178,21 @@ export const decodes = (buf: Buffer) =>
     return stderr.trim() === '';
   });
 
-/** What ffprobe reports about a video: streams, rotation and every tag left. */
+/** What ffprobe reports about a video: streams, rotation, length in seconds and every tag left. */
 export function probeVideo(buf: Buffer) {
   return inTemp(async (dir) => {
     const file = join(dir, 'probe');
     await writeFile(file, buf);
     const { stdout } = await run('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', file]);
     const probe = JSON.parse(stdout) as {
-      format: { tags?: Record<string, string> };
+      format: { tags?: Record<string, string>; duration?: string };
       streams: { codec_type: string; disposition?: { attached_pic?: number }; tags?: Record<string, string>; side_data_list?: { rotation?: number }[] }[];
     };
     const video = probe.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
     return {
       streams: probe.streams.map((s) => (s.disposition?.attached_pic ? 'cover' : s.codec_type)),
       rotation: video?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? 0,
+      seconds: Number(probe.format.duration),
       tags: { ...probe.format.tags, ...Object.assign({}, ...probe.streams.map((s) => s.tags ?? {})) } as Record<string, string>,
     };
   });

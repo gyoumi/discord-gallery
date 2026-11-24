@@ -1,6 +1,9 @@
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { download } from '../../src/media/download.js';
+import { download, downloadToFile } from '../../src/media/download.js';
 import { Rejected } from '../../src/media/prepare.js';
 
 let server: Server;
@@ -52,5 +55,37 @@ describe('download', () => {
     await expect(download(`${base}/chunked?size=50000000`, 1_000_000, 'too big')).rejects.toEqual(new Rejected('too big'));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(sent, 'bytes the server sent for a 50 MB chunked file with a 1 MB limit').toBeLessThan(10_000_000);
+  });
+});
+
+describe('downloadToFile', () => {
+  let dir = '';
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'download-test-'));
+  });
+  afterAll(() => rm(dir, { recursive: true, force: true }));
+
+  it('writes a file within the limit to disk', async () => {
+    const file = join(dir, 'ok');
+    await downloadToFile(`${base}/chunked?size=3000000`, file, 5_000_000, 'too big');
+    expect((await stat(file)).size, 'chunked 3 MB file under a 5 MB limit, on disk').toBe(3_000_000);
+  });
+
+  it('refuses a file over the limit, declared or not, and stops reading it', async () => {
+    await expect(downloadToFile(`${base}/declared?size=2000000`, join(dir, 'declared'), 1_000_000, 'too big'), 'declared 2 MB, 1 MB limit').rejects.toEqual(
+      new Rejected('too big'),
+    );
+    sent = 0;
+    await expect(downloadToFile(`${base}/chunked?size=50000000`, join(dir, 'chunked'), 1_000_000, 'too big'), 'chunked 50 MB, 1 MB limit').rejects.toEqual(
+      new Rejected('too big'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sent, 'bytes the server sent for a 50 MB chunked file with a 1 MB limit').toBeLessThan(10_000_000);
+  });
+
+  it('says the file could not be downloaded when the server refuses it', async () => {
+    await expect(downloadToFile(`${base}/blocked`, join(dir, 'blocked'), 1_000_000, 'too big')).rejects.toEqual(
+      new Rejected("couldn't be downloaded from Discord"),
+    );
   });
 });

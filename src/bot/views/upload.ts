@@ -14,6 +14,8 @@ export const ids = {
   caption: 'caption',
   /** Button and form share the ID; the batch is found again from the storage message. */
   name: (messageId: string, start: number) => `nm:${messageId}:${start}`,
+  /** Splits an oversized video; the key finds the upload request the bot remembers. */
+  split: (key: string) => `sp:${key}`,
 };
 
 export const NAMES_PER_FORM = 5;
@@ -93,7 +95,11 @@ export type UploadSummary = {
   /** `repeat`: the same bytes as an earlier file in this upload. */
   rejected: { filename: string; reason: string; repeat?: boolean }[];
   skipped: string[];
+  /** Videos over the size limit that can be split instead, with about how many parts they'd make. */
+  splits: SplitOffer[];
 };
+
+export type SplitOffer = { key: string; filename: string; parts: number };
 
 const numbered = (names: string[], from = 0) => names.map((n, i) => `${from + i + 1}. ${safe(n)}`).join('\n');
 
@@ -109,9 +115,10 @@ function clashNotes(clashes: { gallery: string; image: number; name: string; mim
   return lines;
 }
 
-function rejectedLines(rejected: UploadSummary['rejected']): string | null {
+function rejectedLines(rejected: UploadSummary['rejected'], splits: SplitOffer[] = []): string | null {
   if (!rejected.length) return null;
   const lines = rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`);
+  if (splits.length) lines.push('-# A video over the limit can be split into parts that each fit, at full quality.');
   if (rejected.some((r) => r.repeat)) {
     lines.push(
       '-# Your phone sent the same photo more than once. Some pickers do this, such as Google Photos collections on ' +
@@ -142,7 +149,7 @@ export function uploadResultView(s: UploadSummary): View {
     ...(s.skipped.length ? [`-# Not added to ${listed(s.skipped)}: you're no longer a member.`] : []),
   ];
   if (notes.length) parts.push(text(notes.join('\n')));
-  const rejected = rejectedLines(s.rejected);
+  const rejected = rejectedLines(s.rejected, s.splits);
   if (rejected) parts.push(text(rejected));
 
   const buttons = [];
@@ -150,12 +157,21 @@ export function uploadResultView(s: UploadSummary): View {
     const range = fileRange(mimes.slice(start, start + NAMES_PER_FORM), start);
     buttons.push(button(ids.name(s.messageId, start), `Name ${range}`, ButtonStyle.Primary));
   }
-  parts.push(row(...buttons));
+  parts.push(row(...buttons), ...splitRows(s.splits));
   return view(container(...parts));
 }
 
-export function nothingUploadedView(rejected: UploadSummary['rejected']): View {
-  return view(container(text(`## Nothing uploaded\n${rejectedLines(rejected) ?? ''}`)));
+/** Five buttons fit in a row. */
+function splitRows(splits: SplitOffer[]) {
+  const buttons = splits.map((s) => {
+    const parts = ` into about ${s.parts} parts`;
+    return button(ids.split(s.key), `Split ${label(s.filename, 80 - 'Split '.length - parts.length)}${parts}`);
+  });
+  return Array.from({ length: Math.ceil(buttons.length / 5) }, (_, i) => row(...buttons.slice(i * 5, i * 5 + 5)));
+}
+
+export function nothingUploadedView(rejected: UploadSummary['rejected'], splits: SplitOffer[] = []): View {
+  return view(container(text(`## Nothing uploaded\n${rejectedLines(rejected, splits) ?? ''}`), ...splitRows(splits)));
 }
 
 export function namingForm(messageId: string, start: number, batch: BatchImage[]): APIModalInteractionResponseCallbackData {
