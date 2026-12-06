@@ -89,7 +89,10 @@ export type ActiveBatchRun = {
 };
 
 /** What a keyed POST /file ended with: a result to send again, or a failed auto-flush to report again. */
-export type FileOutcome = { kind: 'result'; result: FileResult } | { kind: 'flushFailed'; error: BatchFlushError };
+export type FileOutcome =
+  | { kind: 'result'; result: FileResult }
+  // Plain data only: the error's cause (e.g. a Discord HTTPError) can hold the uploaded file buffers.
+  | { kind: 'flushFailed'; message: string; status: number; failedIds: string[]; savedCount: number };
 
 export type FileResult =
   | {
@@ -607,12 +610,10 @@ function replayFileOutcome(outcome: FileOutcome): FileResult {
     case 'result':
       return outcome.result;
     case 'flushFailed': {
-      const { error } = outcome;
-      throw new BatchFlushError(error.message, {
-        failedIds: [...error.failedIds],
-        savedCount: error.savedCount,
-        status: error.status,
-        cause: error.cause,
+      throw new BatchFlushError(outcome.message, {
+        failedIds: [...outcome.failedIds],
+        savedCount: outcome.savedCount,
+        status: outcome.status,
       });
     }
     default:
@@ -643,7 +644,15 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
       rememberFileOutcome(session, key, run.runId, { kind: 'result', result });
       return result;
     } catch (err) {
-      if (err instanceof BatchFlushError) rememberFileOutcome(session, key, run.runId, { kind: 'flushFailed', error: err });
+      if (err instanceof BatchFlushError) {
+        rememberFileOutcome(session, key, run.runId, {
+          kind: 'flushFailed',
+          message: err.message,
+          status: err.status,
+          failedIds: [...err.failedIds],
+          savedCount: err.savedCount,
+        });
+      }
       throw err;
     }
   });

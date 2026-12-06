@@ -248,6 +248,60 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     expect(retryBody.settled(), "the retry's body stream is drained or cancelled, not left hanging").toBe(true);
   });
 
+  it("does not keep a failed auto-flush's cause (e.g. a Discord error holding the uploaded file buffers) for a retried fileKey", async () => {
+    const marker = Buffer.alloc(16, 0xab);
+    const storeError = Object.assign(new Error('Discord 500'), { requestBody: { files: [{ data: marker }] } });
+    let failStore = true;
+    const { deps } = makeDeps({ maxFilesPerMessage: 2 });
+    const realStore = deps.storeBatch;
+    deps.storeBatch = vi.fn(async (input: Parameters<BatchDeps['storeBatch']>[0]) => {
+      if (failStore) {
+        failStore = false;
+        throw storeError;
+      }
+      return realStore(input);
+    });
+    const { runId } = await startBatchRun(session, deps, startInput);
+
+    await processBatchFile(session, deps, { runId, filename: 'a.jpg', fileKey: 'key-a', stream: toStream(Buffer.from('a')) });
+    const firstErr = await processBatchFile(session, deps, { runId, filename: 'b.jpg', fileKey: 'key-b', stream: toStream(Buffer.from('b')) }).then(
+      () => expect.unreachable('the auto-flush failure must reject with BatchFlushError'),
+      (err: unknown) => err,
+    );
+    expect(firstErr, 'first call throws BatchFlushError').toBeInstanceOf(BatchFlushError);
+    const original = firstErr as BatchFlushError;
+
+    // Every object reachable from the remembered entry (own properties, enumerable or not, e.g. Error#cause).
+    const reachable = (root: unknown): Set<unknown> => {
+      const seen = new Set<unknown>();
+      const visit = (value: unknown) => {
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) return;
+        seen.add(value);
+        if (ArrayBuffer.isView(value)) return;
+        for (const prop of Reflect.ownKeys(value as object)) visit(Reflect.get(value as object, prop));
+      };
+      visit(root);
+      return seen;
+    };
+    const remembered = reachable(session.fileOutcomes.get('key-b'));
+    expect(remembered.size, 'the session remembers an outcome for key-b').toBeGreaterThan(0);
+    expect(remembered.has(storeError), "the remembered outcome does not reference storeBatch's error").toBe(false);
+    expect(remembered.has(marker), "the remembered outcome does not reference the error's file buffers").toBe(false);
+
+    const retryErr = await processBatchFile(session, deps, { runId, filename: 'b.jpg', fileKey: 'key-b', stream: toStream(Buffer.from('b')) }).then(
+      (value) => expect.unreachable(`retrying a fileKey whose auto-flush failed must rethrow BatchFlushError (got ${JSON.stringify(value)})`),
+      (err: unknown) => err,
+    );
+    expect(retryErr, 'retry with the same fileKey throws BatchFlushError').toBeInstanceOf(BatchFlushError);
+    const replayed = retryErr as BatchFlushError;
+    expect(
+      { message: replayed.message, status: replayed.status, failedIds: replayed.failedIds, savedCount: replayed.savedCount },
+      'replayed BatchFlushError carries the same message, status, failedIds and savedCount',
+    ).toEqual({ message: original.message, status: original.status, failedIds: original.failedIds, savedCount: original.savedCount });
+    expect(replayed.cause, 'replayed BatchFlushError has no cause').toBeUndefined();
+    expect(deps.storeBatch, 'storeBatch is not called again for the retried fileKey').toHaveBeenCalledTimes(1);
+  });
+
   it('does not remember InvalidRunError or StorageChangedError outcomes, so a retry with the same fileKey is processed normally', async () => {
     const { deps, setDestination } = makeDeps({ maxFilesPerMessage: 2 });
     const { runId } = await startBatchRun(session, deps, startInput);

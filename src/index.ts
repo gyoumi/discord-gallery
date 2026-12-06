@@ -59,8 +59,11 @@ if (publicUrl) {
 async function shutdown() {
   stopJobs();
   if (sweepTimer) clearInterval(sweepTimer);
-  await closeWebServer();
-  await batchSessions.closeAll();
+  // Concurrently: a stalled upload keeps server.close() waiting until closeAll() aborts its receiver.
+  const closed = await Promise.allSettled([closeWebServer(), batchSessions.closeAll()]);
+  for (const result of closed) {
+    if (result.status === 'rejected') console.error('Shutdown step failed', result.reason);
+  }
   await client.destroy();
   await sql.end();
   process.exit(0);
