@@ -1,16 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Destination } from '../bot/upload.js';
-import { describePlace, MAX_UPLOAD_BYTES, placeKey, shortPlace } from '../bot/views/storage.js';
+import { describePlace, placeKey, shortPlace } from '../bot/views/storage.js';
 import { MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import {
+  ActiveRunConflictError,
   BatchFlushError,
   flushBatchRun,
   InvalidRunError,
   processBatchFile,
   startBatchRun,
   StorageChangedError,
+  WEB_FLUSH_BYTES,
   type BatchDeps,
 } from './batch.js';
 import type { BatchSession, BatchSessionStore } from './sessions.js';
@@ -194,6 +196,10 @@ function mapBatchError(res: ServerResponse, err: unknown): boolean {
     sendJson(res, 409, { code: 'INVALID_RUN', error: err.message });
     return true;
   }
+  if (err instanceof ActiveRunConflictError) {
+    sendJson(res, 409, { code: 'RUN_IN_PROGRESS', activeRunId: err.activeRunId, error: err.message });
+    return true;
+  }
   if (err instanceof Denied) {
     sendJson(res, 403, { error: err.message });
     return true;
@@ -359,7 +365,7 @@ export function createBatchWebServer({
           galleries,
           preselect: session.preselect,
           maxFilesPerMessage: deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE,
-          maxUploadBytes: deps.maxUploadBytes ?? MAX_UPLOAD_BYTES,
+          maxUploadBytes: deps.maxUploadBytes ?? WEB_FLUSH_BYTES,
           expiresAt: session.expiresAt,
           totals: { ...session.totals },
         });
@@ -375,13 +381,14 @@ export function createBatchWebServer({
         if (!session) return;
         try {
           const body = await readJsonBody(req);
-          const { galleryIds, caption, storagePlaceKey } = body;
+          const { galleryIds, caption, storagePlaceKey, replaceRunId } = body;
           if (
             !Array.isArray(galleryIds) ||
             !galleryIds.every((id): id is string => typeof id === 'string') ||
             typeof storagePlaceKey !== 'string' ||
             !storagePlaceKey ||
-            (caption !== undefined && typeof caption !== 'string')
+            (caption !== undefined && typeof caption !== 'string') ||
+            (replaceRunId !== undefined && typeof replaceRunId !== 'string')
           ) {
             sendJson(res, 400, { error: 'Invalid start payload' });
             return;
@@ -390,6 +397,7 @@ export function createBatchWebServer({
             galleryIds,
             caption: caption ?? '',
             storagePlaceKey,
+            replaceRunId,
           });
           sendJson(res, 200, { runId, storage: formatStorage(destination) });
         } catch (err) {

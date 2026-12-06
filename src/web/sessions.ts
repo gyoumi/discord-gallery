@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deny } from '../core/errors.js';
 import { serial } from '../core/serial.js';
+import type { FinalFlushResult } from './batch.js';
 
 export const SESSION_IDLE_MS = 30 * 60_000;
 export const SESSION_MAX_MS = 2 * 60 * 60_000;
@@ -42,6 +43,8 @@ export type BatchSession = {
   hardExpiresAt: number;
   closed: boolean;
   activeRun: ActiveBatchRun | null;
+  /** The last successful final flush, so a retried POST /batch/flush for that run returns it instead of failing. */
+  lastFinalFlush: { runId: string; result: FinalFlushResult } | null;
   totals: BatchTotals;
   serial: ReturnType<typeof serial>;
 };
@@ -163,6 +166,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         hardExpiresAt: ts + maxMs,
         closed: false,
         activeRun: null,
+        lastFinalFlush: null,
         totals: { uploaded: 0, rejected: 0, batches: 0 },
         serial: serial(),
       };

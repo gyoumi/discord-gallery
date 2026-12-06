@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import type { WriteStream } from 'node:fs';
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { finished, pipeline } from 'node:stream/promises';
 import type { Destination, Ready } from '../bot/upload.js';
-import { MAX_UPLOAD_BYTES, placeKey, shortPlace, type Place } from '../bot/views/storage.js';
+import { placeKey, shortPlace, type Place } from '../bot/views/storage.js';
 import { formatSize, MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import { cleanCaption, cleanName } from '../core/names.js';
@@ -12,6 +14,12 @@ import type { GalleryAccess } from '../core/permissions.js';
 import { newImageId } from '../core/uploads.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
 import { TEMP_DIR_PREFIX, type BatchSession, type BatchTotals } from './sessions.js';
+
+/**
+ * Default staged-bytes threshold for one web flush. @discordjs/rest needs each file as a Buffer, so a flush holds the
+ * batch twice in memory; 100 MiB keeps that peak safe on the 512 MB VM. One file never exceeds the 100 MiB per-file limit.
+ */
+export const WEB_FLUSH_BYTES = 100 * 1024 * 1024;
 
 export type StoredBatchItem = {
   id: string;
@@ -86,6 +94,8 @@ export type FileResult =
       filename: string;
       reason: string;
       repeat?: boolean;
+      /** Set when a pre-flush stored earlier files before this one was rejected. */
+      flushedBatches?: FlushedBatch[];
       totals: BatchTotals;
     }
   | {
@@ -113,6 +123,18 @@ export class InvalidRunError extends Error {
   override name = 'InvalidRunError';
 }
 
+export class ActiveRunConflictError extends Error {
+  override name = 'ActiveRunConflictError';
+  readonly activeRunId: string;
+
+  constructor(activeRunId: string) {
+    super('Another upload from this link is still running.');
+    this.activeRunId = activeRunId;
+  }
+}
+
+export type FinalFlushResult = { flushedBatch: FlushedBatch | null; totals: BatchTotals };
+
 export class BatchFlushError extends Error {
   override name = 'BatchFlushError';
   readonly failedIds: string[];
@@ -133,6 +155,7 @@ type NodeReadableLike = AsyncIterable<Buffer | Uint8Array> & {
   on(event: string, listener: (...args: any[]) => void): unknown;
   off(event: string, listener: (...args: any[]) => void): unknown;
   resume(): unknown;
+  pause?(): unknown;
   destroy?(err?: Error): unknown;
   destroyed?: boolean;
   errored?: Error | null;
@@ -190,122 +213,145 @@ async function cancelStream(stream: AsyncIterable<Buffer | Uint8Array>): Promise
   }
 }
 
-/** Reads `stream` into a Buffer, aborting early and returning `null` if accumulated bytes exceed `maxBytes`. */
-async function readLimited(stream: AsyncIterable<Buffer | Uint8Array>, maxBytes: number): Promise<Buffer | null> {
-  if (isNodeReadable(stream)) {
-    const hasComplete = typeof (stream as Partial<IncomingMessage>).complete === 'boolean';
-    if (stream.errored) {
-      throw stream.errored;
-    }
-    if (stream.destroyed || (hasComplete && stream.readableEnded && !stream.complete)) {
-      throw new Error('Request stream closed before body was received.');
-    }
+type Received = { kind: 'received' } | { kind: 'tooBig' } | { kind: 'empty' };
 
-    return new Promise<Buffer | null>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      let total = 0;
-      let done = false;
-      let idleTimer: ReturnType<typeof setTimeout> | null = null;
-
-      const resetIdleTimer = () => {
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
-          if (done) return;
-          done = true;
-          chunks.length = 0;
-          cleanup();
-          const err = new Error('Timed out waiting for upload data.');
-          stream.on('error', () => {});
-          stream.destroy?.(err);
-          reject(err);
-        }, STREAM_IDLE_TIMEOUT_MS);
-        idleTimer.unref();
-      };
-
-      const onData = (raw: Buffer | Uint8Array | string) => {
-        if (done) return;
-        resetIdleTimer();
-        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-        total += chunk.length;
-        if (total > maxBytes) {
-          done = true;
-          chunks.length = 0;
-          cleanup();
-          // Keep draining without buffering so HTTP clients finish sending cleanly and receive the JSON response.
-          stream.on('error', () => {});
-          stream.resume();
-          resolve(null);
-          return;
-        }
-        chunks.push(chunk);
-      };
-      const onEnd = () => {
-        if (done) return;
-        done = true;
-        cleanup();
-        if (hasComplete && !stream.complete) {
-          chunks.length = 0;
-          reject(new Error('Request aborted before body completed.'));
-          return;
-        }
-        resolve(Buffer.concat(chunks, total));
-      };
-      const onError = (err: Error) => {
-        if (done) return;
-        done = true;
-        chunks.length = 0;
-        cleanup();
-        reject(err);
-      };
-      const onAborted = () => {
-        if (done) return;
-        done = true;
-        chunks.length = 0;
-        cleanup();
-        reject(new Error('Request aborted before body completed.'));
-      };
-      const onClose = () => {
-        if (done) return;
-        const premature = hasComplete ? !stream.complete : !stream.readableEnded;
-        if (premature) {
-          done = true;
-          chunks.length = 0;
-          cleanup();
-          reject(new Error('Request closed before body completed.'));
-        }
-      };
-      const cleanup = () => {
-        if (idleTimer) {
-          clearTimeout(idleTimer);
-          idleTimer = null;
-        }
-        stream.off('data', onData);
-        stream.off('end', onEnd);
-        stream.off('error', onError);
-        stream.off('aborted', onAborted);
-        stream.off('close', onClose);
-      };
-
-      stream.on('data', onData);
-      stream.on('end', onEnd);
-      stream.on('error', onError);
-      stream.on('aborted', onAborted);
-      stream.on('close', onClose);
-      resetIdleTimer();
-    });
+/**
+ * Streams the request body into `path` without buffering it in memory. Past `maxBytes` it stops writing (a Node
+ * stream keeps draining so the client still gets the JSON response). `path` is removed unless the result is 'received'.
+ */
+async function receiveToFile(stream: AsyncIterable<Buffer | Uint8Array>, path: string, maxBytes: number): Promise<Received> {
+  const out = (await open(path, 'wx')).createWriteStream();
+  try {
+    const size = isNodeReadable(stream) ? await receiveEvents(stream, out, maxBytes) : await receiveIterable(stream, out, maxBytes);
+    if (size !== null && size > 0) return { kind: 'received' };
+    out.destroy();
+    await rm(path, { force: true });
+    return size === null ? { kind: 'tooBig' } : { kind: 'empty' };
+  } catch (err) {
+    out.destroy();
+    await rm(path, { force: true }).catch(() => {});
+    throw err;
   }
+}
 
-  const chunks: Buffer[] = [];
+/** Writes an async iterable into `out`; resolves with the byte count, or `null` once it passes `maxBytes`. */
+async function receiveIterable(stream: AsyncIterable<Buffer | Uint8Array>, out: WriteStream, maxBytes: number): Promise<number | null> {
   let total = 0;
-  for await (const raw of stream) {
-    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-    total += chunk.length;
-    if (total > maxBytes) {
-      return null;
+  let overLimit = false;
+  await pipeline(async function* () {
+    for await (const raw of stream) {
+      total += raw.length;
+      if (total > maxBytes) {
+        overLimit = true;
+        return;
+      }
+      yield raw;
     }
-    chunks.push(chunk);
+  }, out);
+  return overLimit ? null : total;
+}
+
+/** Writes a Node request into `out`; resolves with the byte count, or `null` once it passes `maxBytes`. */
+async function receiveEvents(stream: NodeReadableLike, out: WriteStream, maxBytes: number): Promise<number | null> {
+  const hasComplete = typeof (stream as Partial<IncomingMessage>).complete === 'boolean';
+  if (stream.errored) {
+    throw stream.errored;
   }
-  return Buffer.concat(chunks, total);
+  if (stream.destroyed || (hasComplete && stream.readableEnded && !stream.complete)) {
+    throw new Error('Request stream closed before body was received.');
+  }
+
+  return new Promise<number | null>((resolve, reject) => {
+    let total = 0;
+    let done = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const stop = () => {
+      done = true;
+      cleanup();
+    };
+    const fail = (err: Error) => {
+      if (done) return;
+      stop();
+      reject(err);
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (done) return;
+        const err = new Error('Timed out waiting for upload data.');
+        stop();
+        stream.on('error', () => {});
+        stream.destroy?.(err);
+        reject(err);
+      }, STREAM_IDLE_TIMEOUT_MS);
+      idleTimer.unref();
+    };
+
+    const onData = (raw: Buffer | Uint8Array | string) => {
+      if (done) return;
+      resetIdleTimer();
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      total += chunk.length;
+      if (total > maxBytes) {
+        stop();
+        // Keep draining without writing so HTTP clients finish sending cleanly and receive the JSON response.
+        stream.on('error', () => {});
+        stream.resume();
+        resolve(null);
+        return;
+      }
+      if (!out.write(chunk)) stream.pause?.();
+    };
+    const onDrain = () => {
+      if (!done) stream.resume();
+    };
+    const onEnd = () => {
+      if (done) return;
+      stop();
+      if (hasComplete && !stream.complete) {
+        reject(new Error('Request aborted before body completed.'));
+        return;
+      }
+      out.end();
+      finished(out).then(() => resolve(total), reject);
+    };
+    const onAborted = () => fail(new Error('Request aborted before body completed.'));
+    const onClose = () => {
+      const premature = hasComplete ? !stream.complete : !stream.readableEnded;
+      if (premature) fail(new Error('Request closed before body completed.'));
+    };
+    const onWriteError = (err: Error) => {
+      if (done) return;
+      stop();
+      stream.on('error', () => {});
+      stream.resume();
+      reject(err);
+    };
+    const cleanup = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('error', fail);
+      stream.off('aborted', onAborted);
+      stream.off('close', onClose);
+      out.off('drain', onDrain);
+    };
+
+    // Left attached after cleanup so a late write error on the destroyed file stream is never unhandled.
+    out.on('error', onWriteError);
+    out.on('drain', onDrain);
+    stream.on('data', onData);
+    stream.on('end', onEnd);
+    stream.on('error', fail);
+    stream.on('aborted', onAborted);
+    stream.on('close', onClose);
+    resetIdleTimer();
+  });
 }
 
 async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBatchRun): Promise<FlushedBatch> {
@@ -314,27 +360,27 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
-    const dest = await deps.getDestination(session.userId);
-    if (session.closed || session.activeRun !== run) {
-      throw new InvalidRunError('Batch upload run is not active.');
-    }
-
-    const placeChanged = placeKey(dest.place) !== run.storagePlaceKey;
-    const limitExceeded = run.staged.some((s) => s.size > dest.sizeLimit);
-    if (placeChanged || limitExceeded) {
-      await rm(run.tempDir, { recursive: true, force: true }).catch(() => {});
-      if (session.activeRun === run) session.activeRun = null;
-      const message = placeChanged
-        ? `Your storage changed to ${shortPlace(dest.place)} during this upload. Reload storage info to upload remaining files there.`
-        : `The file size limit for ${shortPlace(dest.place)} dropped to ${formatSize(dest.sizeLimit)} during this upload. Reload storage info to upload remaining files.`;
-      throw new StorageChangedError(message, dest, run.savedCount);
-    }
-    run.sizeLimit = dest.sizeLimit;
-
     const items = [...run.staged];
     const ready: Ready[] = [];
     let stored: StoreBatchResult;
     try {
+      const dest = await deps.getDestination(session.userId);
+      if (session.closed || session.activeRun !== run) {
+        throw new InvalidRunError('Batch upload run is not active.');
+      }
+
+      const placeChanged = placeKey(dest.place) !== run.storagePlaceKey;
+      const limitExceeded = items.some((s) => s.size > dest.sizeLimit);
+      if (placeChanged || limitExceeded) {
+        await rm(run.tempDir, { recursive: true, force: true }).catch(() => {});
+        if (session.activeRun === run) session.activeRun = null;
+        const message = placeChanged
+          ? `Your storage changed to ${shortPlace(dest.place)} during this upload. Reload storage info to upload remaining files there.`
+          : `The file size limit for ${shortPlace(dest.place)} dropped to ${formatSize(dest.sizeLimit)} during this upload. Reload storage info to upload remaining files.`;
+        throw new StorageChangedError(message, dest, run.savedCount);
+      }
+      run.sizeLimit = dest.sizeLimit;
+
       for (const item of items) {
         const data = await readFile(item.tempPath);
         ready.push({
@@ -363,7 +409,7 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
         caption: run.caption,
       });
     } catch (err) {
-      if (err instanceof InvalidRunError) throw err;
+      if (err instanceof InvalidRunError || err instanceof StorageChangedError) throw err;
       for (const item of items) {
         await rm(item.tempPath, { force: true }).catch(() => {});
         run.seenHashes.delete(item.sha256);
@@ -410,10 +456,14 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
 export async function startBatchRun(
   session: BatchSession,
   deps: BatchDeps,
-  input: { galleryIds: string[]; caption?: string; storagePlaceKey: string },
+  input: { galleryIds: string[]; caption?: string; storagePlaceKey: string; replaceRunId?: string },
 ): Promise<{ runId: string; destination: Destination }> {
   return session.serial(async () => {
     if (session.closed) throw new InvalidRunError('Batch upload session is closed.');
+    const active = session.activeRun;
+    if (isFullRun(active) && input.replaceRunId !== active.runId) {
+      throw new ActiveRunConflictError(active.runId);
+    }
     const dest = await deps.getDestination(session.userId);
     if (session.closed) throw new InvalidRunError('Batch upload session is closed.');
     if (placeKey(dest.place) !== input.storagePlaceKey) {
@@ -454,6 +504,7 @@ export async function startBatchRun(
       savedCount: 0,
     };
     session.activeRun = run;
+    session.lastFinalFlush = null;
     return { runId, destination: dest };
   });
 }
@@ -494,21 +545,28 @@ export async function processBatchFile(
       return reject(tooBig(input.contentLength));
     }
 
+    // Receive the body outside deps.queue so slow uploads never hold up other sessions' work.
+    const receivedPath = join(run.tempDir, `received-${randomBytes(9).toString('base64url')}`);
+    const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit);
+    switch (received.kind) {
+      case 'tooBig':
+        return reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`);
+      case 'empty':
+        return reject('file is empty');
+      case 'received':
+        break;
+      default:
+        received satisfies never;
+    }
+
     type StageOutcome = { ok: false; result: FileResult } | { ok: true; staged: StagedFile };
 
     const outcome = await deps.queue<StageOutcome>(async () => {
       if (session.closed || session.activeRun !== run) {
-        await cancelStream(input.stream);
         throw new InvalidRunError('Batch upload run is not active.');
       }
 
-      const original = await readLimited(input.stream, run.sizeLimit);
-      if (original === null) {
-        return { ok: false, result: reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`) };
-      }
-      if (original.length === 0) {
-        return { ok: false, result: reject('file is empty') };
-      }
+      const original = await readFile(receivedPath);
 
       let prepared: PreparedImage;
       try {
@@ -558,7 +616,7 @@ export async function processBatchFile(
           ...(cleanedName ? { customName: cleanedName } : {}),
         },
       };
-    });
+    }).finally(() => rm(receivedPath, { force: true }).catch(() => {}));
 
     if (!outcome.ok) {
       return outcome.result;
@@ -566,7 +624,7 @@ export async function processBatchFile(
 
     const { staged } = outcome;
     const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
-    const maxBytes = deps.maxUploadBytes ?? MAX_UPLOAD_BYTES;
+    const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
     const flushedBatches: FlushedBatch[] = [];
 
     if (run.staged.length > 0 && (run.staged.length >= maxFiles || run.stagedBytes + staged.size > maxBytes)) {
@@ -575,6 +633,11 @@ export async function processBatchFile(
       } catch (err) {
         await rm(staged.tempPath, { force: true }).catch(() => {});
         throw err;
+      }
+      // The pre-flush refreshed run.sizeLimit; the pending file may no longer fit.
+      if (staged.size > run.sizeLimit) {
+        await rm(staged.tempPath, { force: true }).catch(() => {});
+        return { ...reject(tooBig(staged.size)), flushedBatches };
       }
     }
 
@@ -609,10 +672,15 @@ export async function flushBatchRun(
   session: BatchSession,
   deps: BatchDeps,
   runId: string,
-): Promise<{ flushedBatch: FlushedBatch | null; totals: BatchTotals }> {
+): Promise<FinalFlushResult> {
   return session.serial(async () => {
     const run = session.activeRun;
-    if (session.closed || !isFullRun(run) || run.runId !== runId) {
+    if (session.closed) {
+      throw new InvalidRunError('Batch upload run is not active.');
+    }
+    if (!isFullRun(run) || run.runId !== runId) {
+      // A retried final flush (e.g. the response was lost) gets the saved result instead of an error.
+      if (session.lastFinalFlush?.runId === runId) return session.lastFinalFlush.result;
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
@@ -626,7 +694,9 @@ export async function flushBatchRun(
           console.warn('Avatar emoji failed', session.userId, error),
         );
       }
-      return { flushedBatch, totals: { ...session.totals } };
+      const result: FinalFlushResult = { flushedBatch, totals: { ...session.totals } };
+      session.lastFinalFlush = { runId, result };
+      return result;
     } finally {
       await rm(run.tempDir, { recursive: true, force: true });
       if (session.activeRun === run) session.activeRun = null;

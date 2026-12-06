@@ -48,6 +48,8 @@
   let uploading = false;
   let stopRequested = false;
   let sessionGone = false;
+  // The runId this tab last started, sent as replaceRunId so a new run can take over this tab's own unfinished one.
+  let lastRunId = null;
 
   function formatSize(bytes) {
     if (bytes >= 1024 * 1024) {
@@ -532,6 +534,46 @@
     return true;
   }
 
+  const FLUSH_RETRY_DELAYS_MS = [1000, 2000, 4000];
+
+  // Retries the final flush on network errors and 5xx responses other than BATCH_FLUSH_FAILED. The server keeps the
+  // run's saved result, so a retry after a lost response returns it instead of saving twice.
+  async function postFinalFlush(runId) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const out = await apiJson('/batch/flush', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': state.csrfToken,
+          },
+          body: JSON.stringify({ runId }),
+        });
+        const retryable = out.res.status >= 500 && !(out.data && out.data.code === 'BATCH_FLUSH_FAILED');
+        if (!retryable || attempt >= FLUSH_RETRY_DELAYS_MS.length) return out;
+      } catch (err) {
+        if (attempt >= FLUSH_RETRY_DELAYS_MS.length) throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, FLUSH_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+
+  function postStart(replaceRunId) {
+    return apiJson('/batch/start', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': state.csrfToken,
+      },
+      body: JSON.stringify({
+        galleryIds: [...selectedGalleries],
+        caption: els.captionInput.value,
+        storagePlaceKey: state.storage.placeKey,
+        ...(replaceRunId ? { replaceRunId } : {}),
+      }),
+    });
+  }
+
   async function runUpload() {
     if (!state || uploading || sessionGone) return;
     const toUpload = queue.filter((item) => item.status === 'queued');
@@ -561,18 +603,14 @@
     updateProgress(0, toUpload.length, 0, 0);
 
     try {
-      const startRes = await apiJson('/batch/start', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': state.csrfToken,
-        },
-        body: JSON.stringify({
-          galleryIds: [...selectedGalleries],
-          caption: els.captionInput.value,
-          storagePlaceKey: state.storage.placeKey,
-        }),
-      });
+      let startRes = await postStart(lastRunId);
+      if (startRes.res.status === 409 && startRes.data && startRes.data.code === 'RUN_IN_PROGRESS') {
+        const replace = window.confirm(
+          "Another upload from this link is still running, maybe in another tab. Stop it and start here? Files it hasn't saved yet will be discarded.",
+        );
+        if (!replace) return;
+        startRes = await postStart(startRes.data.activeRunId);
+      }
 
       if (startRes.res.status === 401) {
         showExpired();
@@ -599,6 +637,7 @@
       }
 
       const runId = startRes.data.runId;
+      lastRunId = runId;
       let processed = 0;
       let stoppedEarly = false;
 
@@ -700,10 +739,11 @@
           itemByServerId.set(result.id, item);
           item.status = result.status === 'stored' ? 'stored' : 'cleaned';
           updateRow(item);
-          if (Array.isArray(result.flushedBatches)) {
-            for (const batch of result.flushedBatches) {
-              applyFlushedBatch(batch, runStats);
-            }
+        }
+        // A rejected file can still carry a batch of earlier files that was saved just before it.
+        if (Array.isArray(result.flushedBatches)) {
+          for (const batch of result.flushedBatches) {
+            applyFlushedBatch(batch, runStats);
           }
         }
 
@@ -711,14 +751,7 @@
         updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
       }
 
-      const flushRes = await apiJson('/batch/flush', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': state.csrfToken,
-        },
-        body: JSON.stringify({ runId }),
-      });
+      const flushRes = await postFinalFlush(runId);
 
       if (flushRes.res.status === 401) {
         showExpired();

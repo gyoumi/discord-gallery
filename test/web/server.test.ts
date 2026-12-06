@@ -11,7 +11,7 @@ import type { GalleryAccess } from '../../src/core/permissions.js';
 import { serial } from '../../src/core/serial.js';
 import type { Storage } from '../../src/core/storage.js';
 import type { PreparedImage } from '../../src/media/prepare.js';
-import type { BatchDeps } from '../../src/web/batch.js';
+import { WEB_FLUSH_BYTES, type BatchDeps } from '../../src/web/batch.js';
 import { createBatchWebServer, SESSION_COOKIE } from '../../src/web/server.js';
 import { createSessionStore } from '../../src/web/sessions.js';
 
@@ -271,10 +271,13 @@ describe('batch web server', () => {
       ],
       preselect: 'G1',
       maxFilesPerMessage: 10,
-      maxUploadBytes: MAX_UPLOAD_BYTES,
       expiresAt: session.expiresAt,
       totals: { uploaded: 0, rejected: 0, batches: 0 },
     });
+    expect(state.maxUploadBytes, 'state no longer reports the 250 MiB bot limit as the web flush threshold').not.toBe(MAX_UPLOAD_BYTES);
+    expect([undefined, WEB_FLUSH_BYTES], 'state reports the 100 MiB web flush threshold, or omits it when deps leave it unset').toContain(
+      state.maxUploadBytes,
+    );
   });
 
   it('enforces session cookie (401), X-CSRF-Token (403), and Origin (403) on every mutating /batch endpoint', async () => {
@@ -580,5 +583,99 @@ describe('batch web server', () => {
       typeof genericBody.error === 'string' && genericBody.error.length > 0,
       '502 BATCH_FLUSH_FAILED payload includes a non-empty error string',
     ).toBe(true);
+  });
+
+  /** Starts a server with one session and returns helpers for authorized JSON and file POSTs. */
+  async function authorizedClient(options: Parameters<typeof startServer>[0] = {}) {
+    const srv = await startServer(options);
+    const session = srv.sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const authHeaders = {
+      Cookie: `${SESSION_COOKIE}=${session.cookieSecret}`,
+      Origin: srv.origin,
+      'X-CSRF-Token': session.csrfToken,
+    };
+    const postJson = (path: string, body: unknown) =>
+      fetch(`${srv.baseUrl}${path}`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const postFile = (runId: string, filename: string, bytes: Buffer) =>
+      fetch(`${srv.baseUrl}/batch/file`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'X-Run-Id': runId, 'X-Filename': filename, 'Content-Type': 'image/jpeg' },
+        body: new Uint8Array(bytes),
+      });
+    return { ...srv, session, postJson, postFile };
+  }
+
+  it('returns 502 BATCH_FLUSH_FAILED with failedIds when getDestination fails during POST /batch/flush', async () => {
+    let destinationFails = false;
+    const { postJson, postFile, storedCalls } = await authorizedClient({
+      depsOverrides: {
+        getDestination: vi.fn(async () => {
+          if (destinationFails) throw new Error('Discord API 503');
+          return DM_DEST;
+        }),
+      },
+    });
+
+    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    expect(start.status, 'start succeeds').toBe(200);
+    const { runId } = (await start.json()) as { runId: string };
+    const up = await postFile(runId, 'one.jpg', jpegBytes);
+    expect(up.status, 'file staged').toBe(200);
+    const staged = (await up.json()) as { id: string };
+
+    destinationFails = true;
+    const flush = await postJson('/batch/flush', { runId });
+    expect(flush.status, 'POST /batch/flush returns 502 when getDestination throws').toBe(502);
+    expect(await flush.json(), '502 BATCH_FLUSH_FAILED payload lists the staged file').toMatchObject({
+      code: 'BATCH_FLUSH_FAILED',
+      failedIds: [staged.id],
+      savedCount: 0,
+    });
+    expect(storedCalls, 'storeBatch never called').toHaveLength(0);
+  });
+
+  it('returns 200 with the same flushedBatch when POST /batch/flush is retried with the same runId', async () => {
+    const { postJson, postFile, storedCalls } = await authorizedClient();
+
+    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    const { runId } = (await start.json()) as { runId: string };
+    expect((await postFile(runId, 'one.jpg', jpegBytes)).status, 'file staged').toBe(200);
+
+    const first = await postJson('/batch/flush', { runId });
+    expect(first.status, 'first POST /batch/flush succeeds').toBe(200);
+    const firstBody = (await first.json()) as { flushedBatch: unknown };
+    expect(firstBody.flushedBatch, 'first flush stores the staged file').not.toBeNull();
+
+    const retry = await postJson('/batch/flush', { runId });
+    expect(retry.status, 'retried POST /batch/flush with the same runId returns 200').toBe(200);
+    const retryBody = (await retry.json()) as { flushedBatch: unknown };
+    expect(retryBody.flushedBatch, 'retried flush returns the same flushedBatch').toEqual(firstBody.flushedBatch);
+    expect(storedCalls, 'storeBatch called only once').toHaveLength(1);
+  });
+
+  it('returns 409 RUN_IN_PROGRESS for POST /batch/start while a run is active, and replaces it when replaceRunId matches', async () => {
+    const { postJson } = await authorizedClient();
+    const startBody = { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) };
+
+    const first = await postJson('/batch/start', startBody);
+    expect(first.status, 'first start succeeds').toBe(200);
+    const { runId: firstRunId } = (await first.json()) as { runId: string };
+
+    const conflict = await postJson('/batch/start', startBody);
+    expect(conflict.status, 'second start without replaceRunId returns 409').toBe(409);
+    expect(await conflict.json(), '409 payload names the active run').toMatchObject({
+      code: 'RUN_IN_PROGRESS',
+      activeRunId: firstRunId,
+    });
+
+    const replaced = await postJson('/batch/start', { ...startBody, replaceRunId: firstRunId });
+    expect(replaced.status, 'start with matching replaceRunId returns 200').toBe(200);
+    const { runId: secondRunId } = (await replaced.json()) as { runId: string };
+    expect(secondRunId, 'replacement start returns a new runId').toBeTruthy();
+    expect(secondRunId, 'replacement runId differs from the replaced one').not.toBe(firstRunId);
   });
 });

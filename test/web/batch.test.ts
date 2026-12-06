@@ -13,6 +13,7 @@ import type { Storage } from '../../src/core/storage.js';
 import type { PreparedImage } from '../../src/media/prepare.js';
 import { leftoverMetadata } from '../../src/media/verify.js';
 import {
+  ActiveRunConflictError,
   BatchFlushError,
   flushBatchRun,
   InvalidRunError,
@@ -638,7 +639,7 @@ describe('batch upload pipeline', () => {
     expect(resB.status, 'session B file staged cleanly').toBe('staged');
     expect(queueCalls, 'both concurrent processBatchFile calls run inside deps.queue').toBe(2);
     expect(maxActiveInQueue, 'max active tasks inside shared deps.queue is 1 (no overlap)').toBe(1);
-    expect(maxActiveStreams, 'stream reads inside deps.queue never overlap across sessions').toBe(1);
+    expect(maxActiveStreams, 'request bodies are received outside deps.queue, so the two sessions read concurrently').toBe(2);
   });
 
   it('rejects startBatchRun with InvalidRunError and creates no tempDir when store.close runs while awaiting getDestination', async () => {
@@ -973,5 +974,118 @@ describe('batch upload pipeline', () => {
     expect(storedCalls, 'storeBatch is NOT called when staged file exceeds updated sizeLimit').toHaveLength(0);
     expect(session.activeRun, 'activeRun cleared after sizeLimit StorageChangedError').toBeNull();
     expect(await exists(tempDir), 'tempDir cleaned up after sizeLimit StorageChangedError').toBe(false);
+  });
+
+  it('turns a getDestination failure during a flush into BatchFlushError 502, dropping staged files and their hashes', async () => {
+    let destinationFails = false;
+    const { deps, storedCalls } = makeDeps({ maxFilesPerMessage: 2 });
+    const realGetDestination = deps.getDestination;
+    deps.getDestination = vi.fn(async (userId: string) => {
+      if (destinationFails) throw new Error('Discord API 503');
+      return realGetDestination(userId);
+    });
+
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+    const tempDir = session.activeRun!.tempDir;
+
+    // Auto-flush path: file 2 fills the batch, and looking up the destination fails.
+    const res1 = await processBatchFile(session, deps, { runId, filename: 'f1.jpg', stream: toStream(distinctPhotos[1]!) });
+    expect(res1.status, 'file 1 staged').toBe('staged');
+    const file1Id = res1.status !== 'rejected' ? res1.id : '';
+
+    destinationFails = true;
+    const autoErr = await processBatchFile(session, deps, { runId, filename: 'f2.jpg', stream: toStream(distinctPhotos[2]!) }).then(
+      () => expect.unreachable('auto-flush must reject when getDestination fails'),
+      (err: unknown) => err,
+    );
+    expect(autoErr, 'getDestination failure during auto-flush rejects with BatchFlushError').toBeInstanceOf(BatchFlushError);
+    const autoFlushErr = autoErr as BatchFlushError;
+    expect(autoFlushErr.status, 'BatchFlushError.status is 502').toBe(502);
+    expect(autoFlushErr.failedIds, 'failedIds lists both staged files').toHaveLength(2);
+    expect(autoFlushErr.failedIds[0], 'failedIds starts with file 1').toBe(file1Id);
+    expect(autoFlushErr.savedCount, 'nothing saved yet').toBe(0);
+    expect(await readdir(tempDir), 'staged temp files removed').toEqual([]);
+    expect(session.activeRun?.staged, 'run.staged emptied').toEqual([]);
+    expect(session.activeRun?.stagedBytes, 'run.stagedBytes reset to 0').toBe(0);
+
+    // Hashes of the failed files were dropped, so re-uploading file 1 is accepted rather than marked as a repeat.
+    destinationFails = false;
+    const retry = await processBatchFile(session, deps, { runId, filename: 'f1-retry.jpg', stream: toStream(distinctPhotos[1]!) });
+    expect(retry.status, 're-upload of a file from the failed flush is staged, not rejected as a repeat').toBe('staged');
+    const retryId = retry.status !== 'rejected' ? retry.id : '';
+
+    // Final flush path.
+    destinationFails = true;
+    const finalErr = await flushBatchRun(session, deps, runId).then(
+      () => expect.unreachable('flushBatchRun must reject when getDestination fails'),
+      (err: unknown) => err,
+    );
+    expect(finalErr, 'getDestination failure during flushBatchRun rejects with BatchFlushError').toBeInstanceOf(BatchFlushError);
+    expect((finalErr as BatchFlushError).status, 'final flush BatchFlushError.status is 502').toBe(502);
+    expect((finalErr as BatchFlushError).failedIds, 'final flush failedIds lists the staged retry').toEqual([retryId]);
+    expect(storedCalls, 'storeBatch never called').toHaveLength(0);
+  });
+
+  it('returns the saved result when the final flushBatchRun is retried with the same runId, without storing again', async () => {
+    const { deps, storedCalls } = makeDeps();
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+    await processBatchFile(session, deps, { runId, filename: 'a.jpg', stream: toStream(distinctPhotos[1]!) });
+    await processBatchFile(session, deps, { runId, filename: 'b.jpg', stream: toStream(distinctPhotos[2]!) });
+
+    const first = await flushBatchRun(session, deps, runId);
+    expect(first.flushedBatch, 'first final flush stores the staged batch').not.toBeNull();
+    expect(storedCalls, 'storeBatch called once').toHaveLength(1);
+
+    const retried = await flushBatchRun(session, deps, runId).then(
+      (value) => value,
+      (err: unknown) => expect.unreachable(`retrying the final flush with the same runId must not throw (got ${String(err)})`),
+    );
+    expect(retried, 'retried final flush returns the same { flushedBatch, totals }').toEqual(first);
+    expect(deps.storeBatch, 'retried final flush does not call storeBatch again').toHaveBeenCalledTimes(1);
+
+    await expect(flushBatchRun(session, deps, `${runId}-other`), 'unknown runId still throws InvalidRunError').rejects.toThrow(
+      InvalidRunError,
+    );
+  });
+
+  it('rejects startBatchRun with ActiveRunConflictError while another run is active unless replaceRunId names it', async () => {
+    const { deps } = makeDeps();
+    const input = { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) };
+    const { runId: firstRunId } = await startBatchRun(session, deps, input);
+    await processBatchFile(session, deps, { runId: firstRunId, filename: 'a.jpg', stream: toStream(distinctPhotos[1]!) });
+    const firstRun = session.activeRun!;
+    const firstTempDir = firstRun.tempDir;
+    const stagedFiles = await readdir(firstTempDir);
+    expect(stagedFiles, 'first run has one staged file').toHaveLength(1);
+
+    for (const [label, extra] of [
+      ['without replaceRunId', {}],
+      ['with a stale replaceRunId', { replaceRunId: `${firstRunId}-stale` }],
+    ] as const) {
+      const err = await startBatchRun(session, deps, { ...input, ...extra }).then(
+        () => expect.unreachable(`startBatchRun ${label} must throw while a run is active`),
+        (caught: unknown) => caught,
+      );
+      expect(err, `startBatchRun ${label} throws ActiveRunConflictError`).toBeInstanceOf(ActiveRunConflictError);
+      expect((err as ActiveRunConflictError).activeRunId, `ActiveRunConflictError ${label} carries the active runId`).toBe(firstRunId);
+      expect(session.activeRun, `active run left untouched ${label}`).toBe(firstRun);
+      expect(firstRun.staged, `staged files left untouched ${label}`).toHaveLength(1);
+      expect(await readdir(firstTempDir), `staged temp file still on disk ${label}`).toEqual(stagedFiles);
+    }
+
+    const { runId: secondRunId } = await startBatchRun(session, deps, { ...input, replaceRunId: firstRunId });
+    expect(secondRunId, 'replacing run gets a new runId').not.toBe(firstRunId);
+    expect(session.activeRun?.runId, 'replacement run is now active').toBe(secondRunId);
+    expect(await exists(firstTempDir), "replaced run's tempDir removed").toBe(false);
+
+    await flushBatchRun(session, deps, secondRunId);
   });
 });

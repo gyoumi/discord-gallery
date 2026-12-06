@@ -162,7 +162,8 @@ Replies ephemerally with a private single-user **Open batch uploader** link butt
 
 The small web page is strictly for batch uploads (no gallery browsing, no login):
 - Pick or drag-and-drop any number of photos and videos in one uninterrupted selection, choose target shared galleries (all galleries the user can upload to, preselected when opened with `gallery:`), add an optional shared caption, and optionally edit each queued file's name before uploading (untouched files keep the server's filename/EXIF default).
-- Runs upfront type/size checks and shows per-file progress. Files upload one at a time, have private metadata stripped (`prepareMedia`), are staged temporarily on disk (keeping memory bounded on 512 MB), and auto-flush to the user's Discord storage in batches of up to 10 files and 250 MiB (reusing the upload queue, storage re-checks, duplicate detection across the run, and DB recording). Temp files are deleted immediately after each flush or on error/expiry/close.
+- Runs upfront type/size checks and shows per-file progress. Files upload one at a time, are received to a temp file on disk, have private metadata stripped (`prepareMedia`), are staged temporarily on disk (keeping memory bounded on 512 MB), and auto-flush to the user's Discord storage in batches of up to 10 files and 100 MiB (reusing the upload queue, storage re-checks, duplicate detection across the run, and DB recording). A flush holds its files in memory twice, since Discord's client library needs each file as a Buffer, so 100 MiB keeps that peak safe. Temp files are deleted immediately after each flush or on error/expiry/close.
+- One upload runs per link at a time. Starting while another is still running (say, in another tab) asks before stopping it; files it hasn't saved yet are discarded. If the final save's response is lost, the page retries it and gets the saved result back rather than saving twice.
 - v1 scopes the web uploader to files within the user's storage destination size limit (oversized videos are rejected with a clear reason; web splitting is a possible follow-up).
 
 ### `/add gallery:`
@@ -292,11 +293,11 @@ Videos go through the same upload, galleries and views as photos, and are stored
 | 2 | Splitting: a video over the size limit and at most 500 MiB gets a **Split NAME into about N parts** button on the upload result, in both `/upload` and Add to gallery, for an hour and only for the uploader. The bot downloads it to disk, lists its keyframes and frame sizes, and ffmpeg cuts it at keyframes without re-encoding, aiming at 90% of the limit (less if a part still comes out too big) and always making at least two parts. A video that ends early is refused, as in step 1. Each part is cleaned like any other video. Parts become separate entries named "Name (part 1 of N)" with the same caption and the original's date and location, posted at most 10 files and 250 MiB per storage message (§8), each batch with its own result | [PR #26](https://github.com/gyoumi/discord-gallery/pull/26) |
 
 ### Batch upload
-Uninterrupted selection of an arbitrary number of photos and videos via a single-purpose web page, flushed to Discord storage in batches of up to 10 files and 250 MiB.
+Uninterrupted selection of an arbitrary number of photos and videos via a single-purpose web page, flushed to Discord storage in batches of up to 10 files and 100 MiB.
 
 | Step | Scope | Status |
 |---|---|---|
-| 1 | Small web frontend for batch uploads via `/batch-upload` and `/add`: built-in Node HTTP server on `PUBLIC_URL` / Fly `[http_service]`, short-lived single-user token links (`HttpOnly` cookie + CSRF + strict CSP), streaming per-file metadata stripping and disk staging, auto-flushing batches of up to 10 files / 250 MiB to Discord storage | In progress |
+| 1 | Small web frontend for batch uploads via `/batch-upload` and `/add`: built-in Node HTTP server on `PUBLIC_URL` / Fly `[http_service]`, short-lived single-user token links (`HttpOnly` cookie + CSRF + strict CSP), streaming per-file metadata stripping and disk staging, auto-flushing batches of up to 10 files / 100 MiB to Discord storage | In progress |
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.
