@@ -657,6 +657,76 @@ describe('batch web server', () => {
     expect(storedCalls, 'storeBatch called only once').toHaveLength(1);
   });
 
+  /** A deps.queue that, once `hold()` is called, parks the next queued job until `release()`, signalling `entered` when it arrives. */
+  function holdableQueue() {
+    const inner = serial();
+    let held: { release: Promise<void>; onEnter: () => void } | null = null;
+    const queue = <T>(fn: () => Promise<T>): Promise<T> => {
+      const current = held;
+      held = null;
+      current?.onEnter();
+      return inner(async () => {
+        if (current) await current.release;
+        return fn();
+      });
+    };
+    function hold() {
+      let release!: () => void;
+      let onEnter!: () => void;
+      const releasePromise = new Promise<void>((resolve) => (release = resolve));
+      const entered = new Promise<void>((resolve) => (onEnter = resolve));
+      held = { release: releasePromise, onEnter };
+      return { entered, release };
+    }
+    return { queue: queue as BatchDeps['queue'], hold };
+  }
+
+  it('returns 401 Session expired (not 409 INVALID_RUN) when the session is closed while POST /batch/file is in flight', async () => {
+    const { queue, hold } = holdableQueue();
+    const { postJson, postFile, sessions, session } = await authorizedClient({ depsOverrides: { queue } });
+
+    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    expect(start.status, 'start succeeds').toBe(200);
+    const { runId } = (await start.json()) as { runId: string };
+
+    const gate = hold();
+    const fileRes = postFile(runId, 'one.jpg', jpegBytes);
+    await gate.entered;
+    const closing = sessions.close(session);
+    gate.release();
+
+    const res = await fileRes;
+    expect(
+      { status: res.status, body: await res.json() },
+      'POST /batch/file whose session closed mid-request returns the expired-session 401',
+    ).toEqual({ status: 401, body: { error: 'Session expired' } });
+    await closing;
+  });
+
+  it('returns 401 Session expired (not 409 INVALID_RUN) when the session is closed while POST /batch/flush is in flight', async () => {
+    const { queue, hold } = holdableQueue();
+    const { postJson, postFile, sessions, session, storedCalls } = await authorizedClient({ depsOverrides: { queue } });
+
+    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    expect(start.status, 'start succeeds').toBe(200);
+    const { runId } = (await start.json()) as { runId: string };
+    expect((await postFile(runId, 'one.jpg', jpegBytes)).status, 'file staged').toBe(200);
+
+    const gate = hold();
+    const flushRes = postJson('/batch/flush', { runId });
+    await gate.entered;
+    const closing = sessions.close(session);
+    gate.release();
+
+    const res = await flushRes;
+    expect(
+      { status: res.status, body: await res.json() },
+      'POST /batch/flush whose session closed mid-request returns the expired-session 401',
+    ).toEqual({ status: 401, body: { error: 'Session expired' } });
+    expect(storedCalls, 'nothing stored after the session closed').toHaveLength(0);
+    await closing;
+  });
+
   it('returns 409 RUN_IN_PROGRESS for POST /batch/start while a run is active, and replaces it when replaceRunId matches', async () => {
     const { postJson } = await authorizedClient();
     const startBody = { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) };

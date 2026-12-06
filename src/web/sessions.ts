@@ -43,8 +43,8 @@ export type BatchSession = {
   hardExpiresAt: number;
   closed: boolean;
   activeRun: ActiveBatchRun | null;
-  /** The last successful final flush, so a retried POST /batch/flush for that run returns it instead of failing. */
-  lastFinalFlush: { runId: string; result: FinalFlushResult } | null;
+  /** Recent successful final flushes by runId (oldest first, at most 5), so a retried POST /batch/flush returns the saved result. */
+  finalFlushes: Map<string, FinalFlushResult>;
   totals: BatchTotals;
   serial: ReturnType<typeof serial>;
 };
@@ -166,7 +166,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         hardExpiresAt: ts + maxMs,
         closed: false,
         activeRun: null,
-        lastFinalFlush: null,
+        finalFlushes: new Map(),
         totals: { uploaded: 0, rejected: 0, batches: 0 },
         serial: serial(),
       };

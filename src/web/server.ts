@@ -173,7 +173,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
-function mapBatchError(res: ServerResponse, err: unknown): boolean {
+function mapBatchError(res: ServerResponse, err: unknown, session: BatchSession): boolean {
   if (err instanceof StorageChangedError) {
     sendJson(res, 409, {
       code: 'STORAGE_CHANGED',
@@ -193,6 +193,11 @@ function mapBatchError(res: ServerResponse, err: unknown): boolean {
     return true;
   }
   if (err instanceof InvalidRunError) {
+    // The link was closed or revoked mid-request: report it like any expired session.
+    if (session.closed) {
+      sendJson(res, 401, { error: 'Session expired' });
+      return true;
+    }
     sendJson(res, 409, { code: 'INVALID_RUN', error: err.message });
     return true;
   }
@@ -401,7 +406,7 @@ export function createBatchWebServer({
           });
           sendJson(res, 200, { runId, storage: formatStorage(destination) });
         } catch (err) {
-          if (!mapBatchError(res, err)) throw err;
+          if (!mapBatchError(res, err, session)) throw err;
         }
         return;
       }
@@ -458,7 +463,7 @@ export function createBatchWebServer({
           });
           sendJson(res, 200, result);
         } catch (err) {
-          if (!mapBatchError(res, err)) throw err;
+          if (!mapBatchError(res, err, session)) throw err;
         }
         return;
       }
@@ -480,7 +485,7 @@ export function createBatchWebServer({
           const result = await flushBatchRun(session, deps, runId);
           sendJson(res, 200, result);
         } catch (err) {
-          if (!mapBatchError(res, err)) throw err;
+          if (!mapBatchError(res, err, session)) throw err;
         }
         return;
       }

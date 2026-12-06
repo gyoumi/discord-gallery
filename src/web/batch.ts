@@ -119,6 +119,9 @@ export class StorageChangedError extends Error {
   }
 }
 
+/** How many recent final-flush results each session keeps for retried POST /batch/flush. */
+const MAX_SAVED_FINAL_FLUSHES = 5;
+
 export class InvalidRunError extends Error {
   override name = 'InvalidRunError';
 }
@@ -504,7 +507,6 @@ export async function startBatchRun(
       savedCount: 0,
     };
     session.activeRun = run;
-    // lastFinalFlush is keyed by runId, so it is kept: a retried final flush for the previous run still gets its result.
     return { runId, destination: dest };
   });
 }
@@ -626,7 +628,6 @@ export async function processBatchFile(
     const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
     const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
     const flushedBatches: FlushedBatch[] = [];
-    let preFlushed = false;
 
     if (run.staged.length > 0 && (run.staged.length >= maxFiles || run.stagedBytes + staged.size > maxBytes)) {
       try {
@@ -635,7 +636,6 @@ export async function processBatchFile(
         await rm(staged.tempPath, { force: true }).catch(() => {});
         throw err;
       }
-      preFlushed = true;
       // The pre-flush refreshed run.sizeLimit; the pending file may no longer fit.
       if (staged.size > run.sizeLimit) {
         await rm(staged.tempPath, { force: true }).catch(() => {});
@@ -655,7 +655,7 @@ export async function processBatchFile(
 
     // At most one flush per request: after a pre-flush the pending file stays staged for the next request or the final flush.
     let storedNow = false;
-    if (!preFlushed && (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes)) {
+    if (flushedBatches.length === 0 && (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes)) {
       flushedBatches.push(await flushStaged(session, deps, run));
       storedNow = true;
     }
@@ -683,7 +683,8 @@ export async function flushBatchRun(
     }
     if (!isFullRun(run) || run.runId !== runId) {
       // A retried final flush (e.g. the response was lost) gets the saved result instead of an error.
-      if (session.lastFinalFlush?.runId === runId) return session.lastFinalFlush.result;
+      const saved = session.finalFlushes.get(runId);
+      if (saved) return saved;
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
@@ -698,7 +699,10 @@ export async function flushBatchRun(
         );
       }
       const result: FinalFlushResult = { flushedBatch, totals: { ...session.totals } };
-      session.lastFinalFlush = { runId, result };
+      session.finalFlushes.set(runId, result);
+      if (session.finalFlushes.size > MAX_SAVED_FINAL_FLUSHES) {
+        session.finalFlushes.delete(session.finalFlushes.keys().next().value!);
+      }
       return result;
     } finally {
       await rm(run.tempDir, { recursive: true, force: true });
