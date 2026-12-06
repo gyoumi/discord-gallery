@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import type { Storage } from '../../src/core/storage.js';
 import type { PreparedImage } from '../../src/media/prepare.js';
 import { leftoverMetadata } from '../../src/media/verify.js';
 import {
+  BatchFlushError,
   flushBatchRun,
   InvalidRunError,
   processBatchFile,
@@ -54,6 +56,40 @@ async function distinctJpeg(index: number): Promise<Buffer> {
     <text x="12" y="56" font-size="40" font-family="sans-serif" fill="#fff">#${index}</text>
   </svg>`;
   return sharp(Buffer.from(svg)).jpeg({ quality: 90 }).toBuffer();
+}
+
+async function sizedJpeg(): Promise<Buffer> {
+  const width = 180;
+  const height = 180;
+  const pixels = Buffer.alloc(width * height * 3);
+  let seed = 0x12345678;
+  for (let i = 0; i < pixels.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    pixels[i] = seed >>> 24;
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality: 60 })
+    .toBuffer();
+}
+
+async function settleWithin<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<{ kind: 'resolved'; value: T } | { kind: 'rejected'; error: unknown } | { kind: 'timeout' }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(
+        (value) => ({ kind: 'resolved' as const, value }),
+        (error: unknown) => ({ kind: 'rejected' as const, error }),
+      ),
+      new Promise<{ kind: 'timeout' }>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: 'timeout' }), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 const DM_DEST: Destination = {
@@ -193,7 +229,7 @@ describe('batch upload pipeline', () => {
     expect(storedCalls[1]!.ready, 'second flushed batch holds the remaining 2 files').toHaveLength(2);
     expect(storedCalls[0]!.caption, 'caption forwarded to batch 1').toBe('Kyoto trip');
     expect(storedCalls[1]!.caption, 'caption forwarded to batch 2').toBe('Kyoto trip');
-    expect(queue, 'flushes run through deps.queue').toHaveBeenCalledTimes(2);
+    expect(queue, '12 file prepares plus 2 flushes run through deps.queue (14 total)').toHaveBeenCalledTimes(14);
     expect(refreshAvatar, 'refreshAvatar called once at end of run').toHaveBeenCalledTimes(1);
     expect(refreshAvatar, 'refreshAvatar called with session userId').toHaveBeenCalledWith('u1');
     expect(session.totals, 'session totals reflect 12 uploaded across 2 batches').toEqual({ uploaded: 12, rejected: 0, batches: 2 });
@@ -532,5 +568,410 @@ describe('batch upload pipeline', () => {
 
     expect(session.activeRun, 'activeRun stays null when requireTargets denies').toBeNull();
     expect(await readdir(tempBaseDir), 'no tempDir left in tempBaseDir when startBatchRun fails').toEqual([]);
+  });
+
+  it('serializes concurrent processBatchFile calls across two sessions sharing the same deps.queue', async () => {
+    const store = createSessionStore();
+    const sessionA = store.create({ userId: 'u1', displayName: 'Olive' });
+    const sessionB = store.create({ userId: 'u2', displayName: 'Max' });
+
+    const sharedSerial = serial();
+    let activeInQueue = 0;
+    let maxActiveInQueue = 0;
+    let queueCalls = 0;
+
+    const sharedQueue = <T>(fn: () => Promise<T>): Promise<T> =>
+      sharedSerial(async () => {
+        queueCalls += 1;
+        activeInQueue += 1;
+        maxActiveInQueue = Math.max(maxActiveInQueue, activeInQueue);
+        try {
+          return await fn();
+        } finally {
+          activeInQueue -= 1;
+        }
+      });
+
+    let activeStreams = 0;
+    let maxActiveStreams = 0;
+    async function* slowStream(buf: Buffer): AsyncIterable<Uint8Array> {
+      activeStreams += 1;
+      maxActiveStreams = Math.max(maxActiveStreams, activeStreams);
+      try {
+        const mid = Math.floor(buf.length / 2);
+        yield buf.subarray(0, mid);
+        await new Promise((r) => setTimeout(r, 20));
+        yield buf.subarray(mid);
+      } finally {
+        activeStreams -= 1;
+      }
+    }
+
+    const { deps } = makeDeps({ queue: sharedQueue });
+    const { runId: runA } = await startBatchRun(sessionA, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+    const { runId: runB } = await startBatchRun(sessionB, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+
+    const [resA, resB] = await Promise.all([
+      processBatchFile(sessionA, deps, {
+        runId: runA,
+        filename: 'a.jpg',
+        contentType: 'image/jpeg',
+        stream: slowStream(distinctPhotos[1]!),
+      }),
+      processBatchFile(sessionB, deps, {
+        runId: runB,
+        filename: 'b.jpg',
+        contentType: 'image/jpeg',
+        stream: slowStream(distinctPhotos[2]!),
+      }),
+    ]);
+
+    expect(resA.status, 'session A file staged cleanly').toBe('staged');
+    expect(resB.status, 'session B file staged cleanly').toBe('staged');
+    expect(queueCalls, 'both concurrent processBatchFile calls run inside deps.queue').toBe(2);
+    expect(maxActiveInQueue, 'max active tasks inside shared deps.queue is 1 (no overlap)').toBe(1);
+    expect(maxActiveStreams, 'stream reads inside deps.queue never overlap across sessions').toBe(1);
+  });
+
+  it('rejects startBatchRun with InvalidRunError and creates no tempDir when store.close runs while awaiting getDestination', async () => {
+    const store = createSessionStore();
+    const closingSession = store.create({ userId: 'u1', displayName: 'Olive' });
+
+    let enteredGetDest!: () => void;
+    const getDestStarted = new Promise<void>((resolve) => {
+      enteredGetDest = resolve;
+    });
+    let resolveGetDest!: (dest: Destination) => void;
+    const getDestGate = new Promise<Destination>((resolve) => {
+      resolveGetDest = resolve;
+    });
+
+    const { deps } = makeDeps({
+      getDestination: vi.fn(async () => {
+        enteredGetDest();
+        return getDestGate;
+      }),
+    });
+
+    const startPromise = startBatchRun(closingSession, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+    await getDestStarted;
+
+    // Close the session while startBatchRun is still awaiting getDestination.
+    const closePromise = store.close(closingSession);
+    resolveGetDest(DM_DEST);
+
+    await expect(
+      startPromise,
+      'startBatchRun rejects with InvalidRunError when session closes mid-start',
+    ).rejects.toThrow(InvalidRunError);
+    await closePromise;
+
+    expect(closingSession.activeRun, 'session.activeRun remains null after mid-start close').toBeNull();
+    expect(await readdir(tempBaseDir), 'zero directories left in tempBaseDir after mid-start close').toEqual([]);
+  });
+
+  it('throws BatchFlushError on failed auto-flush, removes failed staged files, and stores only subsequent files on flushBatchRun', async () => {
+    let failNextStore = false;
+    let failedBatchIds: string[] = [];
+    const { deps, storedCalls } = makeDeps({
+      maxFilesPerMessage: 2,
+      storeBatch: vi.fn(async (input: StoredCall) => {
+        if (failNextStore) {
+          failNextStore = false;
+          failedBatchIds = input.ready.map((r) => r.id);
+          throw new Error('Discord API 500');
+        }
+        storedCalls.push(input);
+        return {
+          messageId: `msg-${storedCalls.length}`,
+          images: input.ready.map((r) => ({
+            name: r.name ?? defaultName(r.source.name, r.prepared.meta.takenAt),
+            url: `https://cdn.example/${r.id}.${r.prepared.ext}`,
+            mime: r.prepared.mime,
+          })),
+          galleries: input.accesses.map((a) => a.gallery.name),
+          differs: [],
+          skipped: [],
+        };
+      }),
+    });
+
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+    const tempDir = session.activeRun!.tempDir;
+
+    // Batch 1 (files 1 and 2) succeeds.
+    const res1 = await processBatchFile(session, deps, { runId, filename: 'f1.jpg', stream: toStream(distinctPhotos[1]!) });
+    const res2 = await processBatchFile(session, deps, { runId, filename: 'f2.jpg', stream: toStream(distinctPhotos[2]!) });
+    expect(res1.status, 'file 1 staged').toBe('staged');
+    expect(res2.status, 'file 2 triggers batch 1 auto-flush').toBe('stored');
+    expect(storedCalls, 'batch 1 stored successfully').toHaveLength(1);
+
+    // Batch 2 (files 3 and 4): file 3 stages, then file 4's auto-flush throws.
+    const res3 = await processBatchFile(session, deps, { runId, filename: 'f3.jpg', stream: toStream(distinctPhotos[3]!) });
+    expect(res3.status, 'file 3 staged').toBe('staged');
+    const file3Id = res3.status !== 'rejected' ? res3.id : '';
+
+    failNextStore = true;
+    const flushErr = await processBatchFile(session, deps, { runId, filename: 'f4.jpg', stream: toStream(distinctPhotos[4]!) }).then(
+      () => expect.unreachable('file 4 auto-flush failure must reject with BatchFlushError'),
+      (err: unknown) => err,
+    );
+
+    expect(flushErr, 'failed auto-flush rejects with BatchFlushError').toBeInstanceOf(BatchFlushError);
+    const batchErr = flushErr as BatchFlushError;
+    expect(failedBatchIds, 'storeBatch attempted batch 2 with 2 files').toHaveLength(2);
+    expect(failedBatchIds[0], 'first attempted file in batch 2 is file 3').toBe(file3Id);
+    expect(batchErr.failedIds, 'BatchFlushError.failedIds contains both file 3 and file 4 IDs').toEqual(failedBatchIds);
+    expect(batchErr.savedCount, 'BatchFlushError.savedCount preserves batch 1 saved count (2)').toBe(2);
+    expect(batchErr.status, 'BatchFlushError.status is 502 for generic storeBatch failure').toBe(502);
+
+    expect(await readdir(tempDir), 'failed staged temp files removed from tempDir').toEqual([]);
+    expect(session.activeRun?.staged, 'run.staged cleared after failed flush').toEqual([]);
+    expect(session.activeRun?.stagedBytes, 'run.stagedBytes reset to 0 after failed flush').toBe(0);
+
+    // File 5 uploaded next and flushed stores ONLY file 5 (never retrying failed files 3 and 4).
+    const res5 = await processBatchFile(session, deps, { runId, filename: 'f5.jpg', stream: toStream(distinctPhotos[5]!) });
+    expect(res5.status, 'file 5 staged cleanly after failed batch 2').toBe('staged');
+
+    await flushBatchRun(session, deps, runId);
+
+    expect(storedCalls, 'second successful storeBatch call holds only file 5').toHaveLength(2);
+    expect(
+      storedCalls[1]!.ready.map((r) => r.source.name),
+      'flushBatchRun stores ONLY file 5 and never retries failed files 3 and 4',
+    ).toEqual(['f5.jpg']);
+  });
+
+  it('allows re-uploading bytes from a failed flush in the same run without false duplicate rejection', async () => {
+    let failNextStore = false;
+    const { deps, storedCalls } = makeDeps({
+      maxFilesPerMessage: 2,
+      storeBatch: vi.fn(async (input: StoredCall) => {
+        if (failNextStore) {
+          failNextStore = false;
+          throw new Error('Discord API 500');
+        }
+        storedCalls.push(input);
+        return {
+          messageId: `msg-${storedCalls.length}`,
+          images: input.ready.map((r) => ({
+            name: r.name ?? defaultName(r.source.name, r.prepared.meta.takenAt),
+            url: `https://cdn.example/${r.id}.${r.prepared.ext}`,
+            mime: r.prepared.mime,
+          })),
+          galleries: input.accesses.map((a) => a.gallery.name),
+          differs: [],
+          skipped: [],
+        };
+      }),
+    });
+
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+
+    // Batch 1 (files 1 and 2) succeeds.
+    await processBatchFile(session, deps, { runId, filename: 'f1.jpg', stream: toStream(distinctPhotos[1]!) });
+    await processBatchFile(session, deps, { runId, filename: 'f2.jpg', stream: toStream(distinctPhotos[2]!) });
+
+    // Batch 2 (files 3 and 4) fails on file 4's auto-flush.
+    await processBatchFile(session, deps, { runId, filename: 'f3.jpg', stream: toStream(distinctPhotos[3]!) });
+    failNextStore = true;
+    await expect(
+      processBatchFile(session, deps, { runId, filename: 'f4.jpg', stream: toStream(distinctPhotos[4]!) }),
+      'batch 2 auto-flush rejects with BatchFlushError',
+    ).rejects.toThrow(BatchFlushError);
+
+    // Re-uploading file 3's exact bytes in the SAME run must NOT be rejected as a duplicate.
+    const retry3 = await processBatchFile(session, deps, {
+      runId,
+      filename: 'f3-retry.jpg',
+      stream: toStream(distinctPhotos[3]!),
+    });
+    expect(retry3.status, 're-uploading failed file 3 bytes is accepted as staged, not rejected as duplicate').toBe('staged');
+
+    // Re-uploading file 1's bytes (which DID succeed in batch 1) must still be rejected as a duplicate.
+    const dup1 = await processBatchFile(session, deps, {
+      runId,
+      filename: 'f1-dup.jpg',
+      stream: toStream(distinctPhotos[1]!),
+    });
+    expect(dup1, 're-uploading already-saved file 1 bytes is still rejected as duplicate').toMatchObject({
+      status: 'rejected',
+      repeat: true,
+    });
+
+    await flushBatchRun(session, deps, runId);
+    expect(storedCalls[1]!.ready.map((r) => r.source.name), 'retried file 3 stored on flush').toEqual(['f3-retry.jpg']);
+  });
+
+  it('rejects promptly on an already-destroyed IncomingMessage without wedging session.serial', async () => {
+    const { deps, storedCalls } = makeDeps();
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+
+    const destroyedReq = Object.assign(new EventEmitter(), {
+      httpVersion: '1.1',
+      headers: {},
+      destroyed: true,
+      complete: false,
+      readableEnded: false,
+      resume: vi.fn(),
+    });
+
+    const abortedOutcome = await settleWithin(
+      processBatchFile(session, deps, {
+        runId,
+        filename: 'destroyed.jpg',
+        contentType: 'image/jpeg',
+        stream: destroyedReq as unknown as AsyncIterable<Buffer>,
+      }),
+      500,
+    );
+    expect(abortedOutcome.kind, 'already-destroyed IncomingMessage rejects promptly without hanging').toBe('rejected');
+
+    const followUp = await settleWithin(
+      processBatchFile(session, deps, {
+        runId,
+        filename: 'after-destroyed.jpg',
+        contentType: 'image/jpeg',
+        stream: toStream(distinctPhotos[1]!),
+      }),
+      2_000,
+    );
+    expect(followUp.kind, 'subsequent valid processBatchFile resolves (session.serial not wedged)').toBe('resolved');
+    if (followUp.kind === 'resolved') {
+      expect(followUp.value.status, 'subsequent valid upload stages normally').toBe('staged');
+    }
+
+    await flushBatchRun(session, deps, runId);
+    expect(storedCalls[0]!.ready.map((r) => r.source.name), 'subsequent valid upload stored on flush').toEqual(['after-destroyed.jpg']);
+  });
+
+  it('rejects promptly when an IncomingMessage emits close before end without wedging session.serial', async () => {
+    const { deps, storedCalls } = makeDeps();
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+
+    const closingReq = Object.assign(new EventEmitter(), {
+      httpVersion: '1.1',
+      headers: {},
+      destroyed: false,
+      complete: false,
+      readableEnded: false,
+      resume: vi.fn(),
+    });
+
+    const pendingUpload = processBatchFile(session, deps, {
+      runId,
+      filename: 'disconnect.jpg',
+      contentType: 'image/jpeg',
+      stream: closingReq as unknown as AsyncIterable<Buffer>,
+    });
+
+    await vi.waitFor(() => {
+      expect(closingReq.listenerCount('data'), 'readLimited attached data listener before close').toBeGreaterThan(0);
+    });
+    closingReq.emit('data', Buffer.from([0xff, 0xd8, 0xff]));
+    closingReq.destroyed = true;
+    closingReq.emit('close');
+
+    const closedOutcome = await settleWithin(pendingUpload, 500);
+    expect(closedOutcome.kind, 'IncomingMessage emitting close before end rejects promptly without hanging').toBe('rejected');
+
+    const followUp = await settleWithin(
+      processBatchFile(session, deps, {
+        runId,
+        filename: 'after-close.jpg',
+        contentType: 'image/jpeg',
+        stream: toStream(distinctPhotos[2]!),
+      }),
+      2_000,
+    );
+    expect(followUp.kind, 'subsequent valid processBatchFile resolves (session.serial not wedged)').toBe('resolved');
+    if (followUp.kind === 'resolved') {
+      expect(followUp.value.status, 'subsequent valid upload stages normally').toBe('staged');
+    }
+
+    await flushBatchRun(session, deps, runId);
+    expect(storedCalls[0]!.ready.map((r) => r.source.name), 'subsequent valid upload stored on flush').toEqual(['after-close.jpg']);
+  });
+
+  it('throws StorageChangedError and cleans tempDir when the same channel sizeLimit drops below a staged file size before flush', async () => {
+    const boostedChannel: Destination = { ...CHANNEL_DEST, sizeLimit: 20_000 };
+    const downgradedChannel: Destination = { ...CHANNEL_DEST, sizeLimit: 2_000 };
+    expect(placeKey(boostedChannel.place), 'boosted and downgraded destinations share the same channel placeKey').toBe(
+      placeKey(downgradedChannel.place),
+    );
+
+    const { deps, storedCalls, setDestination } = makeDeps();
+    setDestination(boostedChannel);
+
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(boostedChannel.place),
+    });
+    const tempDir = session.activeRun!.tempDir;
+
+    const mediumPhoto = await sizedJpeg();
+    expect(mediumPhoto.length, `fixture JPEG (${mediumPhoto.length} B) fits under boosted limit (20000 B)`).toBeLessThanOrEqual(
+      boostedChannel.sizeLimit,
+    );
+    expect(mediumPhoto.length, `fixture JPEG (${mediumPhoto.length} B) exceeds downgraded limit (2000 B)`).toBeGreaterThan(
+      downgradedChannel.sizeLimit,
+    );
+
+    const staged = await processBatchFile(session, deps, {
+      runId,
+      filename: 'boosted-only.jpg',
+      contentType: 'image/jpeg',
+      contentLength: mediumPhoto.length,
+      stream: toStream(mediumPhoto),
+    });
+    expect(staged.status, 'file staged cleanly while channel has boosted sizeLimit').toBe('staged');
+    if (staged.status !== 'rejected') {
+      expect(staged.size, 'stripped staged file exceeds downgraded channel sizeLimit').toBeGreaterThan(downgradedChannel.sizeLimit);
+    }
+
+    // Same channel loses its boost before flush.
+    setDestination(downgradedChannel);
+
+    const err = await flushBatchRun(session, deps, runId).then(
+      () => expect.unreachable('flushBatchRun must throw StorageChangedError when same channel sizeLimit drops below staged file size'),
+      (caught: unknown) => caught,
+    );
+    expect(err, 'downgraded same-channel sizeLimit throws StorageChangedError').toBeInstanceOf(StorageChangedError);
+    expect((err as StorageChangedError).current, 'StorageChangedError carries updated destination with lower sizeLimit').toEqual(
+      downgradedChannel,
+    );
+    expect((err as StorageChangedError).savedCount, 'savedCount is 0 before any batch is stored').toBe(0);
+    expect(storedCalls, 'storeBatch is NOT called when staged file exceeds updated sizeLimit').toHaveLength(0);
+    expect(session.activeRun, 'activeRun cleared after sizeLimit StorageChangedError').toBeNull();
+    expect(await exists(tempDir), 'tempDir cleaned up after sizeLimit StorageChangedError').toBe(false);
   });
 });

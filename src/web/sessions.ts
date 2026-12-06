@@ -86,35 +86,30 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
   const onCleanup = opts.onCleanup;
 
   const byId = new Map<string, BatchSession>();
+  const cleanupPromises = new WeakMap<BatchSession, Promise<void>>();
 
   const isExpired = (session: BatchSession, ts = now()) => ts >= session.expiresAt || ts >= session.hardExpiresAt;
 
-  function detach(session: BatchSession): string | null {
-    if (session.closed) return null;
+  function revoke(session: BatchSession): void {
     session.closed = true;
     byId.delete(session.id);
-    const tempDir = session.activeRun?.tempDir ?? null;
-    session.activeRun = null;
-    return tempDir;
   }
 
-  async function finishCleanup(session: BatchSession, tempDir: string | null): Promise<void> {
-    if (tempDir) {
-      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
-    }
-    if (onCleanup) {
-      await onCleanup(session);
-    }
-  }
-
-  function evictSync(session: BatchSession): void {
-    const tempDir = detach(session);
-    if (tempDir) {
-      void rm(tempDir, { recursive: true, force: true }).catch(() => {});
-    }
-    if (onCleanup) {
-      Promise.resolve(onCleanup(session)).catch(() => {});
-    }
+  function scheduleCleanup(session: BatchSession): Promise<void> {
+    const existing = cleanupPromises.get(session);
+    if (existing) return existing;
+    const promise = session.serial(async () => {
+      const tempDir = session.activeRun?.tempDir ?? null;
+      session.activeRun = null;
+      if (tempDir) {
+        await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      }
+      if (onCleanup) {
+        await onCleanup(session);
+      }
+    });
+    cleanupPromises.set(session, promise);
+    return promise;
   }
 
   function findBy(kind: 'token' | 'cookieSecret', value: string): BatchSession | null {
@@ -136,7 +131,10 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
     create({ userId, displayName, preselect = null }) {
       const ts = now();
       for (const session of [...byId.values()]) {
-        if (isExpired(session, ts)) evictSync(session);
+        if (isExpired(session, ts)) {
+          revoke(session);
+          void scheduleCleanup(session).catch(() => {});
+        }
       }
 
       const userSessions = [...byId.values()]
@@ -144,7 +142,8 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         .sort((a, b) => a.createdAt - b.createdAt);
       while (userSessions.length >= maxPerUser) {
         const oldest = userSessions.shift()!;
-        evictSync(oldest);
+        revoke(oldest);
+        void scheduleCleanup(oldest).catch(() => {});
       }
 
       if (byId.size >= maxTotal) {
@@ -190,27 +189,26 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
     },
 
     async close(session) {
-      if (session.closed) return;
-      const tempDir = detach(session);
-      await finishCleanup(session, tempDir);
+      revoke(session);
+      await scheduleCleanup(session);
     },
 
     async sweep() {
       const ts = now();
       const expired = [...byId.values()].filter((s) => isExpired(s, ts));
       for (const session of expired) {
-        const tempDir = detach(session);
-        await finishCleanup(session, tempDir);
+        revoke(session);
       }
+      await Promise.all(expired.map((session) => scheduleCleanup(session)));
       return expired.length;
     },
 
     async closeAll() {
       const active = [...byId.values()];
       for (const session of active) {
-        const tempDir = detach(session);
-        await finishCleanup(session, tempDir);
+        revoke(session);
       }
+      await Promise.all(active.map((session) => scheduleCleanup(session)));
     },
 
     size() {

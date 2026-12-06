@@ -5,6 +5,7 @@ import { describePlace, MAX_UPLOAD_BYTES, placeKey, shortPlace } from '../bot/vi
 import { MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import {
+  BatchFlushError,
   flushBatchRun,
   InvalidRunError,
   processBatchFile,
@@ -32,6 +33,30 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 const INDEX_HTML = readFileSync(new URL('./assets/index.html', import.meta.url), 'utf8');
 const APP_CSS = readFileSync(new URL('./assets/app.css', import.meta.url), 'utf8');
 const APP_JS = readFileSync(new URL('./assets/app.js', import.meta.url), 'utf8');
+const LANDING_JS = readFileSync(new URL('./assets/landing.js', import.meta.url), 'utf8');
+
+const LANDING_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Opening batch uploader · Discord Gallery</title>
+    <link rel="stylesheet" href="/batch/app.css" />
+    <script src="/batch/landing.js" defer></script>
+  </head>
+  <body>
+    <main class="expired-page">
+      <section class="card expired-card">
+        <h1>Opening batch uploader…</h1>
+        <p>If you aren't redirected automatically, use the button below.</p>
+        <div class="actions-row">
+          <a href="/batch" class="btn btn-primary">Continue to batch uploader</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
+`;
 
 function expiredHtml(title: string, message: string): string {
   return `<!doctype html>
@@ -156,6 +181,15 @@ function mapBatchError(res: ServerResponse, err: unknown): boolean {
     });
     return true;
   }
+  if (err instanceof BatchFlushError) {
+    sendJson(res, err.status, {
+      code: 'BATCH_FLUSH_FAILED',
+      error: err.message,
+      failedIds: err.failedIds,
+      savedCount: err.savedCount,
+    });
+    return true;
+  }
   if (err instanceof InvalidRunError) {
     sendJson(res, 409, { code: 'INVALID_RUN', error: err.message });
     return true;
@@ -249,11 +283,20 @@ export function createBatchWebServer({
         }
         sessions.touch(session);
         writeSecurityHeaders(res);
-        res.writeHead(303, {
-          Location: '/batch',
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
           'Set-Cookie': `${SESSION_COOKIE}=${session.cookieSecret}; HttpOnly; SameSite=Strict; Path=/batch; Max-Age=7200${secureAttr}`,
         });
-        res.end();
+        res.end(LANDING_HTML);
+        return;
+      }
+
+      if (pathname === '/batch/landing.js') {
+        if (method !== 'GET') {
+          sendMethodNotAllowed(res, 'GET');
+          return;
+        }
+        sendText(res, 200, LANDING_JS, 'application/javascript; charset=utf-8');
         return;
       }
 
@@ -305,6 +348,10 @@ export function createBatchWebServer({
           deps.getDestination(session.userId),
           deps.getTargets(session.userId),
         ]);
+        if (session.closed) {
+          sendJson(res, 401, { error: 'Session expired' });
+          return;
+        }
         sendJson(res, 200, {
           csrfToken: session.csrfToken,
           user: { displayName: session.displayName },
@@ -452,9 +499,9 @@ export function createBatchWebServer({
       sendText(res, 404, 'Not Found');
     })().catch((err) => {
       console.error('Batch web server error', err);
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.destroyed) {
         sendJson(res, 500, { error: 'Internal server error' });
-      } else if (!res.writableEnded) {
+      } else if (!res.writableEnded && !res.destroyed) {
         res.end();
       }
     });

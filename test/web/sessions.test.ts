@@ -228,6 +228,60 @@ describe('batch session store', () => {
     expect(cleaned, 'onCleanup called on close').toEqual([session]);
   });
 
+  it('close revokes token and cookie lookups immediately but waits for active session.serial work before deleting tempDir and calling onCleanup', async () => {
+    const cleaned: BatchSession[] = [];
+    const store = createSessionStore({
+      now: () => 1_000,
+      onCleanup: (s: BatchSession) => {
+        cleaned.push(s);
+      },
+    });
+    const session = store.create({ userId: 'u1', displayName: 'Olive' });
+    const tempDir = await mkdtemp(join(baseDir, TEMP_DIR_PREFIX));
+    await writeFile(join(tempDir, 'in-flight.jpg'), 'data');
+    attachTempDir(session, tempDir);
+
+    let enteredSerial!: () => void;
+    const inSerial = new Promise<void>((resolve) => {
+      enteredSerial = resolve;
+    });
+    let releaseSerial!: () => void;
+    const serialGate = new Promise<void>((resolve) => {
+      releaseSerial = resolve;
+    });
+
+    const serialTask = session.serial(async () => {
+      enteredSerial();
+      await serialGate;
+    });
+    await inSerial;
+
+    let closeSettled = false;
+    const closePromise = store.close(session).then(() => {
+      closeSettled = true;
+    });
+
+    // Synchronous revocation immediately on store.close(session).
+    expect(session.closed, 'session.closed flipped synchronously on close').toBe(true);
+    expect(store.getByToken(session.token), 'getByToken immediately returns null while serial task is running').toBeNull();
+    expect(store.getByCookie(session.cookieSecret), 'getByCookie immediately returns null while serial task is running').toBeNull();
+
+    // Wait briefly to verify cleanup does NOT run prematurely while session.serial is occupied.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(closeSettled, 'store.close(session) stays pending while session.serial task is still running').toBe(false);
+    expect(await exists(tempDir), 'activeRun.tempDir still exists while session.serial task is still running').toBe(true);
+    expect(cleaned, 'onCleanup has NOT fired while session.serial task is still running').toEqual([]);
+
+    // Finish the in-flight serial task; close must now delete tempDir and invoke onCleanup once.
+    releaseSerial();
+    await serialTask;
+    await closePromise;
+
+    expect(closeSettled, 'store.close(session) resolves once session.serial task finishes').toBe(true);
+    expect(await exists(tempDir), 'activeRun.tempDir is deleted after session.serial task finishes').toBe(false);
+    expect(cleaned, 'onCleanup is called exactly once after session.serial task finishes').toEqual([session]);
+  });
+
   it('sweep removes expired sessions and their tempDirs while leaving active sessions untouched', async () => {
     let clock = 5_000;
     const cleaned: BatchSession[] = [];

@@ -41,6 +41,8 @@
 
   let state = null;
   let queue = [];
+  const rowRefs = new Map();
+  const itemByServerId = new Map();
   let nextItemId = 1;
   let selectedGalleries = new Set();
   let uploading = false;
@@ -79,8 +81,12 @@
   function resetUnstoredToQueued() {
     for (const item of queue) {
       if (item.status === 'cleaned' || item.status === 'uploading') {
+        if (item.serverId) {
+          itemByServerId.delete(item.serverId);
+        }
         item.status = 'queued';
         item.serverId = null;
+        updateRow(item);
       }
     }
   }
@@ -113,6 +119,7 @@
     els.bannerExpired.classList.remove('hidden');
     els.workspace.classList.add('hidden');
     els.closeLinkBtn.disabled = true;
+    els.summaryCloseBtn.disabled = true;
     els.userStorage.textContent = 'Session ended';
   }
 
@@ -176,7 +183,10 @@
   function clearQueue() {
     for (const item of queue) revokeItemUrl(item);
     queue = [];
-    renderQueue();
+    rowRefs.clear();
+    itemByServerId.clear();
+    els.queueList.textContent = '';
+    updateQueueSummary();
     updateControls();
   }
 
@@ -185,11 +195,12 @@
     clearError();
     els.summaryCard.classList.add('hidden');
 
+    const frag = document.createDocumentFragment();
     for (const file of fileList) {
       const video = isVideoFile(file);
       const image = !video && isImageFile(file);
       const objectUrl = image ? URL.createObjectURL(file) : null;
-      queue.push({
+      const item = {
         localId: nextItemId++,
         file,
         isVideo: video,
@@ -200,9 +211,13 @@
         statusDetail: '',
         serverId: null,
         storedName: null,
-      });
+      };
+      queue.push(item);
+      const refs = createRow(item);
+      frag.appendChild(refs.li);
     }
-    renderQueue();
+    els.queueList.appendChild(frag);
+    updateQueueSummary();
     updateControls();
   }
 
@@ -210,9 +225,17 @@
     if (uploading) return;
     const idx = queue.findIndex((item) => item.localId === localId);
     if (idx === -1) return;
-    revokeItemUrl(queue[idx]);
-    queue.splice(idx, 1);
-    renderQueue();
+    const [removed] = queue.splice(idx, 1);
+    revokeItemUrl(removed);
+    if (removed.serverId) {
+      itemByServerId.delete(removed.serverId);
+    }
+    const refs = rowRefs.get(localId);
+    if (refs) {
+      refs.li.remove();
+      rowRefs.delete(localId);
+    }
+    updateQueueSummary();
     updateControls();
   }
 
@@ -243,9 +266,7 @@
     }
   }
 
-  function renderQueue() {
-    els.queueList.textContent = '';
-
+  function updateQueueSummary() {
     if (!queue.length) {
       els.queueSummary.classList.add('hidden');
       els.queueList.classList.add('hidden');
@@ -259,87 +280,113 @@
     els.queueSummary.textContent = parts.join(' · ');
     els.queueSummary.classList.remove('hidden');
     els.queueList.classList.remove('hidden');
+  }
 
-    for (const item of queue) {
-      const li = document.createElement('li');
-      li.className = 'queue-item';
-      const warning = itemWarning(item);
-      if (item.status === 'stored') li.classList.add('is-done');
-      else if (item.status === 'skipped') li.classList.add('is-error');
-      else if (warning) li.classList.add('is-warning');
+  function createRow(item) {
+    const li = document.createElement('li');
+    li.className = 'queue-item';
 
-      const thumb = document.createElement('div');
-      thumb.className = 'thumb';
-      if (item.objectUrl) {
-        const img = document.createElement('img');
-        img.src = item.objectUrl;
-        img.alt = '';
-        img.addEventListener('error', () => {
-          thumb.textContent = '';
-          const fallback = document.createElement('span');
-          fallback.className = 'thumb-badge';
-          fallback.textContent = 'IMG';
-          thumb.appendChild(fallback);
-        });
-        thumb.appendChild(img);
-      } else {
-        const badge = document.createElement('span');
-        badge.className = 'thumb-badge';
-        badge.textContent = item.isVideo ? 'VIDEO' : 'FILE';
-        thumb.appendChild(badge);
-      }
-
-      const body = document.createElement('div');
-      body.className = 'queue-body';
-
-      const nameInput = document.createElement('input');
-      nameInput.type = 'text';
-      nameInput.className = 'name-input';
-      nameInput.maxLength = 80;
-      nameInput.placeholder = baseNameWithoutExt(item.file.name);
-      nameInput.value = item.customName;
-      nameInput.disabled = uploading || item.status !== 'queued';
-      nameInput.setAttribute('aria-label', `Name for ${item.file.name}`);
-      nameInput.addEventListener('input', () => {
-        item.customName = nameInput.value;
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    if (item.objectUrl) {
+      const img = document.createElement('img');
+      img.src = item.objectUrl;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.addEventListener('error', () => {
+        thumb.textContent = '';
+        const fallback = document.createElement('span');
+        fallback.className = 'thumb-badge';
+        fallback.textContent = 'IMG';
+        thumb.appendChild(fallback);
       });
-
-      const meta = document.createElement('div');
-      meta.className = 'file-meta';
-      meta.textContent = `${item.file.name} · ${formatSize(item.file.size)}`;
-
-      body.appendChild(nameInput);
-      body.appendChild(meta);
-
-      if (warning && item.status === 'queued') {
-        const warnEl = document.createElement('div');
-        warnEl.className = 'file-warning';
-        warnEl.textContent = warning;
-        body.appendChild(warnEl);
-      }
-
-      const statusRow = document.createElement('div');
-      statusRow.className = 'status-row';
-      const statusBadge = document.createElement('span');
-      const info = badgeInfo(item);
-      statusBadge.className = info.cls ? `badge ${info.cls}` : 'badge';
-      statusBadge.textContent = info.text;
-      statusRow.appendChild(statusBadge);
-      body.appendChild(statusRow);
-
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'remove-btn';
-      removeBtn.textContent = '×';
-      removeBtn.setAttribute('aria-label', `Remove ${item.file.name}`);
-      removeBtn.disabled = uploading;
-      removeBtn.addEventListener('click', () => removeItem(item.localId));
-
-      li.appendChild(thumb);
-      li.appendChild(body);
-      li.appendChild(removeBtn);
-      els.queueList.appendChild(li);
+      thumb.appendChild(img);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'thumb-badge';
+      badge.textContent = item.isVideo ? 'VIDEO' : 'FILE';
+      thumb.appendChild(badge);
     }
+
+    const body = document.createElement('div');
+    body.className = 'queue-body';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'name-input';
+    nameInput.maxLength = 80;
+    nameInput.placeholder = baseNameWithoutExt(item.file.name);
+    nameInput.value = item.customName;
+    nameInput.setAttribute('aria-label', `Name for ${item.file.name}`);
+    nameInput.addEventListener('input', () => {
+      item.customName = nameInput.value;
+    });
+
+    const meta = document.createElement('div');
+    meta.className = 'file-meta';
+    meta.textContent = `${item.file.name} · ${formatSize(item.file.size)}`;
+
+    const warnEl = document.createElement('div');
+    warnEl.className = 'file-warning hidden';
+
+    const statusRow = document.createElement('div');
+    statusRow.className = 'status-row';
+    const statusBadge = document.createElement('span');
+    statusRow.appendChild(statusBadge);
+
+    body.appendChild(nameInput);
+    body.appendChild(meta);
+    body.appendChild(warnEl);
+    body.appendChild(statusRow);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'remove-btn';
+    removeBtn.textContent = '×';
+    removeBtn.setAttribute('aria-label', `Remove ${item.file.name}`);
+    removeBtn.addEventListener('click', () => removeItem(item.localId));
+
+    li.appendChild(thumb);
+    li.appendChild(body);
+    li.appendChild(removeBtn);
+
+    const refs = { li, nameInput, warnEl, statusBadge, removeBtn };
+    rowRefs.set(item.localId, refs);
+    updateRow(item);
+    return refs;
+  }
+
+  function updateRow(item) {
+    const refs = rowRefs.get(item.localId);
+    if (!refs) return;
+
+    const warning = itemWarning(item);
+    refs.li.classList.toggle('is-done', item.status === 'stored');
+    refs.li.classList.toggle('is-error', item.status === 'skipped');
+    refs.li.classList.toggle('is-warning', item.status !== 'stored' && item.status !== 'skipped' && Boolean(warning));
+
+    refs.nameInput.disabled = uploading || item.status !== 'queued';
+    refs.removeBtn.disabled = uploading;
+
+    if (warning && item.status === 'queued') {
+      refs.warnEl.textContent = warning;
+      refs.warnEl.classList.remove('hidden');
+    } else {
+      refs.warnEl.textContent = '';
+      refs.warnEl.classList.add('hidden');
+    }
+
+    const info = badgeInfo(item);
+    refs.statusBadge.className = info.cls ? `badge ${info.cls}` : 'badge';
+    refs.statusBadge.textContent = info.text;
+  }
+
+  function updateAllRows() {
+    for (const item of queue) {
+      updateRow(item);
+    }
+    updateQueueSummary();
   }
 
   function updateControls() {
@@ -373,11 +420,31 @@
       runStats.differs.push(`In ${d.gallery}, "${base}" was stored as "${d.name}" (name taken).`);
     }
     for (const img of batch.images) {
-      const item = queue.find((q) => q.serverId === img.id);
+      const item = itemByServerId.get(img.id) || queue.find((q) => q.serverId === img.id);
       if (item) {
         item.status = 'stored';
         item.storedName = img.name;
+        updateRow(item);
       }
+    }
+  }
+
+  function reconcileFailedIds(failedIds, reason, runStats, currentItem = null) {
+    const idSet = new Set(Array.isArray(failedIds) ? failedIds : []);
+    for (const id of idSet) {
+      const item = itemByServerId.get(id) || queue.find((q) => q.serverId === id);
+      if (item && item.status !== 'skipped' && item.status !== 'stored') {
+        item.status = 'skipped';
+        item.statusDetail = reason;
+        runStats.rejected.push({ filename: item.file.name, reason });
+        updateRow(item);
+      }
+    }
+    if (currentItem && currentItem.status !== 'skipped' && currentItem.status !== 'stored') {
+      currentItem.status = 'skipped';
+      currentItem.statusDetail = reason;
+      runStats.rejected.push({ filename: currentItem.file.name, reason });
+      updateRow(currentItem);
     }
   }
 
@@ -459,7 +526,7 @@
 
     updateHeader();
     renderGalleries();
-    renderQueue();
+    updateAllRows();
     els.workspace.classList.remove('hidden');
     updateControls();
     return true;
@@ -479,6 +546,7 @@
     els.stopBtn.disabled = false;
     els.stopBtn.textContent = 'Stop after current file';
     els.progressBar.classList.remove('hidden');
+    updateAllRows();
     updateControls();
 
     const runStats = {
@@ -514,7 +582,7 @@
         if (startRes.data.storage) {
           state.storage = startRes.data.storage;
           updateHeader();
-          renderQueue();
+          updateAllRows();
         }
         showStorageChanged(startRes.data.error || 'Your storage destination changed.');
         return;
@@ -522,6 +590,12 @@
       if (!startRes.res.ok || !startRes.data) {
         showError((startRes.data && startRes.data.error) || 'Could not start batch upload.');
         return;
+      }
+
+      if (startRes.data.storage) {
+        state.storage = startRes.data.storage;
+        updateHeader();
+        updateAllRows();
       }
 
       const runId = startRes.data.runId;
@@ -542,13 +616,13 @@
               : `${formatSize(item.file.size)}, over the ${formatSize(state.storage.sizeLimit)} limit`;
           runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
           processed += 1;
-          renderQueue();
+          updateRow(item);
           updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
           continue;
         }
 
         item.status = 'uploading';
-        renderQueue();
+        updateRow(item);
         updateProgress(processed + 1, toUpload.length, runStats.stored, runStats.batches);
 
         const headers = {
@@ -574,7 +648,7 @@
           item.statusDetail = 'Network error uploading this file';
           runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
           processed += 1;
-          renderQueue();
+          updateRow(item);
           updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
           continue;
         }
@@ -589,16 +663,28 @@
             state.storage = fileRes.data.storage;
             updateHeader();
           }
-          renderQueue();
+          updateAllRows();
           showStorageChanged(fileRes.data.error || 'Your storage destination changed during upload.');
           return;
+        }
+        if (fileRes.data && fileRes.data.code === 'BATCH_FLUSH_FAILED') {
+          const reason = fileRes.data.error || `Failed to save batch (${fileRes.res.status})`;
+          reconcileFailedIds(fileRes.data.failedIds, reason, runStats, item);
+          showError(reason);
+          processed += 1;
+          updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
+          if (fileRes.res.status === 403) {
+            stoppedEarly = true;
+            break;
+          }
+          continue;
         }
         if (!fileRes.res.ok || !fileRes.data) {
           item.status = 'skipped';
           item.statusDetail = (fileRes.data && fileRes.data.error) || `Upload failed (${fileRes.res.status})`;
           runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
           processed += 1;
-          renderQueue();
+          updateRow(item);
           updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
           continue;
         }
@@ -608,9 +694,12 @@
           item.status = 'skipped';
           item.statusDetail = result.reason || 'Rejected';
           runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
+          updateRow(item);
         } else {
           item.serverId = result.id;
+          itemByServerId.set(result.id, item);
           item.status = result.status === 'stored' ? 'stored' : 'cleaned';
+          updateRow(item);
           if (Array.isArray(result.flushedBatches)) {
             for (const batch of result.flushedBatches) {
               applyFlushedBatch(batch, runStats);
@@ -619,7 +708,6 @@
         }
 
         processed += 1;
-        renderQueue();
         updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
       }
 
@@ -642,14 +730,26 @@
           state.storage = flushRes.data.storage;
           updateHeader();
         }
-        renderQueue();
+        updateAllRows();
         showStorageChanged(flushRes.data.error || 'Your storage destination changed before saving the final batch.');
+        return;
+      }
+      if (flushRes.data && flushRes.data.code === 'BATCH_FLUSH_FAILED') {
+        const reason = flushRes.data.error || 'Failed to save the final batch.';
+        reconcileFailedIds(flushRes.data.failedIds, reason, runStats);
+        resetUnstoredToQueued();
+        showError(reason);
+        if (runStats.stored > 0 || runStats.rejected.length > 0) {
+          renderSummary(runStats, stoppedEarly);
+        }
         return;
       }
       if (!flushRes.res.ok || !flushRes.data) {
         resetUnstoredToQueued();
-        renderQueue();
         showError((flushRes.data && flushRes.data.error) || 'Failed to save the final batch.');
+        if (runStats.stored > 0 || runStats.rejected.length > 0) {
+          renderSummary(runStats, stoppedEarly);
+        }
         return;
       }
 
@@ -657,7 +757,6 @@
         applyFlushedBatch(flushRes.data.flushedBatch, runStats);
       }
 
-      renderQueue();
       renderSummary(runStats, stoppedEarly);
     } catch (err) {
       resetUnstoredToQueued();
@@ -665,23 +764,39 @@
     } finally {
       uploading = false;
       els.progressBar.classList.add('hidden');
-      renderQueue();
+      updateAllRows();
       updateControls();
     }
   }
 
   async function closeLink() {
     if (!state || uploading || sessionGone) return;
+    clearError();
+    els.closeLinkBtn.disabled = true;
+    els.summaryCloseBtn.disabled = true;
     try {
-      await fetch('/batch/close', {
+      const { res, data } = await apiJson('/batch/close', {
         method: 'POST',
         headers: { 'X-CSRF-Token': state.csrfToken },
       });
+      if (res.ok || res.status === 401) {
+        clearQueue();
+        showExpired(
+          res.status === 401
+            ? 'This private upload link has expired or been closed. Run /batch-upload in Discord for a fresh link.'
+            : 'This batch upload link has been closed. Run /batch-upload in Discord if you need another.',
+        );
+        return;
+      }
+      showError((data && data.error) || `Could not close link (${res.status}). Please try again.`);
     } catch {
-      // Ignore network errors when closing.
+      showError('Network error while closing link. Please try again.');
+    } finally {
+      if (!sessionGone) {
+        els.summaryCloseBtn.disabled = false;
+        updateControls();
+      }
     }
-    clearQueue();
-    showExpired('This batch upload link has been closed. Run /batch-upload in Discord if you need another.');
   }
 
   // Event bindings

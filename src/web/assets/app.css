@@ -155,6 +155,7 @@ code {
   border: 1px solid transparent;
   font-size: 0.94rem;
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
   color: var(--text);
   background: var(--input);

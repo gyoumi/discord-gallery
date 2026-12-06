@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_UPLOAD_BYTES, describePlace, placeKey, shortPlace, type Place } from '../../src/bot/views/storage.js';
+import { Denied } from '../../src/core/errors.js';
 import { defaultName } from '../../src/core/names.js';
 import type { GalleryAccess } from '../../src/core/permissions.js';
 import { serial } from '../../src/core/serial.js';
@@ -87,10 +88,12 @@ describe('batch web server', () => {
     publicUrl = 'http://batch.test',
     now = () => Date.now(),
     dest = DM_DEST,
+    depsOverrides = {},
   }: {
     publicUrl?: string;
     now?: () => number;
     dest?: Destination;
+    depsOverrides?: Partial<BatchDeps>;
   } = {}) {
     let currentDest = dest;
     const storedCalls: StoredCall[] = [];
@@ -122,6 +125,7 @@ describe('batch web server', () => {
       refreshAvatar: vi.fn(async () => {}),
       queue: serial(),
       tempBaseDir,
+      ...depsOverrides,
     };
 
     const { server, close } = createBatchWebServer({ publicUrl, sessions, deps });
@@ -151,20 +155,38 @@ describe('batch web server', () => {
     assertSecurityHeaders(res, 'GET /health');
   });
 
-  it('exchanges /u/:token for a scoped HttpOnly SameSite=Strict cookie (Secure only on https) and rejects unknown or expired tokens with 410', async () => {
+  it('exchanges /u/:token via a 200 same-origin landing page with a scoped HttpOnly SameSite=Strict cookie (Secure only on https), serves /batch/landing.js, and rejects unknown or expired tokens with 410', async () => {
     let clock = 10_000;
     const httpSrv = await startServer({ publicUrl: 'http://batch.test', now: () => clock });
     const httpSession = httpSrv.sessions.create({ userId: 'u1', displayName: 'Olive' });
 
     const okHttp = await fetch(`${httpSrv.baseUrl}/u/${httpSession.token}`, { redirect: 'manual' });
-    expect(okHttp.status, 'HTTP /u/:token redirects with 303').toBe(303);
-    expect(okHttp.headers.get('location'), 'HTTP /u/:token Location header').toBe('/batch');
+    expect(okHttp.status, 'HTTP GET /u/:token returns 200 landing HTML (not 303 redirect)').toBe(200);
+    expect(okHttp.headers.get('content-type') ?? '', 'HTTP GET /u/:token Content-Type is text/html').toContain('text/html');
+    assertSecurityHeaders(okHttp, 'HTTP GET /u/:token');
     const httpCookie = setCookieHeaders(okHttp).find((c) => c.startsWith(`${SESSION_COOKIE}=`)) ?? '';
     expect(httpCookie, 'HTTP Set-Cookie carries cookieSecret').toContain(`${SESSION_COOKIE}=${httpSession.cookieSecret}`);
     expect(httpCookie, 'HTTP Set-Cookie sets HttpOnly').toMatch(/;\s*HttpOnly\b/i);
     expect(httpCookie, 'HTTP Set-Cookie sets SameSite=Strict').toMatch(/;\s*SameSite=Strict\b/i);
     expect(httpCookie, 'HTTP Set-Cookie scopes Path=/batch').toMatch(/;\s*Path=\/batch\b/i);
+    expect(httpCookie, 'HTTP Set-Cookie sets Max-Age=7200').toMatch(/;\s*Max-Age=7200\b/i);
     expect(httpCookie, 'HTTP Set-Cookie omits Secure when publicUrl is http').not.toMatch(/;\s*Secure\b/i);
+    const httpHtml = await okHttp.text();
+    expect(httpHtml, 'HTTP /u/:token landing HTML references /batch/landing.js').toContain('/batch/landing.js');
+    expect(httpHtml, 'HTTP /u/:token landing HTML contains fallback <a href="/batch"> link').toMatch(
+      /<a\b[^>]*href=["']\/batch["'][^>]*>/i,
+    );
+
+    const landingJs = await fetch(`${httpSrv.baseUrl}/batch/landing.js`);
+    expect(landingJs.status, 'GET /batch/landing.js returns 200').toBe(200);
+    expect(landingJs.headers.get('content-type') ?? '', 'GET /batch/landing.js Content-Type is application/javascript').toContain(
+      'application/javascript',
+    );
+    assertSecurityHeaders(landingJs, 'GET /batch/landing.js');
+    const landingBody = await landingJs.text();
+    expect(landingBody, 'GET /batch/landing.js navigates to /batch').toMatch(
+      /location\.(?:replace|assign|href)\s*(?:\(|=)\s*['"]\/batch['"]/,
+    );
 
     const unknown = await fetch(`${httpSrv.baseUrl}/u/${'a'.repeat(43)}`, { redirect: 'manual' });
     expect(unknown.status, 'unknown token returns 410').toBe(410);
@@ -176,12 +198,20 @@ describe('batch web server', () => {
     const httpsSrv = await startServer({ publicUrl: 'https://gallery.example.com' });
     const httpsSession = httpsSrv.sessions.create({ userId: 'u2', displayName: 'Max' });
     const okHttps = await fetch(`${httpsSrv.baseUrl}/u/${httpsSession.token}`, { redirect: 'manual' });
-    expect(okHttps.status, 'HTTPS /u/:token redirects with 303').toBe(303);
+    expect(okHttps.status, 'HTTPS GET /u/:token returns 200 landing HTML (not 303 redirect)').toBe(200);
+    expect(okHttps.headers.get('content-type') ?? '', 'HTTPS GET /u/:token Content-Type is text/html').toContain('text/html');
+    assertSecurityHeaders(okHttps, 'HTTPS GET /u/:token');
     const httpsCookie = setCookieHeaders(okHttps).find((c) => c.startsWith(`${SESSION_COOKIE}=`)) ?? '';
     expect(httpsCookie, 'HTTPS Set-Cookie includes Secure when publicUrl is https').toMatch(/;\s*Secure\b/i);
     expect(httpsCookie, 'HTTPS Set-Cookie sets HttpOnly').toMatch(/;\s*HttpOnly\b/i);
     expect(httpsCookie, 'HTTPS Set-Cookie sets SameSite=Strict').toMatch(/;\s*SameSite=Strict\b/i);
     expect(httpsCookie, 'HTTPS Set-Cookie scopes Path=/batch').toMatch(/;\s*Path=\/batch\b/i);
+    expect(httpsCookie, 'HTTPS Set-Cookie sets Max-Age=7200').toMatch(/;\s*Max-Age=7200\b/i);
+    const httpsHtml = await okHttps.text();
+    expect(httpsHtml, 'HTTPS /u/:token landing HTML references /batch/landing.js').toContain('/batch/landing.js');
+    expect(httpsHtml, 'HTTPS /u/:token landing HTML contains fallback <a href="/batch"> link').toMatch(
+      /<a\b[^>]*href=["']\/batch["'][^>]*>/i,
+    );
   });
 
   it('guards /batch with session cookie, serves HTML referencing app.css and app.js, and serves those assets', async () => {
@@ -296,9 +326,10 @@ describe('batch web server', () => {
     const { baseUrl, origin, sessions, storedCalls } = await startServer();
     const session = sessions.create({ userId: 'u1', displayName: 'Olive', preselect: 'G1' });
 
-    // 1. Exchange link token for session cookie.
+    // 1. Exchange link token for session cookie via same-origin landing page.
     const exchange = await fetch(`${baseUrl}/u/${session.token}`, { redirect: 'manual' });
-    expect(exchange.status, 'token exchange redirects').toBe(303);
+    expect(exchange.status, 'token exchange returns 200 landing HTML').toBe(200);
+    expect(exchange.headers.get('content-type') ?? '', 'token exchange Content-Type is text/html').toContain('text/html');
     const cookie = extractCookiePair(exchange, SESSION_COOKIE);
 
     // 2. Fetch state to obtain CSRF token and current storagePlaceKey.
@@ -416,5 +447,138 @@ describe('batch web server', () => {
         sizeLimit: DM_DEST.sizeLimit,
       },
     });
+  });
+
+  it('returns 403 or 502 with BATCH_FLUSH_FAILED JSON payload when storeBatch fails during POST /batch/flush', async () => {
+    let storeMode: 'ok' | 'denied' | 'generic' = 'denied';
+    let msgSeq = 0;
+
+    const { baseUrl, origin, sessions } = await startServer({
+      depsOverrides: {
+        maxFilesPerMessage: 2,
+        storeBatch: vi.fn(async (input: StoredCall) => {
+          if (storeMode === 'denied') throw new Denied('Missing permissions');
+          if (storeMode === 'generic') throw new Error('Discord upstream 500');
+          msgSeq += 1;
+          return {
+            messageId: `msg-${msgSeq}`,
+            images: input.ready.map((r) => ({
+              name: r.name ?? defaultName(r.source.name, r.prepared.meta.takenAt),
+              url: `https://cdn.example/${r.id}.${r.prepared.ext}`,
+              mime: r.prepared.mime,
+            })),
+            galleries: input.accesses.map((a) => a.gallery.name),
+            differs: [],
+            skipped: [],
+          };
+        }),
+      },
+    });
+
+    const session = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const authHeaders = {
+      Cookie: `${SESSION_COOKIE}=${session.cookieSecret}`,
+      Origin: origin,
+      'X-CSRF-Token': session.csrfToken,
+    };
+
+    // Case 1: storeBatch throws Denied -> 403 with BATCH_FLUSH_FAILED, failedIds, savedCount=0.
+    const start1 = await fetch(`${baseUrl}/batch/start`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) }),
+    });
+    expect(start1.status, 'start run #1 succeeds').toBe(200);
+    const { runId: runId1 } = (await start1.json()) as { runId: string };
+
+    const up1 = await fetch(`${baseUrl}/batch/file`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'X-Run-Id': runId1, 'X-Filename': 'one.jpg', 'Content-Type': 'image/jpeg' },
+      body: new Uint8Array(jpegBytes),
+    });
+    expect(up1.status, 'upload file #1 staged').toBe(200);
+    const staged1 = (await up1.json()) as { id: string };
+
+    const flushDenied = await fetch(`${baseUrl}/batch/flush`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId: runId1 }),
+    });
+    expect(flushDenied.status, 'POST /batch/flush returns 403 when storeBatch throws Denied').toBe(403);
+    assertSecurityHeaders(flushDenied, 'POST /batch/flush 403 BATCH_FLUSH_FAILED');
+    const deniedBody = (await flushDenied.json()) as Record<string, unknown>;
+    expect(deniedBody, '403 BATCH_FLUSH_FAILED JSON payload').toEqual({
+      code: 'BATCH_FLUSH_FAILED',
+      error: 'Missing permissions',
+      failedIds: [staged1.id],
+      savedCount: 0,
+    });
+
+    // Case 2: batch 1 (2 files) succeeds, then generic error on flush of file 3 -> 502 with savedCount=2.
+    storeMode = 'ok';
+    const start2 = await fetch(`${baseUrl}/batch/start`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) }),
+    });
+    expect(start2.status, 'start run #2 succeeds').toBe(200);
+    const { runId: runId2 } = (await start2.json()) as { runId: string };
+
+    const thirdBytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 20, g: 180, b: 80 } } })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+
+    expect(
+      (
+        await fetch(`${baseUrl}/batch/file`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'X-Run-Id': runId2, 'X-Filename': 'b1-1.jpg', 'Content-Type': 'image/jpeg' },
+          body: new Uint8Array(jpegBytes),
+        })
+      ).status,
+      'run #2 file 1 staged',
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${baseUrl}/batch/file`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'X-Run-Id': runId2, 'X-Filename': 'b1-2.png', 'Content-Type': 'image/png' },
+          body: new Uint8Array(pngBytes),
+        })
+      ).status,
+      'run #2 file 2 triggers successful batch 1 auto-flush',
+    ).toBe(200);
+
+    const up3 = await fetch(`${baseUrl}/batch/file`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'X-Run-Id': runId2, 'X-Filename': 'b2-1.jpg', 'Content-Type': 'image/jpeg' },
+      body: new Uint8Array(thirdBytes),
+    });
+    expect(up3.status, 'run #2 file 3 staged').toBe(200);
+    const staged3 = (await up3.json()) as { id: string };
+
+    storeMode = 'generic';
+    const flushGeneric = await fetch(`${baseUrl}/batch/flush`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId: runId2 }),
+    });
+    expect(flushGeneric.status, 'POST /batch/flush returns 502 when storeBatch throws generic Error').toBe(502);
+    assertSecurityHeaders(flushGeneric, 'POST /batch/flush 502 BATCH_FLUSH_FAILED');
+    const genericBody = (await flushGeneric.json()) as {
+      code?: unknown;
+      error?: unknown;
+      failedIds?: unknown;
+      savedCount?: unknown;
+    };
+    expect(genericBody, '502 BATCH_FLUSH_FAILED JSON payload carries code, failedIds, and savedCount=2').toMatchObject({
+      code: 'BATCH_FLUSH_FAILED',
+      failedIds: [staged3.id],
+      savedCount: 2,
+    });
+    expect(
+      typeof genericBody.error === 'string' && genericBody.error.length > 0,
+      '502 BATCH_FLUSH_FAILED payload includes a non-empty error string',
+    ).toBe(true);
   });
 });
