@@ -504,7 +504,7 @@ export async function startBatchRun(
       savedCount: 0,
     };
     session.activeRun = run;
-    session.lastFinalFlush = null;
+    // lastFinalFlush is keyed by runId, so it is kept: a retried final flush for the previous run still gets its result.
     return { runId, destination: dest };
   });
 }
@@ -626,6 +626,7 @@ export async function processBatchFile(
     const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
     const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
     const flushedBatches: FlushedBatch[] = [];
+    let preFlushed = false;
 
     if (run.staged.length > 0 && (run.staged.length >= maxFiles || run.stagedBytes + staged.size > maxBytes)) {
       try {
@@ -634,6 +635,7 @@ export async function processBatchFile(
         await rm(staged.tempPath, { force: true }).catch(() => {});
         throw err;
       }
+      preFlushed = true;
       // The pre-flush refreshed run.sizeLimit; the pending file may no longer fit.
       if (staged.size > run.sizeLimit) {
         await rm(staged.tempPath, { force: true }).catch(() => {});
@@ -651,8 +653,9 @@ export async function processBatchFile(
     run.acceptedSeq += 1;
     run.seenHashes.set(staged.sha256, run.acceptedSeq);
 
+    // At most one flush per request: after a pre-flush the pending file stays staged for the next request or the final flush.
     let storedNow = false;
-    if (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes) {
+    if (!preFlushed && (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes)) {
       flushedBatches.push(await flushStaged(session, deps, run));
       storedNow = true;
     }

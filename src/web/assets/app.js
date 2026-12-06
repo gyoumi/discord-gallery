@@ -536,8 +536,9 @@
 
   const FLUSH_RETRY_DELAYS_MS = [1000, 2000, 4000];
 
-  // Retries the final flush on network errors and 5xx responses other than BATCH_FLUSH_FAILED. The server keeps the
-  // run's saved result, so a retry after a lost response returns it instead of saving twice.
+  // Retries the final flush on network errors, unreadable 2xx bodies (a truncated response), and 5xx responses other
+  // than BATCH_FLUSH_FAILED. The server keeps the run's saved result, so a retry after a lost response returns it
+  // instead of saving twice.
   async function postFinalFlush(runId) {
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -549,7 +550,8 @@
           },
           body: JSON.stringify({ runId }),
         });
-        const retryable = out.res.status >= 500 && !(out.data && out.data.code === 'BATCH_FLUSH_FAILED');
+        const retryable =
+          (out.res.ok && !out.data) || (out.res.status >= 500 && !(out.data && out.data.code === 'BATCH_FLUSH_FAILED'));
         if (!retryable || attempt >= FLUSH_RETRY_DELAYS_MS.length) return out;
       } catch (err) {
         if (attempt >= FLUSH_RETRY_DELAYS_MS.length) throw err;
@@ -572,6 +574,20 @@
         ...(replaceRunId ? { replaceRunId } : {}),
       }),
     });
+  }
+
+  function isRunTakenOver(out) {
+    return out.res.status === 409 && !!out.data && out.data.code === 'INVALID_RUN';
+  }
+
+  // Another tab started a new run, which ended this one. Files saved so far stay saved; the rest go back in the queue.
+  function handleRunTakenOver(runStats) {
+    resetUnstoredToQueued();
+    lastRunId = null;
+    showError("This upload was stopped because it was started again from another tab. Files that weren't saved are back in the queue.");
+    if (runStats.stored > 0 || runStats.rejected.length > 0) {
+      renderSummary(runStats, true);
+    }
   }
 
   async function runUpload() {
@@ -706,6 +722,10 @@
           showStorageChanged(fileRes.data.error || 'Your storage destination changed during upload.');
           return;
         }
+        if (isRunTakenOver(fileRes)) {
+          handleRunTakenOver(runStats);
+          return;
+        }
         if (fileRes.data && fileRes.data.code === 'BATCH_FLUSH_FAILED') {
           const reason = fileRes.data.error || `Failed to save batch (${fileRes.res.status})`;
           reconcileFailedIds(fileRes.data.failedIds, reason, runStats, item);
@@ -765,6 +785,10 @@
         }
         updateAllRows();
         showStorageChanged(flushRes.data.error || 'Your storage destination changed before saving the final batch.');
+        return;
+      }
+      if (isRunTakenOver(flushRes)) {
+        handleRunTakenOver(runStats);
         return;
       }
       if (flushRes.data && flushRes.data.code === 'BATCH_FLUSH_FAILED') {

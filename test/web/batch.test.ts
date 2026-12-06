@@ -1056,6 +1056,30 @@ describe('batch upload pipeline', () => {
     );
   });
 
+  it("keeps run A's saved final-flush result after run B starts, so a retried flush for run A still returns it without storing again", async () => {
+    const { deps, storedCalls } = makeDeps();
+    const input = { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) };
+    const { runId: runA } = await startBatchRun(session, deps, input);
+    await processBatchFile(session, deps, { runId: runA, filename: 'a.jpg', stream: toStream(distinctPhotos[1]!) });
+
+    const firstA = await flushBatchRun(session, deps, runA);
+    expect(firstA.flushedBatch, "run A's final flush stores its staged batch").not.toBeNull();
+    expect(storedCalls, 'storeBatch called once for run A').toHaveLength(1);
+
+    const { runId: runB } = await startBatchRun(session, deps, input);
+    expect(runB, 'run B gets a new runId').not.toBe(runA);
+
+    const retriedA = await flushBatchRun(session, deps, runA).then(
+      (value) => value,
+      (err: unknown) => expect.unreachable(`retrying run A's final flush after run B started must not throw (got ${String(err)})`),
+    );
+    expect(retriedA, "retried run A flush returns run A's saved { flushedBatch, totals }").toEqual(firstA);
+    expect(deps.storeBatch, 'retried run A flush does not call storeBatch again').toHaveBeenCalledTimes(1);
+    expect(session.activeRun?.runId, 'run B stays active after the run A retry').toBe(runB);
+
+    await flushBatchRun(session, deps, runB);
+  });
+
   it('rejects startBatchRun with ActiveRunConflictError while another run is active unless replaceRunId names it', async () => {
     const { deps } = makeDeps();
     const input = { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) };

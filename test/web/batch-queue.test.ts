@@ -11,7 +11,7 @@ import type { GalleryAccess } from '../../src/core/permissions.js';
 import { serial } from '../../src/core/serial.js';
 import type { Storage } from '../../src/core/storage.js';
 import { prepareMedia, type PreparedImage } from '../../src/media/prepare.js';
-import { flushBatchRun, processBatchFile, startBatchRun, WEB_FLUSH_BYTES, type BatchDeps } from '../../src/web/batch.js';
+import { flushBatchRun, processBatchFile, startBatchRun, type ActiveBatchRun, type BatchDeps } from '../../src/web/batch.js';
 import { createSessionStore, type BatchSession } from '../../src/web/sessions.js';
 
 vi.mock('../../src/media/prepare.js', async (importOriginal) => {
@@ -164,10 +164,6 @@ describe('batch upload receiving and byte thresholds', () => {
     };
   }
 
-  it('exports WEB_FLUSH_BYTES as 100 MiB', () => {
-    expect(WEB_FLUSH_BYTES, 'web flush byte threshold').toBe(100 * MiB);
-  });
-
   it('defaults the flush byte threshold to 100 MiB (not 250 MiB) when deps.maxUploadBytes is omitted', { timeout: 30_000 }, async () => {
     const bigLimit: Destination = { ...CHANNEL_DEST, sizeLimit: 500 * MiB };
     const { deps, storedCalls, setDestination } = makeDeps();
@@ -246,6 +242,42 @@ describe('batch upload receiving and byte thresholds', () => {
     const final = await flushBatchRun(session, deps, runId);
     expect(final.flushedBatch, 'nothing left to flush at the end of the run').toBeNull();
     expect(storedCalls, 'the over-limit file is never stored').toHaveLength(1);
+  });
+
+  it('does not flush a second time in the same request after a pre-flush, even when the pending file alone reaches maxUploadBytes', async () => {
+    // 1 MiB + 4 MiB crosses the 4 MiB threshold (pre-flush), and the 4 MiB pending file alone also reaches it.
+    const { deps, storedCalls } = makeDeps({ maxUploadBytes: 4 * MiB });
+
+    const sizes = [1 * MiB, 4 * MiB];
+    let seq = 0;
+    vi.mocked(prepareMedia).mockImplementation(async () => {
+      const size = sizes[seq]!;
+      seq += 1;
+      return fakePrepared(size, `file-${seq}`);
+    });
+
+    const { runId } = await startBatchRun(session, deps, {
+      galleryIds: [],
+      caption: '',
+      storagePlaceKey: placeKey(DM_DEST.place),
+    });
+
+    const small = await processBatchFile(session, deps, { runId, filename: 'small.jpg', stream: toStream(Buffer.from('a')) });
+    expect(small.status, '1 MiB file staged under the 4 MiB threshold').toBe('staged');
+    expect(storedCalls, 'nothing stored after the first file').toHaveLength(0);
+
+    const pending = await processBatchFile(session, deps, { runId, filename: 'pending.mov', stream: toStream(Buffer.from('b')) });
+    expect(pending.status, 'pending file stays staged after the pre-flush').toBe('staged');
+    if (pending.status !== 'rejected') {
+      expect(pending.flushedBatches, 'exactly one batch flushed in this request (the pre-flush)').toHaveLength(1);
+      expect((session.activeRun as ActiveBatchRun | null)?.staged.map((s) => s.id), 'run.staged holds only the pending file').toEqual([pending.id]);
+    }
+    expect(storedCalls, 'storeBatch called once for this request').toHaveLength(1);
+    expect(storedCalls[0]!.ready.map((r) => r.source.name), 'the one stored batch is the pre-flushed small file').toEqual(['small.jpg']);
+
+    const final = await flushBatchRun(session, deps, runId);
+    expect(final.flushedBatch?.images, 'final flush stores the still-staged pending file').toHaveLength(1);
+    expect(storedCalls[1]!.ready.map((r) => r.source.name), 'final batch holds the pending file').toEqual(['pending.mov']);
   });
 
   it('receives the whole body before entering deps.queue, prepares and stores only inside it, and leaves no received temp files', async () => {
