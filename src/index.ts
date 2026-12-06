@@ -1,10 +1,13 @@
 import { Client, Events, GatewayIntentBits, Options, Partials } from 'discord.js';
+import { batchSessions, createBotBatchDeps } from './bot/batch.js';
 import { startJobWorker } from './bot/deletes.js';
 import { watchStorage } from './bot/integrity.js';
 import { handleInteraction } from './bot/router.js';
 import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
 import { sql } from './db/client.js';
+import { createBatchWebServer } from './web/server.js';
+import { cleanupStaleTempDirs } from './web/sessions.js';
 
 // Messages aren't cached (storage channels can be busy server channels); the partials let their update events through.
 const client = new Client({
@@ -16,6 +19,9 @@ const client = new Client({
 });
 
 let stopJobs = () => {};
+let closeWebServer: () => Promise<void> = async () => {};
+let sweepTimer: ReturnType<typeof setInterval> | null = null;
+
 client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   stopJobs = startJobWorker(c.rest);
@@ -26,8 +32,35 @@ client.on(Events.MessageUpdate, (_, message) => {
   onStorageMessageUpdate(message).catch((error) => console.error('Scan flag update failed', message.id, error));
 });
 
+const publicUrl = config.publicUrl();
+if (publicUrl) {
+  await cleanupStaleTempDirs();
+  const web = createBatchWebServer({
+    publicUrl,
+    sessions: batchSessions,
+    deps: createBotBatchDeps(client),
+  });
+  closeWebServer = web.close;
+  const port = config.port();
+  await new Promise<void>((resolve, reject) => {
+    web.server.once('error', reject);
+    web.server.listen(port, '0.0.0.0', () => {
+      web.server.off('error', reject);
+      resolve();
+    });
+  });
+  console.log(`Batch upload web server listening on 0.0.0.0:${port} (${publicUrl})`);
+  sweepTimer = setInterval(() => {
+    void batchSessions.sweep();
+  }, 60_000);
+  sweepTimer.unref();
+}
+
 async function shutdown() {
   stopJobs();
+  if (sweepTimer) clearInterval(sweepTimer);
+  await closeWebServer();
+  await batchSessions.closeAll();
   await client.destroy();
   await sql.end();
   process.exit(0);

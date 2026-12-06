@@ -1,5 +1,6 @@
 import { createGallery, listGalleries, requireAccess } from '../core/galleries.js';
 import { add, addComponents, addModals } from './add.js';
+import { batchUpload } from './batch.js';
 import { can } from '../core/permissions.js';
 import { db, sql } from '../db/client.js';
 import { browseComponents, browseModals, renderGallery } from './browse.js';
@@ -42,7 +43,7 @@ const galleries: Command = {
   },
 };
 
-export const commands: Command[] = [ping, help, create, galleries, upload, image, add, storage, ...sharingCommands];
+export const commands: Command[] = [ping, help, create, galleries, upload, batchUpload, image, add, storage, ...sharingCommands];
 export const messageCommands: MessageCommand[] = [saveToGallery];
 
 const openGallery: ComponentHandler = {

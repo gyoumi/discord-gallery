@@ -19,6 +19,8 @@ export const ids = {
 };
 
 export const NAMES_PER_FORM = 5;
+/** Discord's limit on files in one message. */
+export const MAX_FILES_PER_MESSAGE = 10;
 
 /** Plain-text label for selects and form fields, which don't render markdown. */
 const label = (s: string, max = 100) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
@@ -40,7 +42,7 @@ export function uploadForm(
       {
         type: ComponentType.Label,
         label: 'Photos and videos',
-        description: 'Up to 10. Original quality; private metadata like location is removed.',
+        description: 'Up to 10 (use /batch-upload for more). Original quality; private metadata is removed.',
         component: { type: ComponentType.FileUpload, custom_id: ids.files, min_values: 1, max_values: 10, file_types: ['image', 'video'] },
       },
       ...galleriesField(targets, preselect),

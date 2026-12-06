@@ -1,0 +1,236 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deny } from '../core/errors.js';
+import { serial } from '../core/serial.js';
+
+export const SESSION_IDLE_MS = 30 * 60_000;
+export const SESSION_MAX_MS = 2 * 60 * 60_000;
+export const MAX_SESSIONS_PER_USER = 3;
+export const MAX_TOTAL_SESSIONS = 100;
+export const TEMP_DIR_PREFIX = 'discord-gallery-batch-';
+
+const TOKEN_BYTES = 32;
+const TOKEN_LENGTH = 43; // 32 bytes in base64url without padding
+
+export type BatchTotals = {
+  uploaded: number;
+  rejected: number;
+  batches: number;
+};
+
+export type ActiveBatchRun = {
+  tempDir: string;
+  runId?: string;
+  storagePlaceKey?: string;
+  staged?: readonly unknown[];
+  stagedBytes?: number;
+  savedCount?: number;
+};
+
+export type BatchSession = {
+  id: string;
+  token: string;
+  cookieSecret: string;
+  csrfToken: string;
+  userId: string;
+  displayName: string;
+  preselect: string | null;
+  createdAt: number;
+  expiresAt: number;
+  hardExpiresAt: number;
+  closed: boolean;
+  activeRun: ActiveBatchRun | null;
+  totals: BatchTotals;
+  serial: ReturnType<typeof serial>;
+};
+
+export type SessionStoreOptions = {
+  now?: () => number;
+  idleMs?: number;
+  maxMs?: number;
+  maxPerUser?: number;
+  maxTotal?: number;
+  onCleanup?: (session: BatchSession) => void | Promise<void>;
+};
+
+export type BatchSessionStore = {
+  create(input: { userId: string; displayName: string; preselect?: string | null }): BatchSession;
+  getByToken(token: string): BatchSession | null;
+  getByCookie(cookieSecret: string): BatchSession | null;
+  verifyCsrf(session: BatchSession, token: string): boolean;
+  touch(session: BatchSession): void;
+  close(session: BatchSession): Promise<void>;
+  sweep(): Promise<number>;
+  closeAll(): Promise<void>;
+  size(): number;
+};
+
+const randomSecret = () => randomBytes(TOKEN_BYTES).toString('base64url');
+
+function timingSafeEquals(a: string, b: string): boolean {
+  if (a.length !== TOKEN_LENGTH || b.length !== TOKEN_LENGTH) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function createSessionStore(opts: SessionStoreOptions = {}): BatchSessionStore {
+  const now = opts.now ?? Date.now;
+  const idleMs = opts.idleMs ?? SESSION_IDLE_MS;
+  const maxMs = opts.maxMs ?? SESSION_MAX_MS;
+  const maxPerUser = opts.maxPerUser ?? MAX_SESSIONS_PER_USER;
+  const maxTotal = opts.maxTotal ?? MAX_TOTAL_SESSIONS;
+  const onCleanup = opts.onCleanup;
+
+  const byId = new Map<string, BatchSession>();
+
+  const isExpired = (session: BatchSession, ts = now()) => ts >= session.expiresAt || ts >= session.hardExpiresAt;
+
+  function detach(session: BatchSession): string | null {
+    if (session.closed) return null;
+    session.closed = true;
+    byId.delete(session.id);
+    const tempDir = session.activeRun?.tempDir ?? null;
+    session.activeRun = null;
+    return tempDir;
+  }
+
+  async function finishCleanup(session: BatchSession, tempDir: string | null): Promise<void> {
+    if (tempDir) {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (onCleanup) {
+      await onCleanup(session);
+    }
+  }
+
+  function evictSync(session: BatchSession): void {
+    const tempDir = detach(session);
+    if (tempDir) {
+      void rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (onCleanup) {
+      Promise.resolve(onCleanup(session)).catch(() => {});
+    }
+  }
+
+  function findBy(kind: 'token' | 'cookieSecret', value: string): BatchSession | null {
+    if (!value || value.length !== TOKEN_LENGTH) return null;
+    const needle = Buffer.from(value, 'utf8');
+    if (needle.length !== TOKEN_LENGTH) return null;
+    let matched: BatchSession | null = null;
+    for (const session of byId.values()) {
+      const candidate = Buffer.from(session[kind], 'utf8');
+      if (candidate.length === needle.length && timingSafeEqual(candidate, needle)) {
+        matched = session;
+      }
+    }
+    if (!matched || matched.closed || isExpired(matched)) return null;
+    return matched;
+  }
+
+  return {
+    create({ userId, displayName, preselect = null }) {
+      const ts = now();
+      for (const session of [...byId.values()]) {
+        if (isExpired(session, ts)) evictSync(session);
+      }
+
+      const userSessions = [...byId.values()]
+        .filter((s) => s.userId === userId)
+        .sort((a, b) => a.createdAt - b.createdAt);
+      while (userSessions.length >= maxPerUser) {
+        const oldest = userSessions.shift()!;
+        evictSync(oldest);
+      }
+
+      if (byId.size >= maxTotal) {
+        deny('Too many batch uploads are active right now. Try again in a moment.');
+      }
+
+      const session: BatchSession = {
+        id: randomUUID(),
+        token: randomSecret(),
+        cookieSecret: randomSecret(),
+        csrfToken: randomSecret(),
+        userId,
+        displayName,
+        preselect,
+        createdAt: ts,
+        expiresAt: ts + Math.min(idleMs, maxMs),
+        hardExpiresAt: ts + maxMs,
+        closed: false,
+        activeRun: null,
+        totals: { uploaded: 0, rejected: 0, batches: 0 },
+        serial: serial(),
+      };
+      byId.set(session.id, session);
+      return session;
+    },
+
+    getByToken(token) {
+      return findBy('token', token);
+    },
+
+    getByCookie(cookieSecret) {
+      return findBy('cookieSecret', cookieSecret);
+    },
+
+    verifyCsrf(session, token) {
+      if (!token) return false;
+      return timingSafeEquals(session.csrfToken, token);
+    },
+
+    touch(session) {
+      if (session.closed || isExpired(session)) return;
+      session.expiresAt = Math.min(session.hardExpiresAt, now() + idleMs);
+    },
+
+    async close(session) {
+      if (session.closed) return;
+      const tempDir = detach(session);
+      await finishCleanup(session, tempDir);
+    },
+
+    async sweep() {
+      const ts = now();
+      const expired = [...byId.values()].filter((s) => isExpired(s, ts));
+      for (const session of expired) {
+        const tempDir = detach(session);
+        await finishCleanup(session, tempDir);
+      }
+      return expired.length;
+    },
+
+    async closeAll() {
+      const active = [...byId.values()];
+      for (const session of active) {
+        const tempDir = detach(session);
+        await finishCleanup(session, tempDir);
+      }
+    },
+
+    size() {
+      return byId.size;
+    },
+  };
+}
+
+export async function cleanupStaleTempDirs(baseDir = tmpdir()): Promise<number> {
+  let entries;
+  try {
+    entries = await readdir(baseDir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(TEMP_DIR_PREFIX)) continue;
+    await rm(join(baseDir, entry.name), { recursive: true, force: true });
+    removed += 1;
+  }
+  return removed;
+}

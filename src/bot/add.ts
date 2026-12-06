@@ -5,6 +5,7 @@ import { requireAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { uploadTargets } from '../core/uploads.js';
 import { db } from '../db/client.js';
+import { openBatchUpload } from './batch.js';
 import { command, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { renderEntry } from './image.js';
 import { pickOption, ULID } from './pick.js';
@@ -50,6 +51,16 @@ const uploadNew: ComponentHandler = {
     if (!galleryId || !interaction.isButton()) return;
     await addTarget(interaction.user.id, galleryId);
     await openUploadForm(interaction, galleryId);
+  },
+};
+
+const batchUpload: ComponentHandler = {
+  prefix: 'ab',
+  defer: 'reply',
+  async run(interaction, [galleryId]) {
+    if (!galleryId || !interaction.isButton()) return;
+    await addTarget(interaction.user.id, galleryId);
+    await openBatchUpload(interaction, galleryId);
   },
 };
 
@@ -141,5 +152,5 @@ const addImageTo: ComponentHandler = {
   },
 };
 
-export const addComponents: ComponentHandler[] = [uploadNew, showPicker, addPicked, openAddNaming, addImageTo];
+export const addComponents: ComponentHandler[] = [uploadNew, batchUpload, showPicker, addPicked, openAddNaming, addImageTo];
 export const addModals: ModalHandler[] = [submitAddNaming];

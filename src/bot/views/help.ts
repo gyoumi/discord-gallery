@@ -38,10 +38,11 @@ export const HELP_TOPICS = {
     body: [
       '## Uploading photos and videos',
       '- `/upload` opens a form: choose up to 10 photos or videos, the galleries to add them to, and an optional caption. Every upload also goes into **My uploads**.',
+      '- `/batch-upload` gives you a private link to upload more than 10 photos or videos in one selection. Pick galleries, add a caption, and optionally name files before uploading; they are cleaned and saved in batches automatically.',
       '- Photos can be JPEG, PNG, WebP, GIF, HEIC, or AVIF, and videos MP4, MOV, or WebM. Both keep their original quality; private details like location are removed.',
       '- After uploading, you can rename them with the **Name** buttons, or leave them with their suggested names.',
       '- The form shows the file size limit for where your photos are stored. A video over the limit isn\'t uploaded. Boosted servers allow bigger files (see **Where photos are stored**).',
-      '- `/add` adds photos you\'ve already uploaded to a gallery, or starts a new upload for that gallery.',
+      '- `/add` adds photos you\'ve already uploaded to a gallery, or starts a new upload or batch upload for that gallery.',
       '- The bot handles one upload at a time, so yours may wait a moment while someone else\'s finishes.',
       MORE,
     ],

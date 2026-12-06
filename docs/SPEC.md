@@ -14,6 +14,7 @@ Status: Phase 1 done and deployed, 20 Nov 2026. UI mockups: [gallery-mockups.htm
 
 - TypeScript on Node 22+ (Node 24 LTS in production), **discord.js 14.28** (stable; v15 is dev-only), `sharp` for image work, vitest for tests.
 - Postgres via Drizzle (postgres.js driver, drizzle-kit migrations) for data and the job queue. Local development runs Postgres 17 in docker compose. Production uses Supabase so data survives moving the bot between hosts; the bot runs on Fly.io from the Dockerfile ([DEPLOY.md](DEPLOY.md)). The bot is one long-lived process, so it connects through Supabase's session pooler (port 5432) with prepared statements on; the client turns them off automatically if pointed at the transaction pooler (port 6543).
+- Optional built-in Node `http` server (no extra framework), started when `PUBLIC_URL` is set, serving the batch-upload web frontend (`/batch-upload`). In production it runs on port 8080 behind Fly `[http_service]` with `auto_stop_machines = "off"` so the bot stays running.
 - An in-process cache for signed URLs is enough at friends scale; swap in Redis when sharding.
 - The development Mac's corporate proxy blocks downloads of stored channel attachments from `cdn.discordapp.com`. The Discord API and interaction uploads (`ephemeral-attachments`) work, so every Phase 1 step can be developed and tried here; images are viewed in the Discord client, not on the Mac. Only the byte-identical check needs another network, and production hosting goes elsewhere.
 - Private repo [gyoumi/discord-gallery](https://github.com/gyoumi/discord-gallery) (name can change later). PhotoGallery is the production Discord app, run on Fly; development uses a separate PhotoGallery-dev app, run on the development Mac.
@@ -130,7 +131,7 @@ Creates a shared gallery and makes you its owner.
 Lists pending invites first (each with **Accept** / **Decline**), then My uploads, owned galleries and shared galleries, with image and member counts. A select menu opens one. Someone with no invites, uploads or galleries yet is pointed to `/help`.
 
 ### `/help`
-A beginner's manual. It opens on Getting started (`/create`, `/upload`, `/share`), with a topic menu that swaps the page in place: Galleries, Uploading photos, Viewing and posting, Sharing, Where photos are stored, and Add to gallery. The text lives in `src/bot/views/help.ts`; a command or button that changes what users do needs its page updated there.
+A beginner's manual. It opens on Getting started (`/create`, `/upload`, `/share`), with a topic menu that swaps the page in place: Galleries, Uploading photos and videos (including `/batch-upload`), Viewing and posting, Sharing, Where photos are stored, and Add to gallery. The text lives in `src/bot/views/help.ts`; a command or button that changes what users do needs its page updated there.
 
 ### Gallery view (≈11 of the 40 components a message allows)
 ```text
@@ -148,7 +149,7 @@ Container
 
 ### `/upload`
 A form with:
-1. Files (1–10, `file_types: ["image"]`).
+1. Files (1–10, `file_types: ["image", "video"]`). The field description also points to `/batch-upload` when uploading more than 10 files.
 2. Galleries (multi-select of galleries you belong to). My uploads is always included.
 3. Caption (optional, copied to each new entry).
 
@@ -156,8 +157,16 @@ Reply: a numbered preview strip and "Name images 1–5" / "6–10" buttons. Each
 
 The gallery picker shows the 25 most recently used galleries. `/upload` can also take a `gallery:` autocomplete option to preselect one.
 
+### `/batch-upload [gallery:]`
+Replies ephemerally with a private single-user **Open batch uploader** link button (`${PUBLIC_URL}/u/<token>`), never posted publicly. The link holds a 256-bit random token bound to the user, expires after 30 minutes of inactivity or 2 hours overall (or immediately on **Close link**), and exchanges on first visit into an `HttpOnly; SameSite=Strict` session cookie (`Secure` over HTTPS) paired with `X-CSRF-Token` and strict `Origin` checks, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and a strict CSP without `'unsafe-inline'`.
+
+The small web page is strictly for batch uploads (no gallery browsing, no login):
+- Pick or drag-and-drop any number of photos and videos in one uninterrupted selection, choose target shared galleries (all galleries the user can upload to, preselected when opened with `gallery:`), add an optional shared caption, and optionally edit each queued file's name before uploading (untouched files keep the server's filename/EXIF default).
+- Runs upfront type/size checks and shows per-file progress. Files upload one at a time, have private metadata stripped (`prepareMedia`), are staged temporarily on disk (keeping memory bounded on 512 MB), and auto-flush to the user's Discord storage in batches of up to 10 files and 250 MiB (reusing the upload queue, storage re-checks, duplicate detection across the run, and DB recording). Temp files are deleted immediately after each flush or on error/expiry/close.
+- v1 scopes the web uploader to files within the user's storage destination size limit (oversized videos are rejected with a clear reason; web splitting is a possible follow-up).
+
 ### `/add gallery:`
-Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **Pick from my uploads**.
+Buttons: **Upload new** (opens the `/upload` form preset to that gallery) · **Batch upload** (opens the `/batch-upload` web link preset to that gallery) · **Pick from my uploads**.
 
 - Pick from my uploads shows your My uploads grid with a multi-select "Add to *gallery*…" (up to 9, the current page).
 - Picking adds the images at once under their global names (`-2`… on a clash). The reply lists the new entries with "Name images 1–5" / "6–9" (forms prefilled with those names), **Add more** and **Open gallery**. Names are written only to the new entries. If some were removed since the list was shown, a Name button shows the list again with new numbers instead of opening a form. Opening a form never waits on database writes, so it stays inside Discord's 3 seconds.
@@ -280,7 +289,14 @@ Videos go through the same upload, galleries and views as photos, and are stored
 | Step | Scope | Status |
 |---|---|---|
 | 1 | MP4, MOV and WebM in `/upload` and Add to gallery: metadata stripped with ffmpeg stream copy (no re-encode), date and location kept privately like photos, videos over the size limit refused | [PR #25](https://github.com/gyoumi/discord-gallery/pull/25) |
-| 2 | Splitting: a video over the size limit and at most 500 MiB gets a **Split NAME into about N parts** button on the upload result, in both `/upload` and Add to gallery, for an hour and only for the uploader. The bot downloads it to disk, lists its keyframes and frame sizes, and ffmpeg cuts it at keyframes without re-encoding, aiming at 90% of the limit (less if a part still comes out too big) and always making at least two parts. A video that ends early is refused, as in step 1. Each part is cleaned like any other video. Parts become separate entries named "Name (part 1 of N)" with the same caption and the original's date and location, posted at most 10 files and 250 MiB per storage message (§8), each batch with its own result | In progress |
+| 2 | Splitting: a video over the size limit and at most 500 MiB gets a **Split NAME into about N parts** button on the upload result, in both `/upload` and Add to gallery, for an hour and only for the uploader. The bot downloads it to disk, lists its keyframes and frame sizes, and ffmpeg cuts it at keyframes without re-encoding, aiming at 90% of the limit (less if a part still comes out too big) and always making at least two parts. A video that ends early is refused, as in step 1. Each part is cleaned like any other video. Parts become separate entries named "Name (part 1 of N)" with the same caption and the original's date and location, posted at most 10 files and 250 MiB per storage message (§8), each batch with its own result | [PR #26](https://github.com/gyoumi/discord-gallery/pull/26) |
+
+### Batch upload
+Uninterrupted selection of an arbitrary number of photos and videos via a single-purpose web page, flushed to Discord storage in batches of up to 10 files and 250 MiB.
+
+| Step | Scope | Status |
+|---|---|---|
+| 1 | Small web frontend for batch uploads via `/batch-upload` and `/add`: built-in Node HTTP server on `PUBLIC_URL` / Fly `[http_service]`, short-lived single-user token links (`HttpOnly` cookie + CSRF + strict CSP), streaming per-file metadata stripping and disk staging, auto-flushing batches of up to 10 files / 250 MiB to Discord storage | In progress |
 
 ### Before going public
 Production Discord app, terms of service and privacy policy, a "delete my data" command.

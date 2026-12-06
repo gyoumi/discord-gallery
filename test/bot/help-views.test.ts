@@ -50,7 +50,7 @@ describe('helpView', () => {
 
   it('explains every command and the Apps menu somewhere', () => {
     const all = topics.map((t) => textOf(helpView(t))).join('\n');
-    for (const name of ['/create', '/galleries', '/upload', '/add', '/image', '/share', '/leave', '/remove', '/storage']) {
+    for (const name of ['/create', '/galleries', '/upload', '/batch-upload', '/add', '/image', '/share', '/leave', '/remove', '/storage']) {
       expect(all, `help mentions ${name}`).toContain(name);
     }
     expect(all, 'help mentions the Add to gallery Apps menu command').toContain('Add to gallery');

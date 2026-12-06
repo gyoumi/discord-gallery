@@ -31,9 +31,10 @@ import { refreshPostsShowing } from './posts.js';
 import { checkStorageChannel, placeOf } from './storage.js';
 import { plural, safe } from './ui.js';
 import {
-  formatSize, ids, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type SplitOffer,
+  formatSize, ids, MAX_FILES_PER_MESSAGE, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type SplitOffer,
   type UploadSummary,
 } from './views/upload.js';
+export { MAX_FILES_PER_MESSAGE };
 import {
   DEFAULT_SIZE_LIMIT, MAX_UPLOAD_BYTES, placeKey, roomForNextFile, serverSizeLimit, shortPlace, type Place,
 } from './views/storage.js';
@@ -41,7 +42,17 @@ import {
 const SCAN_FLAGS =
   AttachmentFlags.ContainsExplicitContent | AttachmentFlags.ContainsGoreContent | AttachmentFlags.ContainsSelfHarmContent;
 
-type Destination = { storage: Storage; place: Place; sizeLimit: number };
+export type Destination = { storage: Storage; place: Place; sizeLimit: number };
+
+/** Where `userId`'s uploads go and the largest file that fits there, without interaction context. */
+export async function destinationForUser(client: Client, userId: string): Promise<Destination> {
+  const storage = await getStorage(db, userId);
+  const sizeLimit =
+    storage.kind === 'channel'
+      ? serverSizeLimit(client.guilds.cache.get(storage.guildId)?.premiumTier ?? 0)
+      : DEFAULT_SIZE_LIMIT;
+  return { storage, place: placeOf(client, storage), sizeLimit };
+}
 
 /**
  * Where the user's uploads go and the largest file that fits there. The limit in an interaction describes the channel
@@ -50,14 +61,11 @@ type Destination = { storage: Storage; place: Place; sizeLimit: number };
 export async function destination(
   interaction: ChatInputCommandInteraction | MessageComponentInteraction | MessageContextMenuCommandInteraction | ModalSubmitInteraction,
 ): Promise<Destination> {
-  const storage = await getStorage(db, interaction.user.id);
-  const sizeLimit =
-    storage.kind === 'channel'
-      ? serverSizeLimit(interaction.client.guilds.cache.get(storage.guildId)?.premiumTier ?? 0)
-      : interaction.context === InteractionContextType.BotDM
-        ? Math.min(interaction.attachmentSizeLimit, DEFAULT_SIZE_LIMIT)
-        : DEFAULT_SIZE_LIMIT;
-  return { storage, place: placeOf(interaction.client, storage), sizeLimit };
+  const dest = await destinationForUser(interaction.client, interaction.user.id);
+  if (dest.storage.kind === 'dm' && interaction.context === InteractionContextType.BotDM) {
+    return { ...dest, sizeLimit: Math.min(interaction.attachmentSizeLimit, DEFAULT_SIZE_LIMIT) };
+  }
+  return dest;
 }
 
 export const upload: Command = {
@@ -91,7 +99,7 @@ export async function openUploadForm(
 export type Source = { name: string; url: string; size?: number; contentType?: string | null };
 
 /** `name` replaces the one made from the filename, for the parts of a split video. */
-type Ready = { id: string; source: Source; prepared: PreparedImage; name?: string };
+export type Ready = { id: string; source: Source; prepared: PreparedImage; name?: string };
 
 async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
   const ready: Ready[] = [];
@@ -193,7 +201,7 @@ export const selectValues = (interaction: ModalSubmitInteraction, id: string) =>
   interaction.fields.fields.has(id) ? [...interaction.fields.getStringSelectValues(id)] : [];
 
 /** Uploads run one at a time: each holds up to `MAX_UPLOAD_BYTES` of files in memory until posted, on a 512 MB machine (fly.toml). */
-const oneUploadAtATime = serial();
+export const oneUploadAtATime = serial();
 /** Longest an upload waits in the queue, leaving time to finish within the 15-minute interaction token (SPEC §8). */
 const MAX_QUEUE_WAIT_MS = 10 * 60_000;
 
@@ -239,7 +247,7 @@ export async function storeUpload(interaction: ModalSubmitInteraction, request: 
       return;
     }
     // Preparing can take minutes, and the storage may have been changed meanwhile.
-    const stored = await storeReady(interaction, await unchangedDestination(interaction, request), accesses, ready, caption);
+    const stored = await storeReady(interaction.client, user, await unchangedDestination(interaction, request), accesses, ready, caption);
     await interaction.editReply(uploadResultView({ ...stored, rejected, splits }));
     refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
   });
@@ -263,15 +271,15 @@ async function unchangedDestination(
 }
 
 /** Posts prepared files as one storage message and records them in My uploads and the chosen galleries. */
-async function storeReady(
-  interaction: ModalSubmitInteraction | MessageComponentInteraction,
+export async function storeReady(
+  client: Client,
+  user: User,
   dest: Destination,
   accesses: GalleryAccess[],
   ready: Ready[],
   caption: string,
 ): Promise<Omit<UploadSummary, 'rejected' | 'splits'>> {
-  const { user } = interaction;
-  const message = await postToStorage(interaction.client, user, dest, ready);
+  const message = await postToStorage(client, user, dest, ready);
   const stored = new Map(message.attachments.map((a) => [a.name, a]));
   const images: PostedImage[] = ready.map((r) => {
     const filename = `${r.id}.${r.prepared.ext}`;
@@ -342,8 +350,6 @@ type SplitRequest = Omit<UploadRequest, 'files'> & { userId: string; source: Sou
 const splitRequests = new Map<string, SplitRequest & { expires: number }>();
 /** Discord's links to uploaded files last about a day. */
 const SPLIT_OFFER_MS = 60 * 60_000;
-/** Discord's limit on files in one message. */
-const MAX_FILES_PER_MESSAGE = 10;
 
 function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
   const key = randomBytes(9).toString('base64url');
@@ -391,7 +397,7 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
               prepared: { data: await readFile(part.file), ext: split.ext, mime: split.mime, sha256: part.sha256, meta: split.meta },
             });
           }
-          const result = uploadResultView({ ...(await storeReady(interaction, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
+          const result = uploadResultView({ ...(await storeReady(interaction.client, user, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
           stored += group.length;
           onPosted();
           // A reply can fail once the interaction's 15 minutes are up; the rest of the parts still need storing.
@@ -483,7 +489,7 @@ const oneEmojiRefreshAtATime = serial();
  * emoji routes are tightly rate limited. One refresh per user at a time, so concurrent uploads can't each create an
  * emoji and orphan one of them.
  */
-function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
+export function refreshAvatarEmoji(client: Client, user: User): Promise<void> {
   const running = emojiRefreshes.get(user.id);
   if (running) return running;
   const refresh = oneEmojiRefreshAtATime(() => replaceAvatarEmoji(client, user)).finally(() => emojiRefreshes.delete(user.id));

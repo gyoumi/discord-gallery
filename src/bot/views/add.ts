@@ -12,6 +12,7 @@ import { NAMES_PER_FORM } from './upload.js';
 
 export const ids = {
   uploadNew: (galleryId: string) => `au:${galleryId}`,
+  batchUpload: (galleryId: string) => `ab:${galleryId}`,
   pick: (galleryId: string, page: number) => `ap:${galleryId}:${page}`,
   picked: (galleryId: string) => `as:${galleryId}`,
   /**
@@ -29,7 +30,11 @@ export function addStartView(target: Target): View {
   return view(
     container(
       text(`## Add to ${safe(target.name)}\nUpload new photos and videos, or pick ones you've already uploaded.`),
-      row(button(ids.uploadNew(target.id), 'Upload new', ButtonStyle.Primary), button(ids.pick(target.id, 1), 'Pick from my uploads')),
+      row(
+        button(ids.uploadNew(target.id), 'Upload new', ButtonStyle.Primary),
+        button(ids.batchUpload(target.id), 'Batch upload'),
+        button(ids.pick(target.id, 1), 'Pick from my uploads'),
+      ),
     ),
   );
 }
