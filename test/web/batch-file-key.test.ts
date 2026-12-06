@@ -270,6 +270,60 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     ).rejects.toThrow(InvalidRunError);
   });
 
+  it("replays run A's remembered fileKey outcome after run B takes over with replaceRunId, but still rejects a new key for run A", async () => {
+    const { deps } = makeDeps({ maxFilesPerMessage: 2 });
+    const { runId: runA } = await startBatchRun(session, deps, startInput);
+
+    await processBatchFile(session, deps, { runId: runA, filename: 'a.jpg', fileKey: 'key-a', stream: toStream(Buffer.from('a')) });
+    const first = await processBatchFile(session, deps, { runId: runA, filename: 'b.jpg', fileKey: 'key-b', stream: toStream(Buffer.from('b')) });
+    expect(first.status, "run A's second file fills the batch and is stored by the auto-flush").toBe('stored');
+    expect(first.status !== 'rejected' && first.flushedBatches, "run A's stored result carries the auto-flushed batch").toHaveLength(1);
+
+    // The client lost the reply to key-b, timed out, and took the link over with a new run.
+    const { runId: runB } = await startBatchRun(session, deps, { ...startInput, replaceRunId: runA });
+    expect(session.activeRun?.runId, 'run B replaced run A').toBe(runB);
+
+    const retryBody = trackedStream(Buffer.from('b'));
+    const retry = await processBatchFile(session, deps, { runId: runA, filename: 'b.jpg', fileKey: 'key-b', stream: retryBody.stream }).then(
+      (value) => value,
+      (err: unknown) => expect.unreachable(`retrying run A's key-b after run B took over must replay, not throw (got ${String(err)})`),
+    );
+    expect(retry, "the retry returns run A's remembered stored result, same flushedBatches").toEqual(first);
+    expect(deps.storeBatch, 'storeBatch is not called again by the replay').toHaveBeenCalledTimes(1);
+    expect(prepareMedia, 'prepareMedia is not called again by the replay').toHaveBeenCalledTimes(2);
+    expect(retryBody.settled(), "the retry's body stream is drained or cancelled, not left hanging").toBe(true);
+    expect(session.activeRun?.runId, 'run B stays active after the run A replay').toBe(runB);
+    expect(activeRun()?.staged, 'the replay stages nothing into run B').toEqual([]);
+
+    await expect(
+      processBatchFile(session, deps, { runId: runA, filename: 'c.jpg', fileKey: 'key-c', stream: toStream(Buffer.from('c')) }),
+      'a new fileKey for the replaced run A still throws InvalidRunError',
+    ).rejects.toThrow(InvalidRunError);
+    expect(prepareMedia, 'the new key for run A is not prepared').toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replay a remembered fileKey for a different runId: the key is processed for the active run, or rejected as not active', async () => {
+    const { deps } = makeDeps({ maxFilesPerMessage: 2 });
+    const { runId: runA } = await startBatchRun(session, deps, startInput);
+
+    const firstA = await processBatchFile(session, deps, { runId: runA, filename: 'k.jpg', fileKey: 'key-k', stream: toStream(Buffer.from('k')) });
+    expect(firstA.status, "run A's key-k is staged").toBe('staged');
+
+    await expect(
+      processBatchFile(session, deps, { runId: `${runA}-other`, filename: 'k.jpg', fileKey: 'key-k', stream: toStream(Buffer.from('k')) }),
+      "key-k under an unknown runId is rejected as not active, not replayed from run A",
+    ).rejects.toThrow(InvalidRunError);
+
+    const { runId: runB } = await startBatchRun(session, deps, { ...startInput, replaceRunId: runA });
+    const underB = await processBatchFile(session, deps, { runId: runB, filename: 'k.jpg', fileKey: 'key-k', stream: toStream(Buffer.from('k')) });
+    expect(underB.status, "key-k under run B is processed and staged into run B, not replayed from run A").toBe('staged');
+    expect(underB.status !== 'rejected' && underB.id, "run B's key-k gets its own image id").not.toBe(firstA.status !== 'rejected' && firstA.id);
+    expect(prepareMedia, "key-k under run B is prepared afresh").toHaveBeenCalledTimes(2);
+    expect(activeRun()?.staged.map((s) => s.id), "run B's staged list holds run B's key-k file").toEqual([
+      underB.status !== 'rejected' ? underB.id : '',
+    ]);
+  });
+
   it('remembers only the most recent 20 fileKeys per run, so the first key is processed afresh after 21 more distinct keys', async () => {
     const { deps } = makeDeps({ maxFilesPerMessage: 100 });
     const { runId } = await startBatchRun(session, deps, startInput);

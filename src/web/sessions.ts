@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deny } from '../core/errors.js';
 import { serial } from '../core/serial.js';
-import type { FinalFlushResult } from './batch.js';
+import type { FileOutcome, FinalFlushResult } from './batch.js';
 
 export const SESSION_IDLE_MS = 30 * 60_000;
 export const SESSION_MAX_MS = 2 * 60 * 60_000;
@@ -45,6 +45,13 @@ export type BatchSession = {
   activeRun: ActiveBatchRun | null;
   /** Recent successful final flushes by runId (oldest first, at most 5), so a retried POST /batch/flush returns the saved result. */
   finalFlushes: Map<string, FinalFlushResult>;
+  /**
+   * Outcomes of the most recent keyed POST /file requests across runs (oldest first, at most 20), keyed by fileKey,
+   * so a retry for the same run replays its result even after a newer run took the link over.
+   */
+  fileOutcomes: Map<string, { runId: string; outcome: FileOutcome }>;
+  /** Aborted when the session is revoked (closed, replaced or expired), so an in-flight body receive stops at once. */
+  receiveAbort: AbortController;
   totals: BatchTotals;
   serial: ReturnType<typeof serial>;
 };
@@ -96,6 +103,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
   function revoke(session: BatchSession): void {
     session.closed = true;
     byId.delete(session.id);
+    session.receiveAbort.abort();
   }
 
   function scheduleCleanup(session: BatchSession): Promise<void> {
@@ -167,6 +175,8 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         closed: false,
         activeRun: null,
         finalFlushes: new Map(),
+        fileOutcomes: new Map(),
+        receiveAbort: new AbortController(),
         totals: { uploaded: 0, rejected: 0, batches: 0 },
         serial: serial(),
       };

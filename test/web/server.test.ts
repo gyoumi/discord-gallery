@@ -13,7 +13,7 @@ import type { Storage } from '../../src/core/storage.js';
 import type { PreparedImage } from '../../src/media/prepare.js';
 import { WEB_FLUSH_BYTES, type BatchDeps } from '../../src/web/batch.js';
 import { createBatchWebServer, SESSION_COOKIE } from '../../src/web/server.js';
-import { createSessionStore } from '../../src/web/sessions.js';
+import { createSessionStore, SESSION_MAX_MS } from '../../src/web/sessions.js';
 
 type Destination = { storage: Storage; place: Place; sizeLimit: number };
 type ReadyEntry = { id: string; source: { name: string; url: string }; prepared: PreparedImage; name?: string };
@@ -144,6 +144,7 @@ describe('batch web server', () => {
     closeServers.push(close);
 
     return {
+      server,
       baseUrl: `http://127.0.0.1:${port}`,
       origin: new URL(publicUrl).origin,
       sessions,
@@ -163,6 +164,12 @@ describe('batch web server', () => {
     expect(res.status, 'GET /health status').toBe(200);
     expect((await res.text()).trim(), 'GET /health body').toBe('ok');
     assertSecurityHeaders(res, 'GET /health');
+  });
+
+  it('sets server.requestTimeout to SESSION_MAX_MS (2 h) so a slow but progressing upload is not cut off at Node\'s 300 s default', async () => {
+    const { server } = await startServer();
+    expect(SESSION_MAX_MS, 'SESSION_MAX_MS is 2 hours').toBe(2 * 60 * 60_000);
+    expect(server.requestTimeout, 'server.requestTimeout equals SESSION_MAX_MS, not Node\'s 300000 ms default').toBe(SESSION_MAX_MS);
   });
 
   it('exchanges /u/:token via a 200 same-origin landing page with a per-session-path HttpOnly SameSite=Strict cookie (Secure only on https) and a batch-path meta, serves /batch/landing.js, and rejects unknown or expired tokens with 410', async () => {

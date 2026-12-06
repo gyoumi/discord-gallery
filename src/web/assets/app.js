@@ -624,7 +624,19 @@
   async function loadState(preserveSelections = false) {
     clearError();
     clearStorageChanged();
-    const { res, data } = await apiJson(`${base}/state`, { method: 'GET' });
+    let out;
+    try {
+      out = await apiJson(`${base}/state`, { method: 'GET' });
+    } catch {
+      // A network failure: keep whatever the page already shows (so "Reload storage info" leaves it usable).
+      showError(
+        state
+          ? "Couldn't reach the server. Check your connection and try Reload storage info again."
+          : "Couldn't reach the server. Check your connection and reload this page.",
+      );
+      return false;
+    }
+    const { res, data } = out;
     if (res.status === 401) {
       showExpired();
       return false;

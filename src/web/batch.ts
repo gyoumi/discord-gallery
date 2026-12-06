@@ -86,12 +86,10 @@ export type ActiveBatchRun = {
   seenHashes: Map<string, number>;
   acceptedSeq: number;
   savedCount: number;
-  /** Outcomes of this run's most recent file keys (oldest first, at most 20), so a retried POST /file replays its result. */
-  fileOutcomes: Map<string, FileOutcome>;
 };
 
 /** What a keyed POST /file ended with: a result to send again, or a failed auto-flush to report again. */
-type FileOutcome = { kind: 'result'; result: FileResult } | { kind: 'flushFailed'; error: BatchFlushError };
+export type FileOutcome = { kind: 'result'; result: FileResult } | { kind: 'flushFailed'; error: BatchFlushError };
 
 export type FileResult =
   | {
@@ -127,7 +125,7 @@ export class StorageChangedError extends Error {
 /** How many recent final-flush results each session keeps for retried POST /flush. */
 const MAX_SAVED_FINAL_FLUSHES = 5;
 
-/** How many recent file-key outcomes each run keeps for retried POST /file. */
+/** How many recent file-key outcomes each session keeps (across runs) for retried POST /file. */
 const MAX_SAVED_FILE_OUTCOMES = 20;
 
 export class InvalidRunError extends Error {
@@ -226,14 +224,33 @@ async function cancelStream(stream: AsyncIterable<Buffer | Uint8Array>): Promise
 
 type Received = { kind: 'received' } | { kind: 'tooBig' } | { kind: 'empty' };
 
+const receiveAborted = () => new InvalidRunError('Batch upload run is not active.');
+
 /**
  * Streams the request body into `path` without buffering it in memory. Past `maxBytes` it stops writing (a Node
  * stream keeps draining so the client still gets the JSON response). `path` is removed unless the result is 'received'.
+ * When `signal` aborts (the session was revoked) the body stream is destroyed and this rejects with InvalidRunError.
  */
-async function receiveToFile(stream: AsyncIterable<Buffer | Uint8Array>, path: string, maxBytes: number): Promise<Received> {
+async function receiveToFile(
+  stream: AsyncIterable<Buffer | Uint8Array>,
+  path: string,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<Received> {
+  if (signal.aborted) {
+    if (isNodeReadable(stream)) {
+      stream.on('error', () => {});
+      stream.destroy?.();
+    } else {
+      await cancelStream(stream);
+    }
+    throw receiveAborted();
+  }
   const out = (await open(path, 'wx')).createWriteStream();
   try {
-    const size = isNodeReadable(stream) ? await receiveEvents(stream, out, maxBytes) : await receiveIterable(stream, out, maxBytes);
+    const size = isNodeReadable(stream)
+      ? await receiveEvents(stream, out, maxBytes, signal)
+      : await receiveIterable(stream, out, maxBytes, signal);
     if (size !== null && size > 0) return { kind: 'received' };
     out.destroy();
     await rm(path, { force: true });
@@ -246,11 +263,18 @@ async function receiveToFile(stream: AsyncIterable<Buffer | Uint8Array>, path: s
 }
 
 /** Writes an async iterable into `out`; resolves with the byte count, or `null` once it passes `maxBytes`. */
-async function receiveIterable(stream: AsyncIterable<Buffer | Uint8Array>, out: WriteStream, maxBytes: number): Promise<number | null> {
+async function receiveIterable(
+  stream: AsyncIterable<Buffer | Uint8Array>,
+  out: WriteStream,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<number | null> {
+  if (signal.aborted) throw receiveAborted();
   let total = 0;
   let overLimit = false;
-  await pipeline(async function* () {
+  const piped = pipeline(async function* () {
     for await (const raw of stream) {
+      if (signal.aborted) return;
       total += raw.length;
       if (total > maxBytes) {
         overLimit = true;
@@ -259,12 +283,36 @@ async function receiveIterable(stream: AsyncIterable<Buffer | Uint8Array>, out: 
       yield raw;
     }
   }, out);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      piped.catch(() => {});
+      void cancelStream(stream);
+      reject(receiveAborted());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([piped, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort!);
+  }
   return overLimit ? null : total;
 }
 
 /** Writes a Node request into `out`; resolves with the byte count, or `null` once it passes `maxBytes`. */
-async function receiveEvents(stream: NodeReadableLike, out: WriteStream, maxBytes: number): Promise<number | null> {
+async function receiveEvents(
+  stream: NodeReadableLike,
+  out: WriteStream,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<number | null> {
   const hasComplete = typeof (stream as Partial<IncomingMessage>).complete === 'boolean';
+  if (signal.aborted) {
+    stream.on('error', () => {});
+    stream.destroy?.();
+    throw receiveAborted();
+  }
   if (stream.errored) {
     throw stream.errored;
   }
@@ -329,6 +377,13 @@ async function receiveEvents(stream: NodeReadableLike, out: WriteStream, maxByte
       finished(out).then(() => resolve(total), reject);
     };
     const onAborted = () => fail(new Error('Request aborted before body completed.'));
+    const onSignalAbort = () => {
+      if (done) return;
+      stop();
+      stream.on('error', () => {});
+      stream.destroy?.();
+      reject(receiveAborted());
+    };
     const onClose = () => {
       const premature = hasComplete ? !stream.complete : !stream.readableEnded;
       if (premature) fail(new Error('Request closed before body completed.'));
@@ -351,6 +406,7 @@ async function receiveEvents(stream: NodeReadableLike, out: WriteStream, maxByte
       stream.off('aborted', onAborted);
       stream.off('close', onClose);
       out.off('drain', onDrain);
+      signal.removeEventListener('abort', onSignalAbort);
     };
 
     // Left attached after cleanup so a late write error on the destroyed file stream is never unhandled.
@@ -361,6 +417,7 @@ async function receiveEvents(stream: NodeReadableLike, out: WriteStream, maxByte
     stream.on('error', fail);
     stream.on('aborted', onAborted);
     stream.on('close', onClose);
+    signal.addEventListener('abort', onSignalAbort, { once: true });
     resetIdleTimer();
   });
 }
@@ -513,7 +570,6 @@ export async function startBatchRun(
       seenHashes: new Map(),
       acceptedSeq: 0,
       savedCount: 0,
-      fileOutcomes: new Map(),
     };
     session.activeRun = run;
     return { runId, destination: dest };
@@ -526,16 +582,16 @@ type BatchFileInput = {
   customName?: string | null;
   contentType?: string | null;
   contentLength?: number | null;
-  /** Client-chosen key for this file; a retry with the same key in the same run gets the first attempt's outcome. */
+  /** Client-chosen key for this file; a retry with the same key and runId gets the first attempt's outcome, even after a takeover. */
   fileKey?: string;
   stream: AsyncIterable<Buffer | Uint8Array>;
 };
 
-function rememberFileOutcome(run: ActiveBatchRun, key: string, outcome: FileOutcome): void {
-  run.fileOutcomes.delete(key);
-  run.fileOutcomes.set(key, outcome);
-  while (run.fileOutcomes.size > MAX_SAVED_FILE_OUTCOMES) {
-    run.fileOutcomes.delete(run.fileOutcomes.keys().next().value!);
+function rememberFileOutcome(session: BatchSession, key: string, runId: string, outcome: FileOutcome): void {
+  session.fileOutcomes.delete(key);
+  session.fileOutcomes.set(key, { runId, outcome });
+  while (session.fileOutcomes.size > MAX_SAVED_FILE_OUTCOMES) {
+    session.fileOutcomes.delete(session.fileOutcomes.keys().next().value!);
   }
 }
 
@@ -559,27 +615,28 @@ function replayFileOutcome(outcome: FileOutcome): FileResult {
 
 export async function processBatchFile(session: BatchSession, deps: BatchDeps, input: BatchFileInput): Promise<FileResult> {
   return session.serial(async () => {
+    const key = input.fileKey;
+    const remembered = key === undefined ? undefined : session.fileOutcomes.get(key);
+    if (remembered && remembered.runId === input.runId) {
+      // A retry of a file whose reply was lost (possibly after a newer run took over): settle the resent body and
+      // report what the first attempt did.
+      await cancelStream(input.stream);
+      return replayFileOutcome(remembered.outcome);
+    }
+
     const run = session.activeRun;
     if (session.closed || !isFullRun(run) || run.runId !== input.runId) {
       await cancelStream(input.stream);
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
-    const key = input.fileKey;
     if (key === undefined) return processRunFile(session, deps, run, input);
-
-    const remembered = run.fileOutcomes.get(key);
-    if (remembered) {
-      // A retry of a file whose reply was lost: settle the resent body and report what the first attempt did.
-      await cancelStream(input.stream);
-      return replayFileOutcome(remembered);
-    }
     try {
       const result = await processRunFile(session, deps, run, input);
-      rememberFileOutcome(run, key, { kind: 'result', result });
+      rememberFileOutcome(session, key, run.runId, { kind: 'result', result });
       return result;
     } catch (err) {
-      if (err instanceof BatchFlushError) rememberFileOutcome(run, key, { kind: 'flushFailed', error: err });
+      if (err instanceof BatchFlushError) rememberFileOutcome(session, key, run.runId, { kind: 'flushFailed', error: err });
       throw err;
     }
   });
@@ -611,7 +668,7 @@ async function processRunFile(
 
   // Receive the body outside deps.queue so slow uploads never hold up other sessions' work.
   const receivedPath = join(run.tempDir, `received-${randomBytes(9).toString('base64url')}`);
-  const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit);
+  const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit, session.receiveAbort.signal);
   switch (received.kind) {
     case 'tooBig':
       return reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`);

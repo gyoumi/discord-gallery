@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { placeKey, type Place } from '../../src/bot/views/storage.js';
@@ -348,6 +349,46 @@ describe('batch upload receiving and byte thresholds', () => {
     await flushBatchRun(session, deps, runId);
     expect(storedCalls, 'staged file stored on flush').toHaveLength(1);
     expect(storeDepths, 'storeBatch ran inside deps.queue').toEqual([1]);
+  });
+
+  it('stops an in-flight body receive promptly when the session is closed, removing the received temp file and letting cleanup finish', async () => {
+    const cleaned: BatchSession[] = [];
+    const store = createSessionStore({
+      onCleanup: (s: BatchSession) => {
+        cleaned.push(s);
+      },
+    });
+    const closing = store.create({ userId: 'u1', displayName: 'Olive' });
+    const { deps } = makeDeps();
+    const { runId } = await startBatchRun(closing, deps, { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    const tempDir = closing.activeRun!.tempDir;
+
+    // A slow upload: one chunk arrives, then the client goes quiet without ending the body.
+    const body = new PassThrough();
+    body.write(jpegBytes.subarray(0, 1024));
+    const upload = processBatchFile(closing, deps, { runId, filename: 'slow.jpg', contentType: 'image/jpeg', stream: body });
+    await vi.waitFor(
+      async () => {
+        expect((await readdir(tempDir)).some((name) => name.startsWith('received-')), 'the body is being received into a received-* temp file').toBe(true);
+      },
+      { timeout: 1_000 },
+    );
+
+    try {
+      const closed = store.close(closing);
+      const outcome = await settleWithin(upload, 1_000);
+      expect(outcome.kind, 'processBatchFile settles within 1 s of store.close (well under the 60 s idle timeout)').not.toBe('timeout');
+      expect(body.destroyed, 'the in-flight body stream is destroyed when the session closes').toBe(true);
+
+      const cleanup = await settleWithin(closed, 1_000);
+      expect(cleanup.kind, 'store.close resolves promptly once the receive stops').toBe('resolved');
+      expect(cleaned, 'onCleanup ran for the closed session').toEqual([closing]);
+      expect(await readdir(tempBaseDir), 'the run tempDir and its received-* temp file are both gone').toEqual([]);
+    } finally {
+      // Without the fix the receive would wait out the 60 s idle timer; end it so nothing leaks into later tests.
+      body.destroy();
+      await settleWithin(upload, 1_000);
+    }
   });
 
   it('rejects over-limit and empty bodies without waiting on a blocked deps.queue', async () => {

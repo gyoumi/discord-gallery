@@ -15,7 +15,7 @@ import {
   WEB_FLUSH_BYTES,
   type BatchDeps,
 } from './batch.js';
-import type { BatchSession, BatchSessionStore } from './sessions.js';
+import { SESSION_MAX_MS, type BatchSession, type BatchSessionStore } from './sessions.js';
 
 export const SESSION_COOKIE = 'batch_session';
 
@@ -556,6 +556,10 @@ export function createBatchWebServer({
       }
     });
   });
+
+  // A slow but progressing upload may legitimately take longer than Node's 300 s default; the session's 2 h lifetime
+  // bounds it instead, and the 60 s stream idle timeout still ends stalled uploads. headersTimeout keeps its default.
+  server.requestTimeout = SESSION_MAX_MS;
 
   const close = () =>
     new Promise<void>((resolve, reject) => {
