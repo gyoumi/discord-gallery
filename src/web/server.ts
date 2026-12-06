@@ -497,6 +497,7 @@ export function createBatchWebServer({
             contentLength,
             fileKey,
             stream: req,
+            onProgress: () => sessions.touch(session),
           });
           sendJson(res, 200, result);
         } catch (err) {

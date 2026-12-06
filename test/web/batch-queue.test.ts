@@ -391,6 +391,45 @@ describe('batch upload receiving and byte thresholds', () => {
     }
   });
 
+  it.each([
+    ['an async iterable', (chunks: Buffer[]): AsyncIterable<Uint8Array> => (async function* () { yield* chunks; })()],
+    [
+      'a Node stream',
+      (chunks: Buffer[]): AsyncIterable<Uint8Array> => {
+        const body = new PassThrough();
+        for (const chunk of chunks) body.write(chunk);
+        body.end();
+        return body;
+      },
+    ],
+  ])('calls input.onProgress for every received body chunk of %s, before the file is prepared and staged', async (_kind, makeStream) => {
+    const { deps } = makeDeps();
+    const { runId } = await startBatchRun(session, deps, { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+
+    const onProgress = vi.fn();
+    let progressAtPrepare: number | null = null;
+    vi.mocked(prepareMedia).mockImplementation(async (buf, opts) => {
+      progressAtPrepare = onProgress.mock.calls.length;
+      return actualPrepare.prepareMedia(buf, opts);
+    });
+
+    const third = Math.ceil(jpegBytes.length / 3);
+    const chunks = [0, 1, 2].map((i) => jpegBytes.subarray(i * third, Math.min((i + 1) * third, jpegBytes.length)));
+    const result = await processBatchFile(session, deps, {
+      runId,
+      filename: 'progress.jpg',
+      contentType: 'image/jpeg',
+      stream: makeStream(chunks),
+      onProgress,
+    });
+
+    expect(result.status, 'the 3-chunk file is staged').toBe('staged');
+    expect(onProgress.mock.calls.length, 'onProgress is called once per received chunk (3 chunks), so the session idle deadline can be extended while the body arrives').toBeGreaterThanOrEqual(3);
+    expect(progressAtPrepare, 'all 3 onProgress calls happened while receiving, before prepareMedia/staging ran').toBeGreaterThanOrEqual(3);
+
+    await flushBatchRun(session, deps, runId);
+  });
+
   it('rejects over-limit and empty bodies without waiting on a blocked deps.queue', async () => {
     const gated = gatedQueue();
     const { deps, setDestination } = makeDeps({ queue: gated.queue });

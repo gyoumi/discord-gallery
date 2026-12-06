@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -886,6 +887,79 @@ describe('batch web server', () => {
     expect(await retry.json(), 'retried POST returns the same JSON body as the first').toEqual(firstBody);
     expect(storedCalls, 'storeBatch is not called again for the retried X-File-Key').toHaveLength(1);
     expect(queue.mock.calls.length, 'no prepare or flush work is queued for the retried X-File-Key').toBe(queuedAfterFirst);
+  });
+
+  it('keeps the session alive while a POST /batch/s/:id/file body is still arriving past the original 30-minute idle deadline, so the upload completes with 200', async () => {
+    let clock = 1_000_000;
+    const { baseUrl, origin, postJson, sessions, session } = await authorizedClient({ now: () => clock });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    expect(start.status, 'start succeeds').toBe(200);
+    const { runId } = (await start.json()) as { runId: string };
+    const tempDir = session.activeRun!.tempDir;
+
+    // Stream the body in 3 chunks by hand, so the clock can move between them.
+    const third = Math.ceil(jpegBytes.length / 3);
+    const chunks = [0, 1, 2].map((i) => jpegBytes.subarray(i * third, Math.min((i + 1) * third, jpegBytes.length)));
+    const req = httpRequest(`${baseUrl}${batchPath(session.id)}/file`, {
+      method: 'POST',
+      headers: {
+        Cookie: `${SESSION_COOKIE}=${session.cookieSecret}`,
+        Origin: origin,
+        'X-CSRF-Token': session.csrfToken,
+        'X-Run-Id': runId,
+        'X-Filename': 'slow.jpg',
+        'Content-Type': 'image/jpeg',
+      },
+    });
+    const outcome = new Promise<{ status: number | undefined; body: unknown } | { error: string }>((resolve) => {
+      req.on('response', (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => (text += c));
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) as unknown }));
+      });
+      req.on('error', (err) => resolve({ error: err.message }));
+    });
+
+    let written = 0;
+    /** Sends one chunk and waits until the server has written all bytes sent so far into its received-* temp file. */
+    const sendChunk = async (chunk: Buffer) => {
+      req.write(chunk);
+      written += chunk.length;
+      await vi.waitFor(
+        async () => {
+          const received = (await readdir(tempDir)).find((name) => name.startsWith('received-'));
+          expect(received, 'the server is receiving the body into a received-* temp file').toBeDefined();
+          expect((await stat(join(tempDir, received!))).size, `the server has received all ${written} bytes sent so far`).toBe(written);
+        },
+        { timeout: 2_000 },
+      );
+    };
+
+    try {
+      const originalDeadline = session.expiresAt;
+      expect(originalDeadline, 'POST /start set a 30-minute idle deadline').toBe(clock + 30 * 60_000);
+
+      await sendChunk(chunks[0]!);
+      clock += 20 * 60_000;
+      await sendChunk(chunks[1]!);
+      expect(session.expiresAt, 'a body chunk arriving 20 min into the upload extends the session idle deadline past the original 30 min').toBeGreaterThan(
+        originalDeadline,
+      );
+
+      // Past the original deadline, but within 30 min of the last chunk.
+      clock += 20 * 60_000;
+      expect(await sessions.sweep(), 'sweep does not expire a session whose upload body is still arriving').toBe(0);
+
+      if (!req.destroyed) req.end(chunks[2]);
+      expect(await outcome, 'the slow upload finishes with 200 staged instead of the session being revoked mid-body').toMatchObject({
+        status: 200,
+        body: { status: 'staged', mime: 'image/jpeg' },
+      });
+    } finally {
+      // An early failure would leave the request open and hang server.close in afterEach.
+      req.destroy();
+    }
   });
 
   it('returns 400 for a POST /batch/s/:id/file whose X-File-Key is not 1-64 characters of [A-Za-z0-9_-]', async () => {

@@ -236,6 +236,7 @@ async function receiveToFile(
   path: string,
   maxBytes: number,
   signal: AbortSignal,
+  onProgress?: () => void,
 ): Promise<Received> {
   if (signal.aborted) {
     if (isNodeReadable(stream)) {
@@ -249,8 +250,8 @@ async function receiveToFile(
   const out = (await open(path, 'wx')).createWriteStream();
   try {
     const size = isNodeReadable(stream)
-      ? await receiveEvents(stream, out, maxBytes, signal)
-      : await receiveIterable(stream, out, maxBytes, signal);
+      ? await receiveEvents(stream, out, maxBytes, signal, onProgress)
+      : await receiveIterable(stream, out, maxBytes, signal, onProgress);
     if (size !== null && size > 0) return { kind: 'received' };
     out.destroy();
     await rm(path, { force: true });
@@ -268,6 +269,7 @@ async function receiveIterable(
   out: WriteStream,
   maxBytes: number,
   signal: AbortSignal,
+  onProgress?: () => void,
 ): Promise<number | null> {
   if (signal.aborted) throw receiveAborted();
   let total = 0;
@@ -275,6 +277,7 @@ async function receiveIterable(
   const piped = pipeline(async function* () {
     for await (const raw of stream) {
       if (signal.aborted) return;
+      onProgress?.();
       total += raw.length;
       if (total > maxBytes) {
         overLimit = true;
@@ -306,6 +309,7 @@ async function receiveEvents(
   out: WriteStream,
   maxBytes: number,
   signal: AbortSignal,
+  onProgress?: () => void,
 ): Promise<number | null> {
   const hasComplete = typeof (stream as Partial<IncomingMessage>).complete === 'boolean';
   if (signal.aborted) {
@@ -351,6 +355,7 @@ async function receiveEvents(
     const onData = (raw: Buffer | Uint8Array | string) => {
       if (done) return;
       resetIdleTimer();
+      onProgress?.();
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       total += chunk.length;
       if (total > maxBytes) {
@@ -585,6 +590,8 @@ type BatchFileInput = {
   /** Client-chosen key for this file; a retry with the same key and runId gets the first attempt's outcome, even after a takeover. */
   fileKey?: string;
   stream: AsyncIterable<Buffer | Uint8Array>;
+  /** Called for each body chunk received, e.g. to keep the session alive during a long upload. */
+  onProgress?: () => void;
 };
 
 function rememberFileOutcome(session: BatchSession, key: string, runId: string, outcome: FileOutcome): void {
@@ -668,7 +675,7 @@ async function processRunFile(
 
   // Receive the body outside deps.queue so slow uploads never hold up other sessions' work.
   const receivedPath = join(run.tempDir, `received-${randomBytes(9).toString('base64url')}`);
-  const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit, session.receiveAbort.signal);
+  const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit, session.receiveAbort.signal, input.onProgress);
   switch (received.kind) {
     case 'tooBig':
       return reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`);
