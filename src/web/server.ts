@@ -37,11 +37,22 @@ const APP_CSS = readFileSync(new URL('./assets/app.css', import.meta.url), 'utf8
 const APP_JS = readFileSync(new URL('./assets/app.js', import.meta.url), 'utf8');
 const LANDING_JS = readFileSync(new URL('./assets/landing.js', import.meta.url), 'utf8');
 
-const LANDING_HTML = `<!doctype html>
+/** Each session's page and API live under their own path, so its cookie never reaches (or replaces) another link's. */
+export function sessionBasePath(sessionId: string): string {
+  return `/batch/s/${encodeURIComponent(sessionId)}`;
+}
+
+const SESSION_ROUTE = /^\/batch\/s\/([^/]+)(?:\/(state|start|file|flush|close))?$/;
+
+/** Optional per-file idempotency key sent by the page as X-File-Key. */
+const FILE_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+
+const landingHtml = (basePath: string) => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="batch-path" content="${basePath}" />
     <title>Opening batch uploader · Discord Gallery</title>
     <link rel="stylesheet" href="/batch/app.css" />
     <script src="/batch/landing.js" defer></script>
@@ -52,7 +63,7 @@ const LANDING_HTML = `<!doctype html>
         <h1>Opening batch uploader…</h1>
         <p>If you aren't redirected automatically, use the button below.</p>
         <div class="actions-row">
-          <a href="/batch" class="btn btn-primary">Continue to batch uploader</a>
+          <a href="${basePath}" class="btn btn-primary">Continue to batch uploader</a>
         </div>
       </section>
     </main>
@@ -101,19 +112,19 @@ function header(req: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-function getCookie(req: IncomingMessage, name: string): string | null {
+/** Every value sent for cookie `name` (a browser can send several with different paths). */
+function getCookies(req: IncomingMessage, name: string): string[] {
   const raw = header(req, 'cookie');
-  if (!raw) return null;
+  if (!raw) return [];
+  const values: string[] = [];
   for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
-    if (key === name) {
-      const value = part.slice(idx + 1).trim();
-      return value || null;
-    }
+    const value = part.slice(idx + 1).trim();
+    if (key === name && value) values.push(value);
   }
-  return null;
+  return values;
 }
 
 function formatStorage(dest: Destination) {
@@ -235,14 +246,17 @@ export function createBatchWebServer({
   const isHttps = publicUrl.startsWith('https://');
   const secureAttr = isHttps ? '; Secure' : '';
 
-  function sessionFromCookie(req: IncomingMessage): BatchSession | null {
-    const cookie = getCookie(req, SESSION_COOKIE);
-    if (!cookie) return null;
-    return sessions.getByCookie(cookie);
+  /** The session for path id `sessionId`, if one of the request's cookies belongs to it. */
+  function sessionFromCookie(req: IncomingMessage, sessionId: string): BatchSession | null {
+    for (const cookie of getCookies(req, SESSION_COOKIE)) {
+      const session = sessions.getByCookie(cookie);
+      if (session && session.id === sessionId) return session;
+    }
+    return null;
   }
 
-  function authorizeMutation(req: IncomingMessage, res: ServerResponse): BatchSession | null {
-    const session = sessionFromCookie(req);
+  function authorizeMutation(req: IncomingMessage, res: ServerResponse, sessionId: string): BatchSession | null {
+    const session = sessionFromCookie(req, sessionId);
     if (!session) {
       sendJson(res, 401, { error: 'Session expired' });
       return null;
@@ -293,12 +307,13 @@ export function createBatchWebServer({
           return;
         }
         sessions.touch(session);
+        const sessionPath = sessionBasePath(session.id);
         writeSecurityHeaders(res);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
-          'Set-Cookie': `${SESSION_COOKIE}=${session.cookieSecret}; HttpOnly; SameSite=Strict; Path=/batch; Max-Age=7200${secureAttr}`,
+          'Set-Cookie': `${SESSION_COOKIE}=${session.cookieSecret}; HttpOnly; SameSite=Strict; Path=${sessionPath}; Max-Age=7200${secureAttr}`,
         });
-        res.end(LANDING_HTML);
+        res.end(landingHtml(sessionPath));
         return;
       }
 
@@ -329,12 +344,27 @@ export function createBatchWebServer({
         return;
       }
 
-      if (pathname === '/batch') {
+      const sessionRoute = SESSION_ROUTE.exec(pathname);
+      if (!sessionRoute) {
+        sendText(res, 404, 'Not Found');
+        return;
+      }
+      let sessionId: string;
+      try {
+        sessionId = decodeURIComponent(sessionRoute[1]!);
+      } catch {
+        sendText(res, 404, 'Not Found');
+        return;
+      }
+      const basePath = sessionBasePath(sessionId);
+      const route = sessionRoute[2];
+
+      if (route === undefined) {
         if (method !== 'GET') {
           sendMethodNotAllowed(res, 'GET');
           return;
         }
-        const session = sessionFromCookie(req);
+        const session = sessionFromCookie(req, sessionId);
         if (!session) {
           sendText(res, 401, EXPIRED_SESSION_HTML, 'text/html; charset=utf-8');
           return;
@@ -344,12 +374,12 @@ export function createBatchWebServer({
         return;
       }
 
-      if (pathname === '/batch/state') {
+      if (route === 'state') {
         if (method !== 'GET') {
           sendMethodNotAllowed(res, 'GET');
           return;
         }
-        const session = sessionFromCookie(req);
+        const session = sessionFromCookie(req, sessionId);
         if (!session) {
           sendJson(res, 401, { error: 'Session expired' });
           return;
@@ -377,12 +407,12 @@ export function createBatchWebServer({
         return;
       }
 
-      if (pathname === '/batch/start') {
+      if (route === 'start') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, 'POST');
           return;
         }
-        const session = authorizeMutation(req, res);
+        const session = authorizeMutation(req, res, sessionId);
         if (!session) return;
         try {
           const body = await readJsonBody(req);
@@ -411,12 +441,12 @@ export function createBatchWebServer({
         return;
       }
 
-      if (pathname === '/batch/file') {
+      if (route === 'file') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, 'POST');
           return;
         }
-        const session = authorizeMutation(req, res);
+        const session = authorizeMutation(req, res, sessionId);
         if (!session) return;
 
         const runId = header(req, 'x-run-id');
@@ -447,6 +477,12 @@ export function createBatchWebServer({
           }
         }
 
+        const fileKey = header(req, 'x-file-key');
+        if (fileKey !== undefined && !FILE_KEY.test(fileKey)) {
+          sendJson(res, 400, { error: 'Invalid X-File-Key header' });
+          return;
+        }
+
         const contentType = header(req, 'content-type') ?? null;
         const rawLen = header(req, 'content-length');
         const parsedLen = rawLen !== undefined && rawLen.trim() !== '' ? Number(rawLen) : null;
@@ -459,6 +495,7 @@ export function createBatchWebServer({
             customName,
             contentType,
             contentLength,
+            fileKey,
             stream: req,
           });
           sendJson(res, 200, result);
@@ -468,12 +505,12 @@ export function createBatchWebServer({
         return;
       }
 
-      if (pathname === '/batch/flush') {
+      if (route === 'flush') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, 'POST');
           return;
         }
-        const session = authorizeMutation(req, res);
+        const session = authorizeMutation(req, res, sessionId);
         if (!session) return;
         try {
           const body = await readJsonBody(req);
@@ -490,12 +527,12 @@ export function createBatchWebServer({
         return;
       }
 
-      if (pathname === '/batch/close') {
+      if (route === 'close') {
         if (method !== 'POST') {
           sendMethodNotAllowed(res, 'POST');
           return;
         }
-        const session = authorizeMutation(req, res);
+        const session = authorizeMutation(req, res, sessionId);
         if (!session) return;
         await sessions.close(session);
         sendJson(
@@ -503,7 +540,7 @@ export function createBatchWebServer({
           200,
           { ok: true },
           {
-            'Set-Cookie': `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/batch; Max-Age=0${secureAttr}`,
+            'Set-Cookie': `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=${basePath}; Max-Age=0${secureAttr}`,
           },
         );
         return;

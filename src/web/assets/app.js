@@ -16,6 +16,7 @@
     progressText: document.getElementById('progress-text'),
     progressMeter: document.getElementById('progress-meter'),
     stopBtn: document.getElementById('stop-btn'),
+    resumeBtn: document.getElementById('resume-btn'),
     summaryCard: document.getElementById('summary-card'),
     summaryHeadline: document.getElementById('summary-headline'),
     summaryGalleries: document.getElementById('summary-galleries'),
@@ -39,17 +40,92 @@
     startUploadBtn: document.getElementById('start-upload-btn'),
   };
 
+  // API routes live under this page's own path (/batch/s/<session id>), where the session cookie is scoped.
+  const base = window.location.pathname.replace(/\/+$/, '');
+
   let state = null;
   let queue = [];
   const rowRefs = new Map();
   const itemByServerId = new Map();
   let nextItemId = 1;
   let selectedGalleries = new Set();
-  let uploading = false;
-  let stopRequested = false;
-  let sessionGone = false;
-  // The runId this tab last started, sent as replaceRunId so a new run can take over this tab's own unfinished one.
-  let lastRunId = null;
+
+  function unreachable(value) {
+    throw new Error(`Unexpected state: ${JSON.stringify(value)}`);
+  }
+
+  // Upload lifecycle. Only `run` is mutated, and only through dispatch():
+  //   { status: 'idle', lastRunId }            lastRunId: this tab's last run, sent as replaceRunId so a new run can take it over
+  //   { status: 'starting', lastRunId }        POST /start in flight
+  //   { status: 'running', runId, ctx, stopRequested }
+  //   { status: 'paused', runId, ctx, stopRequested, at: { stage: 'file', itemKey } | { stage: 'flush' } }
+  //                                            a reply was lost after every retry; Resume continues the same run
+  //   { status: 'ended' }                      the session expired or the link was closed
+  // ctx = { toUpload, runStats, stoppedEarly } is the run's working data, carried from running to paused and back.
+  let run = { status: 'idle', lastRunId: null };
+
+  function transition(s, event) {
+    if (event.type === 'EXPIRE') return { status: 'ended' };
+    switch (s.status) {
+      case 'idle':
+        if (event.type === 'START') return { status: 'starting', lastRunId: s.lastRunId };
+        return s;
+      case 'starting':
+        if (event.type === 'STARTED') return { status: 'running', runId: event.runId, ctx: event.ctx, stopRequested: false };
+        if (event.type === 'START_FAILED') return { status: 'idle', lastRunId: s.lastRunId };
+        return s;
+      case 'running':
+        if (event.type === 'STOP') return { ...s, stopRequested: true };
+        if (event.type === 'PAUSE') {
+          return { status: 'paused', runId: s.runId, ctx: s.ctx, stopRequested: s.stopRequested, at: event.at };
+        }
+        if (event.type === 'FINISH') return { status: 'idle', lastRunId: s.runId };
+        if (event.type === 'TAKEN_OVER') return { status: 'idle', lastRunId: null };
+        return s;
+      case 'paused':
+        if (event.type === 'RESUME') return { status: 'running', runId: s.runId, ctx: s.ctx, stopRequested: s.stopRequested };
+        return s;
+      case 'ended':
+        return s;
+      default:
+        return unreachable(s);
+    }
+  }
+
+  function dispatch(event) {
+    run = transition(run, event);
+  }
+
+  // True while this tab is starting, running or paused on a run.
+  function isBusy() {
+    switch (run.status) {
+      case 'idle':
+      case 'ended':
+        return false;
+      case 'starting':
+      case 'running':
+      case 'paused':
+        return true;
+      default:
+        return unreachable(run);
+    }
+  }
+
+  // True when the queue, galleries and caption can't be changed.
+  function isLocked() {
+    return run.status === 'ended' || isBusy();
+  }
+
+  function isCurrentRun(runId) {
+    return run.status === 'running' && run.runId === runId;
+  }
+
+  function newItemKey() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
 
   function formatSize(bytes) {
     if (bytes >= 1024 * 1024) {
@@ -82,7 +158,7 @@
 
   function resetUnstoredToQueued() {
     for (const item of queue) {
-      if (item.status === 'cleaned' || item.status === 'uploading') {
+      if (item.status === 'cleaned' || item.status === 'uploading' || item.status === 'waiting') {
         if (item.serverId) {
           itemByServerId.delete(item.serverId);
         }
@@ -114,8 +190,7 @@
   }
 
   function showExpired(message) {
-    sessionGone = true;
-    uploading = false;
+    dispatch({ type: 'EXPIRE' });
     els.bannerExpiredMsg.textContent =
       message || 'This private upload link has expired or been closed. Run /batch-upload in Discord for a fresh link.';
     els.bannerExpired.classList.remove('hidden');
@@ -160,7 +235,7 @@
       cb.type = 'checkbox';
       cb.value = g.id;
       cb.checked = selectedGalleries.has(g.id);
-      cb.disabled = uploading || sessionGone;
+      cb.disabled = isLocked();
       cb.addEventListener('change', () => {
         if (cb.checked) selectedGalleries.add(g.id);
         else selectedGalleries.delete(g.id);
@@ -193,7 +268,7 @@
   }
 
   function addFiles(fileList) {
-    if (!fileList || !fileList.length || uploading || sessionGone) return;
+    if (!fileList || !fileList.length || isLocked()) return;
     clearError();
     els.summaryCard.classList.add('hidden');
 
@@ -204,6 +279,8 @@
       const objectUrl = image ? URL.createObjectURL(file) : null;
       const item = {
         localId: nextItemId++,
+        // Sent as X-File-Key, so a resent file in the same run gets the server's first answer instead of saving twice.
+        key: newItemKey(),
         file,
         isVideo: video,
         isImage: image,
@@ -224,7 +301,7 @@
   }
 
   function removeItem(localId) {
-    if (uploading) return;
+    if (isLocked()) return;
     const idx = queue.findIndex((item) => item.localId === localId);
     if (idx === -1) return;
     const [removed] = queue.splice(idx, 1);
@@ -257,6 +334,8 @@
     switch (item.status) {
       case 'uploading':
         return { text: 'Uploading…', cls: 'badge-uploading' };
+      case 'waiting':
+        return { text: 'Waiting to resume', cls: 'badge-uploading' };
       case 'cleaned':
         return { text: 'Cleaned', cls: 'badge-cleaned' };
       case 'stored':
@@ -368,8 +447,8 @@
     refs.li.classList.toggle('is-error', item.status === 'skipped');
     refs.li.classList.toggle('is-warning', item.status !== 'stored' && item.status !== 'skipped' && Boolean(warning));
 
-    refs.nameInput.disabled = uploading || item.status !== 'queued';
-    refs.removeBtn.disabled = uploading;
+    refs.nameInput.disabled = isLocked() || item.status !== 'queued';
+    refs.removeBtn.disabled = isLocked();
 
     if (warning && item.status === 'queued') {
       refs.warnEl.textContent = warning;
@@ -393,14 +472,54 @@
 
   function updateControls() {
     const queuedCount = queue.filter((i) => i.status === 'queued').length;
-    els.startUploadBtn.disabled = uploading || sessionGone || queuedCount === 0;
-    els.addMoreBtn.disabled = uploading || sessionGone;
-    els.clearQueueBtn.disabled = uploading || sessionGone || queue.length === 0;
-    els.captionInput.disabled = uploading || sessionGone;
-    els.gallerySearch.disabled = uploading || sessionGone;
-    els.closeLinkBtn.disabled = uploading || sessionGone;
+    const locked = isLocked();
+    els.startUploadBtn.disabled = locked || queuedCount === 0;
+    els.addMoreBtn.disabled = locked;
+    els.clearQueueBtn.disabled = locked || queue.length === 0;
+    els.captionInput.disabled = locked;
+    els.gallerySearch.disabled = locked;
+    els.closeLinkBtn.disabled = locked;
     const checkboxes = els.galleryList.querySelectorAll('input[type="checkbox"]');
-    for (const cb of checkboxes) cb.disabled = uploading || sessionGone;
+    for (const cb of checkboxes) cb.disabled = locked;
+  }
+
+  const PAUSED_MESSAGE = 'Lost connection to the server. Nothing has been lost: press Resume to continue where it stopped.';
+
+  // Shows the progress card, Stop and Resume for the current run state.
+  function renderRun() {
+    switch (run.status) {
+      case 'idle':
+        els.progressBar.classList.add('hidden');
+        els.resumeBtn.classList.add('hidden');
+        break;
+      case 'starting':
+        els.progressBar.classList.remove('hidden');
+        els.resumeBtn.classList.add('hidden');
+        els.stopBtn.classList.remove('hidden');
+        els.stopBtn.disabled = true;
+        els.stopBtn.textContent = 'Stop after current file';
+        break;
+      case 'running':
+        els.progressBar.classList.remove('hidden');
+        els.resumeBtn.classList.add('hidden');
+        els.stopBtn.classList.remove('hidden');
+        els.stopBtn.disabled = run.stopRequested;
+        els.stopBtn.textContent = run.stopRequested ? 'Stopping after current file…' : 'Stop after current file';
+        break;
+      case 'paused':
+        els.progressBar.classList.remove('hidden');
+        els.progressText.textContent = PAUSED_MESSAGE;
+        els.stopBtn.classList.add('hidden');
+        els.resumeBtn.classList.remove('hidden');
+        els.resumeBtn.disabled = false;
+        break;
+      case 'ended':
+        break;
+      default:
+        unreachable(run);
+    }
+    updateAllRows();
+    updateControls();
   }
 
   function updateProgress(current, total, stored, batches) {
@@ -418,8 +537,8 @@
     for (const s of batch.skipped) runStats.skippedGalleries.add(s);
     for (const d of batch.differs) {
       const img = batch.images[d.image];
-      const base = img ? img.name : `file ${d.image + 1}`;
-      runStats.differs.push(`In ${d.gallery}, "${base}" was stored as "${d.name}" (name taken).`);
+      const shownName = img ? img.name : `file ${d.image + 1}`;
+      runStats.differs.push(`In ${d.gallery}, "${shownName}" was stored as "${d.name}" (name taken).`);
     }
     for (const img of batch.images) {
       const item = itemByServerId.get(img.id) || queue.find((q) => q.serverId === img.id);
@@ -505,7 +624,7 @@
   async function loadState(preserveSelections = false) {
     clearError();
     clearStorageChanged();
-    const { res, data } = await apiJson('/batch/state', { method: 'GET' });
+    const { res, data } = await apiJson(`${base}/state`, { method: 'GET' });
     if (res.status === 401) {
       showExpired();
       return false;
@@ -534,34 +653,32 @@
     return true;
   }
 
-  const FLUSH_RETRY_DELAYS_MS = [1000, 2000, 4000];
+  const RETRY_DELAYS_MS = [1000, 2000, 4000];
 
-  // Retries the final flush on network errors, unreadable 2xx bodies (a truncated response), and 5xx responses other
-  // than BATCH_FLUSH_FAILED. The server keeps the run's saved result, so a retry after a lost response returns it
-  // instead of saving twice.
-  async function postFinalFlush(runId) {
+  // Sends a POST /file or /flush, retrying when its outcome is unknown: the request failed, a 2xx body was unreadable
+  // (a truncated reply), or a 5xx other than BATCH_FLUSH_FAILED. Retrying is safe: the server replays a file's result by
+  // its X-File-Key and a final flush's result by its runId. Resolves to { kind: 'reply', res, data }, or { kind: 'lost' }
+  // when every attempt's outcome stayed unknown.
+  async function sendWithRetry(url, makeOptions) {
     for (let attempt = 0; ; attempt += 1) {
+      let out = null;
       try {
-        const out = await apiJson('/batch/flush', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': state.csrfToken,
-          },
-          body: JSON.stringify({ runId }),
-        });
-        const retryable =
-          (out.res.ok && !out.data) || (out.res.status >= 500 && !(out.data && out.data.code === 'BATCH_FLUSH_FAILED'));
-        if (!retryable || attempt >= FLUSH_RETRY_DELAYS_MS.length) return out;
-      } catch (err) {
-        if (attempt >= FLUSH_RETRY_DELAYS_MS.length) throw err;
+        out = await apiJson(url, makeOptions());
+      } catch {
+        out = null;
       }
-      await new Promise((resolve) => setTimeout(resolve, FLUSH_RETRY_DELAYS_MS[attempt]));
+      if (out) {
+        const unknown =
+          (out.res.ok && !out.data) || (out.res.status >= 500 && !(out.data && out.data.code === 'BATCH_FLUSH_FAILED'));
+        if (!unknown) return { kind: 'reply', res: out.res, data: out.data };
+      }
+      if (attempt >= RETRY_DELAYS_MS.length) return { kind: 'lost' };
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
     }
   }
 
   function postStart(replaceRunId) {
-    return apiJson('/batch/start', {
+    return apiJson(`${base}/start`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -583,15 +700,23 @@
   // Another tab started a new run, which ended this one. Files saved so far stay saved; the rest go back in the queue.
   function handleRunTakenOver(runStats) {
     resetUnstoredToQueued();
-    lastRunId = null;
+    dispatch({ type: 'TAKEN_OVER' });
     showError("This upload was stopped because it was started again from another tab. Files that weren't saved are back in the queue.");
     if (runStats.stored > 0 || runStats.rejected.length > 0) {
       renderSummary(runStats, true);
     }
   }
 
+  function doneCount(ctx) {
+    return ctx.toUpload.filter((i) => i.status !== 'queued' && i.status !== 'waiting' && i.status !== 'uploading').length;
+  }
+
+  function showRunProgress(ctx, extra = 0) {
+    updateProgress(doneCount(ctx) + extra, ctx.toUpload.length, ctx.runStats.stored, ctx.runStats.batches);
+  }
+
   async function runUpload() {
-    if (!state || uploading || sessionGone) return;
+    if (!state || run.status !== 'idle') return;
     const toUpload = queue.filter((item) => item.status === 'queued');
     if (!toUpload.length) return;
 
@@ -599,32 +724,34 @@
     clearStorageChanged();
     els.summaryCard.classList.add('hidden');
 
-    uploading = true;
-    stopRequested = false;
-    els.stopBtn.disabled = false;
-    els.stopBtn.textContent = 'Stop after current file';
-    els.progressBar.classList.remove('hidden');
-    updateAllRows();
-    updateControls();
+    const replaceRunId = run.lastRunId;
+    dispatch({ type: 'START' });
+    renderRun();
 
-    const runStats = {
-      stored: 0,
-      batches: 0,
-      galleries: new Set(),
-      skippedGalleries: new Set(),
-      differs: [],
-      rejected: [],
+    const ctx = {
+      toUpload,
+      runStats: {
+        stored: 0,
+        batches: 0,
+        galleries: new Set(),
+        skippedGalleries: new Set(),
+        differs: [],
+        rejected: [],
+      },
+      stoppedEarly: false,
     };
-
-    updateProgress(0, toUpload.length, 0, 0);
+    showRunProgress(ctx);
 
     try {
-      let startRes = await postStart(lastRunId);
+      let startRes = await postStart(replaceRunId);
       if (startRes.res.status === 409 && startRes.data && startRes.data.code === 'RUN_IN_PROGRESS') {
         const replace = window.confirm(
           "Another upload from this link is still running, maybe in another tab. Stop it and start here? Files it hasn't saved yet will be discarded.",
         );
-        if (!replace) return;
+        if (!replace) {
+          dispatch({ type: 'START_FAILED' });
+          return;
+        }
         startRes = await postStart(startRes.data.activeRunId);
       }
 
@@ -633,15 +760,16 @@
         return;
       }
       if (startRes.res.status === 409 && startRes.data && startRes.data.code === 'STORAGE_CHANGED') {
+        dispatch({ type: 'START_FAILED' });
         if (startRes.data.storage) {
           state.storage = startRes.data.storage;
           updateHeader();
-          updateAllRows();
         }
         showStorageChanged(startRes.data.error || 'Your storage destination changed.');
         return;
       }
       if (!startRes.res.ok || !startRes.data) {
+        dispatch({ type: 'START_FAILED' });
         showError((startRes.data && startRes.data.error) || 'Could not start batch upload.');
         return;
       }
@@ -649,190 +777,243 @@
       if (startRes.data.storage) {
         state.storage = startRes.data.storage;
         updateHeader();
-        updateAllRows();
       }
-
-      const runId = startRes.data.runId;
-      lastRunId = runId;
-      let processed = 0;
-      let stoppedEarly = false;
-
-      for (const item of toUpload) {
-        if (stopRequested) {
-          stoppedEarly = true;
-          break;
-        }
-
-        if (item.file.size === 0 || item.file.size > state.storage.sizeLimit) {
-          item.status = 'skipped';
-          item.statusDetail =
-            item.file.size === 0
-              ? 'file is empty'
-              : `${formatSize(item.file.size)}, over the ${formatSize(state.storage.sizeLimit)} limit`;
-          runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
-          processed += 1;
-          updateRow(item);
-          updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
-          continue;
-        }
-
-        item.status = 'uploading';
-        updateRow(item);
-        updateProgress(processed + 1, toUpload.length, runStats.stored, runStats.batches);
-
-        const headers = {
-          'X-CSRF-Token': state.csrfToken,
-          'X-Run-Id': runId,
-          'X-Filename': encodeURIComponent(item.file.name),
-          'Content-Type': item.file.type || 'application/octet-stream',
-        };
-        const trimmedName = item.customName.trim();
-        if (trimmedName) {
-          headers['X-Custom-Name'] = encodeURIComponent(trimmedName);
-        }
-
-        let fileRes;
-        try {
-          fileRes = await apiJson('/batch/file', {
-            method: 'POST',
-            headers,
-            body: item.file,
-          });
-        } catch {
-          item.status = 'skipped';
-          item.statusDetail = 'Network error uploading this file';
-          runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
-          processed += 1;
-          updateRow(item);
-          updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
-          continue;
-        }
-
-        if (fileRes.res.status === 401) {
-          showExpired();
-          return;
-        }
-        if (fileRes.res.status === 409 && fileRes.data && fileRes.data.code === 'STORAGE_CHANGED') {
-          resetUnstoredToQueued();
-          if (fileRes.data.storage) {
-            state.storage = fileRes.data.storage;
-            updateHeader();
-          }
-          updateAllRows();
-          showStorageChanged(fileRes.data.error || 'Your storage destination changed during upload.');
-          return;
-        }
-        if (isRunTakenOver(fileRes)) {
-          handleRunTakenOver(runStats);
-          return;
-        }
-        if (fileRes.data && fileRes.data.code === 'BATCH_FLUSH_FAILED') {
-          const reason = fileRes.data.error || `Failed to save batch (${fileRes.res.status})`;
-          reconcileFailedIds(fileRes.data.failedIds, reason, runStats, item);
-          showError(reason);
-          processed += 1;
-          updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
-          if (fileRes.res.status === 403) {
-            stoppedEarly = true;
-            break;
-          }
-          continue;
-        }
-        if (!fileRes.res.ok || !fileRes.data) {
-          item.status = 'skipped';
-          item.statusDetail = (fileRes.data && fileRes.data.error) || `Upload failed (${fileRes.res.status})`;
-          runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
-          processed += 1;
-          updateRow(item);
-          updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
-          continue;
-        }
-
-        const result = fileRes.data;
-        if (result.status === 'rejected') {
-          item.status = 'skipped';
-          item.statusDetail = result.reason || 'Rejected';
-          runStats.rejected.push({ filename: item.file.name, reason: item.statusDetail });
-          updateRow(item);
-        } else {
-          item.serverId = result.id;
-          itemByServerId.set(result.id, item);
-          item.status = result.status === 'stored' ? 'stored' : 'cleaned';
-          updateRow(item);
-        }
-        // A rejected file can still carry a batch of earlier files that was saved just before it.
-        if (Array.isArray(result.flushedBatches)) {
-          for (const batch of result.flushedBatches) {
-            applyFlushedBatch(batch, runStats);
-          }
-        }
-
-        processed += 1;
-        updateProgress(processed, toUpload.length, runStats.stored, runStats.batches);
-      }
-
-      const flushRes = await postFinalFlush(runId);
-
-      if (flushRes.res.status === 401) {
-        showExpired();
-        return;
-      }
-      if (flushRes.res.status === 409 && flushRes.data && flushRes.data.code === 'STORAGE_CHANGED') {
-        resetUnstoredToQueued();
-        if (flushRes.data.storage) {
-          state.storage = flushRes.data.storage;
-          updateHeader();
-        }
-        updateAllRows();
-        showStorageChanged(flushRes.data.error || 'Your storage destination changed before saving the final batch.');
-        return;
-      }
-      if (isRunTakenOver(flushRes)) {
-        handleRunTakenOver(runStats);
-        return;
-      }
-      if (flushRes.data && flushRes.data.code === 'BATCH_FLUSH_FAILED') {
-        const reason = flushRes.data.error || 'Failed to save the final batch.';
-        reconcileFailedIds(flushRes.data.failedIds, reason, runStats);
-        resetUnstoredToQueued();
-        showError(reason);
-        if (runStats.stored > 0 || runStats.rejected.length > 0) {
-          renderSummary(runStats, stoppedEarly);
-        }
-        return;
-      }
-      if (!flushRes.res.ok || !flushRes.data) {
-        resetUnstoredToQueued();
-        showError((flushRes.data && flushRes.data.error) || 'Failed to save the final batch.');
-        if (runStats.stored > 0 || runStats.rejected.length > 0) {
-          renderSummary(runStats, stoppedEarly);
-        }
-        return;
-      }
-
-      if (flushRes.data.flushedBatch) {
-        applyFlushedBatch(flushRes.data.flushedBatch, runStats);
-      }
-
-      renderSummary(runStats, stoppedEarly);
+      dispatch({ type: 'STARTED', runId: startRes.data.runId, ctx });
     } catch (err) {
-      resetUnstoredToQueued();
-      showError(err instanceof Error ? err.message : 'Network error during upload.');
+      dispatch({ type: 'START_FAILED' });
+      showError(err instanceof Error ? err.message : 'Network error starting the upload.');
+      return;
     } finally {
-      uploading = false;
-      els.progressBar.classList.add('hidden');
-      updateAllRows();
-      updateControls();
+      renderRun();
+    }
+
+    await driveRun('file');
+  }
+
+  function resumeRun() {
+    if (run.status !== 'paused') return;
+    const stage = run.at.stage;
+    clearError();
+    dispatch({ type: 'RESUME' });
+    renderRun();
+    showRunProgress(run.ctx);
+    void driveRun(stage);
+  }
+
+  // Carries the running run on from `stage` ('file' or 'flush') until it ends or pauses.
+  async function driveRun(stage) {
+    if (run.status !== 'running') return;
+    const { runId, ctx } = run;
+    try {
+      if (stage === 'file') {
+        const next = await uploadFiles(runId, ctx);
+        if (next === 'halt') return;
+      }
+      if (!isCurrentRun(runId)) return;
+      await finishRun(runId, ctx);
+    } catch (err) {
+      if (isCurrentRun(runId)) {
+        resetUnstoredToQueued();
+        dispatch({ type: 'FINISH' });
+        showError(err instanceof Error ? err.message : 'Network error during upload.');
+      }
+    } finally {
+      renderRun();
     }
   }
 
+  function fileHeaders(runId, item) {
+    const headers = {
+      'X-CSRF-Token': state.csrfToken,
+      'X-Run-Id': runId,
+      'X-File-Key': item.key,
+      'X-Filename': encodeURIComponent(item.file.name),
+      'Content-Type': item.file.type || 'application/octet-stream',
+    };
+    const trimmedName = item.customName.trim();
+    if (trimmedName) {
+      headers['X-Custom-Name'] = encodeURIComponent(trimmedName);
+    }
+    return headers;
+  }
+
+  function skipItem(item, reason, runStats) {
+    item.status = 'skipped';
+    item.statusDetail = reason;
+    runStats.rejected.push({ filename: item.file.name, reason });
+    updateRow(item);
+  }
+
+  // Uploads the run's queued files (and a file left waiting by a pause) in order. Resolves to 'flush' when the final
+  // flush should follow, or 'halt' when the run has paused or ended.
+  async function uploadFiles(runId, ctx) {
+    const { runStats } = ctx;
+    for (const item of ctx.toUpload) {
+      if (item.status !== 'queued' && item.status !== 'waiting') continue;
+      if (!isCurrentRun(runId)) return 'halt';
+      // A waiting file is always resent: its earlier attempt may already have been saved.
+      if (run.stopRequested && item.status === 'queued') {
+        ctx.stoppedEarly = true;
+        return 'flush';
+      }
+
+      if (item.file.size === 0 || item.file.size > state.storage.sizeLimit) {
+        skipItem(
+          item,
+          item.file.size === 0
+            ? 'file is empty'
+            : `${formatSize(item.file.size)}, over the ${formatSize(state.storage.sizeLimit)} limit`,
+          runStats,
+        );
+        showRunProgress(ctx);
+        continue;
+      }
+
+      item.status = 'uploading';
+      updateRow(item);
+      showRunProgress(ctx, 1);
+
+      const fileRes = await sendWithRetry(`${base}/file`, () => ({
+        method: 'POST',
+        headers: fileHeaders(runId, item),
+        body: item.file,
+      }));
+      if (!isCurrentRun(runId)) return 'halt';
+
+      if (fileRes.kind === 'lost') {
+        // The file may or may not have been saved (with earlier files, if it filled a batch). Resume resends it with
+        // the same key, and the server answers with what really happened.
+        item.status = 'waiting';
+        updateRow(item);
+        dispatch({ type: 'PAUSE', at: { stage: 'file', itemKey: item.key } });
+        return 'halt';
+      }
+      if (fileRes.res.status === 401) {
+        showExpired();
+        return 'halt';
+      }
+      if (fileRes.res.status === 409 && fileRes.data && fileRes.data.code === 'STORAGE_CHANGED') {
+        resetUnstoredToQueued();
+        dispatch({ type: 'FINISH' });
+        if (fileRes.data.storage) {
+          state.storage = fileRes.data.storage;
+          updateHeader();
+        }
+        showStorageChanged(fileRes.data.error || 'Your storage destination changed during upload.');
+        return 'halt';
+      }
+      if (isRunTakenOver(fileRes)) {
+        handleRunTakenOver(runStats);
+        return 'halt';
+      }
+      if (fileRes.data && fileRes.data.code === 'BATCH_FLUSH_FAILED') {
+        const reason = fileRes.data.error || `Failed to save batch (${fileRes.res.status})`;
+        reconcileFailedIds(fileRes.data.failedIds, reason, runStats, item);
+        showError(reason);
+        showRunProgress(ctx);
+        if (fileRes.res.status === 403) {
+          ctx.stoppedEarly = true;
+          return 'flush';
+        }
+        continue;
+      }
+      if (!fileRes.res.ok || !fileRes.data) {
+        skipItem(item, (fileRes.data && fileRes.data.error) || `Upload failed (${fileRes.res.status})`, runStats);
+        showRunProgress(ctx);
+        continue;
+      }
+
+      const result = fileRes.data;
+      if (result.status === 'rejected') {
+        skipItem(item, result.reason || 'Rejected', runStats);
+      } else {
+        item.serverId = result.id;
+        itemByServerId.set(result.id, item);
+        item.status = result.status === 'stored' ? 'stored' : 'cleaned';
+        updateRow(item);
+      }
+      // A rejected file can still carry a batch of earlier files that was saved just before it.
+      if (Array.isArray(result.flushedBatches)) {
+        for (const batch of result.flushedBatches) {
+          applyFlushedBatch(batch, runStats);
+        }
+      }
+      showRunProgress(ctx);
+    }
+    return 'flush';
+  }
+
+  // Saves whatever is still staged and ends the run, or pauses it if the reply is lost. The server keeps a finished
+  // run's result, so resending the same runId after a lost reply returns it instead of saving twice.
+  async function finishRun(runId, ctx) {
+    const { runStats } = ctx;
+    const flushRes = await sendWithRetry(`${base}/flush`, () => ({
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': state.csrfToken,
+      },
+      body: JSON.stringify({ runId }),
+    }));
+    if (!isCurrentRun(runId)) return;
+
+    if (flushRes.kind === 'lost') {
+      dispatch({ type: 'PAUSE', at: { stage: 'flush' } });
+      return;
+    }
+    if (flushRes.res.status === 401) {
+      showExpired();
+      return;
+    }
+    if (flushRes.res.status === 409 && flushRes.data && flushRes.data.code === 'STORAGE_CHANGED') {
+      resetUnstoredToQueued();
+      dispatch({ type: 'FINISH' });
+      if (flushRes.data.storage) {
+        state.storage = flushRes.data.storage;
+        updateHeader();
+      }
+      showStorageChanged(flushRes.data.error || 'Your storage destination changed before saving the final batch.');
+      return;
+    }
+    if (isRunTakenOver(flushRes)) {
+      handleRunTakenOver(runStats);
+      return;
+    }
+    if (flushRes.data && flushRes.data.code === 'BATCH_FLUSH_FAILED') {
+      const reason = flushRes.data.error || 'Failed to save the final batch.';
+      reconcileFailedIds(flushRes.data.failedIds, reason, runStats);
+      resetUnstoredToQueued();
+      dispatch({ type: 'FINISH' });
+      showError(reason);
+      if (runStats.stored > 0 || runStats.rejected.length > 0) {
+        renderSummary(runStats, ctx.stoppedEarly);
+      }
+      return;
+    }
+    if (!flushRes.res.ok || !flushRes.data) {
+      resetUnstoredToQueued();
+      dispatch({ type: 'FINISH' });
+      showError((flushRes.data && flushRes.data.error) || 'Failed to save the final batch.');
+      if (runStats.stored > 0 || runStats.rejected.length > 0) {
+        renderSummary(runStats, ctx.stoppedEarly);
+      }
+      return;
+    }
+
+    if (flushRes.data.flushedBatch) {
+      applyFlushedBatch(flushRes.data.flushedBatch, runStats);
+    }
+    dispatch({ type: 'FINISH' });
+    renderSummary(runStats, ctx.stoppedEarly);
+  }
+
   async function closeLink() {
-    if (!state || uploading || sessionGone) return;
+    if (!state || isLocked()) return;
     clearError();
     els.closeLinkBtn.disabled = true;
     els.summaryCloseBtn.disabled = true;
     try {
-      const { res, data } = await apiJson('/batch/close', {
+      const { res, data } = await apiJson(`${base}/close`, {
         method: 'POST',
         headers: { 'X-CSRF-Token': state.csrfToken },
       });
@@ -849,7 +1030,7 @@
     } catch {
       showError('Network error while closing link. Please try again.');
     } finally {
-      if (!sessionGone) {
+      if (run.status !== 'ended') {
         els.summaryCloseBtn.disabled = false;
         updateControls();
       }
@@ -858,11 +1039,11 @@
 
   // Event bindings
   els.dropZone.addEventListener('click', () => {
-    if (!uploading && !sessionGone) els.fileInput.click();
+    if (!isLocked()) els.fileInput.click();
   });
 
   els.dropZone.addEventListener('keydown', (e) => {
-    if ((e.key === 'Enter' || e.key === ' ') && !uploading && !sessionGone) {
+    if ((e.key === 'Enter' || e.key === ' ') && !isLocked()) {
       e.preventDefault();
       els.fileInput.click();
     }
@@ -870,12 +1051,12 @@
 
   els.dropZone.addEventListener('dragenter', (e) => {
     e.preventDefault();
-    if (!uploading && !sessionGone) els.dropZone.classList.add('drag-active');
+    if (!isLocked()) els.dropZone.classList.add('drag-active');
   });
 
   els.dropZone.addEventListener('dragover', (e) => {
     e.preventDefault();
-    if (!uploading && !sessionGone) els.dropZone.classList.add('drag-active');
+    if (!isLocked()) els.dropZone.classList.add('drag-active');
   });
 
   els.dropZone.addEventListener('dragleave', (e) => {
@@ -898,11 +1079,11 @@
   });
 
   els.addMoreBtn.addEventListener('click', () => {
-    if (!uploading && !sessionGone) els.fileInput.click();
+    if (!isLocked()) els.fileInput.click();
   });
 
   els.clearQueueBtn.addEventListener('click', () => {
-    if (!uploading) clearQueue();
+    if (!isLocked()) clearQueue();
   });
 
   els.gallerySearch.addEventListener('input', renderGalleries);
@@ -916,10 +1097,11 @@
   });
 
   els.stopBtn.addEventListener('click', () => {
-    stopRequested = true;
-    els.stopBtn.disabled = true;
-    els.stopBtn.textContent = 'Stopping after current file…';
+    dispatch({ type: 'STOP' });
+    renderRun();
   });
+
+  els.resumeBtn.addEventListener('click', resumeRun);
 
   els.reloadStorageBtn.addEventListener('click', () => {
     void loadState(true);
@@ -940,7 +1122,7 @@
   });
 
   window.addEventListener('beforeunload', (e) => {
-    if (uploading) {
+    if (isBusy()) {
       e.preventDefault();
       e.returnValue = '';
       return;

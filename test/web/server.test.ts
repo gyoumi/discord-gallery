@@ -60,6 +60,16 @@ function extractCookiePair(res: Response, name: string): string {
   return header.split(';', 1)[0]!;
 }
 
+/** The per-session base path that the app page and its API live under. */
+function batchPath(sessionId: string): string {
+  return `/batch/s/${sessionId}`;
+}
+
+/** Matches a Set-Cookie `Path=` attribute scoped to exactly this session's base path. */
+function sessionCookiePath(sessionId: string): RegExp {
+  return new RegExp(`;\\s*Path=/batch/s/${sessionId}\\s*(?:;|$)`, 'i');
+}
+
 function assertSecurityHeaders(res: Response, context: string) {
   expect(res.headers.get('cache-control'), `${context}: Cache-Control`).toBe('no-store');
   expect(res.headers.get('referrer-policy'), `${context}: Referrer-Policy`).toBe('no-referrer');
@@ -155,7 +165,7 @@ describe('batch web server', () => {
     assertSecurityHeaders(res, 'GET /health');
   });
 
-  it('exchanges /u/:token via a 200 same-origin landing page with a scoped HttpOnly SameSite=Strict cookie (Secure only on https), serves /batch/landing.js, and rejects unknown or expired tokens with 410', async () => {
+  it('exchanges /u/:token via a 200 same-origin landing page with a per-session-path HttpOnly SameSite=Strict cookie (Secure only on https) and a batch-path meta, serves /batch/landing.js, and rejects unknown or expired tokens with 410', async () => {
     let clock = 10_000;
     const httpSrv = await startServer({ publicUrl: 'http://batch.test', now: () => clock });
     const httpSession = httpSrv.sessions.create({ userId: 'u1', displayName: 'Olive' });
@@ -168,13 +178,18 @@ describe('batch web server', () => {
     expect(httpCookie, 'HTTP Set-Cookie carries cookieSecret').toContain(`${SESSION_COOKIE}=${httpSession.cookieSecret}`);
     expect(httpCookie, 'HTTP Set-Cookie sets HttpOnly').toMatch(/;\s*HttpOnly\b/i);
     expect(httpCookie, 'HTTP Set-Cookie sets SameSite=Strict').toMatch(/;\s*SameSite=Strict\b/i);
-    expect(httpCookie, 'HTTP Set-Cookie scopes Path=/batch').toMatch(/;\s*Path=\/batch\b/i);
+    expect(httpCookie, `HTTP Set-Cookie scopes Path=${batchPath(httpSession.id)} (this session only, not all of /batch)`).toMatch(
+      sessionCookiePath(httpSession.id),
+    );
     expect(httpCookie, 'HTTP Set-Cookie sets Max-Age=7200').toMatch(/;\s*Max-Age=7200\b/i);
     expect(httpCookie, 'HTTP Set-Cookie omits Secure when publicUrl is http').not.toMatch(/;\s*Secure\b/i);
     const httpHtml = await okHttp.text();
     expect(httpHtml, 'HTTP /u/:token landing HTML references /batch/landing.js').toContain('/batch/landing.js');
-    expect(httpHtml, 'HTTP /u/:token landing HTML contains fallback <a href="/batch"> link').toMatch(
-      /<a\b[^>]*href=["']\/batch["'][^>]*>/i,
+    expect(httpHtml, `HTTP /u/:token landing HTML tells landing.js to go to ${batchPath(httpSession.id)} via <meta name="batch-path">`).toMatch(
+      new RegExp(`<meta\\s+name=["']batch-path["']\\s+content=["']${batchPath(httpSession.id)}["']\\s*/?>`, 'i'),
+    );
+    expect(httpHtml, `HTTP /u/:token landing HTML contains fallback <a href="${batchPath(httpSession.id)}"> link`).toMatch(
+      new RegExp(`<a\\b[^>]*href=["']${batchPath(httpSession.id)}["'][^>]*>`, 'i'),
     );
 
     const landingJs = await fetch(`${httpSrv.baseUrl}/batch/landing.js`);
@@ -184,7 +199,9 @@ describe('batch web server', () => {
     );
     assertSecurityHeaders(landingJs, 'GET /batch/landing.js');
     const landingBody = await landingJs.text();
-    expect(landingBody, 'GET /batch/landing.js navigates to /batch').toMatch(
+    expect(landingBody, 'GET /batch/landing.js reads the batch-path meta').toContain('batch-path');
+    expect(landingBody, 'GET /batch/landing.js navigates via location').toMatch(/location\.(?:replace|assign|href)\s*(?:\(|=)/);
+    expect(landingBody, 'GET /batch/landing.js no longer hard-codes the unscoped /batch page').not.toMatch(
       /location\.(?:replace|assign|href)\s*(?:\(|=)\s*['"]\/batch['"]/,
     );
 
@@ -205,29 +222,33 @@ describe('batch web server', () => {
     expect(httpsCookie, 'HTTPS Set-Cookie includes Secure when publicUrl is https').toMatch(/;\s*Secure\b/i);
     expect(httpsCookie, 'HTTPS Set-Cookie sets HttpOnly').toMatch(/;\s*HttpOnly\b/i);
     expect(httpsCookie, 'HTTPS Set-Cookie sets SameSite=Strict').toMatch(/;\s*SameSite=Strict\b/i);
-    expect(httpsCookie, 'HTTPS Set-Cookie scopes Path=/batch').toMatch(/;\s*Path=\/batch\b/i);
+    expect(httpsCookie, `HTTPS Set-Cookie scopes Path=${batchPath(httpsSession.id)}`).toMatch(sessionCookiePath(httpsSession.id));
     expect(httpsCookie, 'HTTPS Set-Cookie sets Max-Age=7200').toMatch(/;\s*Max-Age=7200\b/i);
     const httpsHtml = await okHttps.text();
     expect(httpsHtml, 'HTTPS /u/:token landing HTML references /batch/landing.js').toContain('/batch/landing.js');
-    expect(httpsHtml, 'HTTPS /u/:token landing HTML contains fallback <a href="/batch"> link').toMatch(
-      /<a\b[^>]*href=["']\/batch["'][^>]*>/i,
+    expect(httpsHtml, `HTTPS /u/:token landing HTML carries <meta name="batch-path" content="${batchPath(httpsSession.id)}">`).toMatch(
+      new RegExp(`<meta\\s+name=["']batch-path["']\\s+content=["']${batchPath(httpsSession.id)}["']\\s*/?>`, 'i'),
+    );
+    expect(httpsHtml, `HTTPS /u/:token landing HTML contains fallback <a href="${batchPath(httpsSession.id)}"> link`).toMatch(
+      new RegExp(`<a\\b[^>]*href=["']${batchPath(httpsSession.id)}["'][^>]*>`, 'i'),
     );
   });
 
-  it('guards /batch with session cookie, serves HTML referencing app.css and app.js, and serves those assets', async () => {
+  it('guards /batch/s/:id with session cookie, serves HTML referencing app.css and app.js, and serves those assets without a cookie', async () => {
     const { baseUrl, sessions } = await startServer();
     const session = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const pagePath = batchPath(session.id);
 
-    expect((await fetch(`${baseUrl}/batch`)).status, 'GET /batch without cookie returns 401').toBe(401);
+    expect((await fetch(`${baseUrl}${pagePath}`)).status, `GET ${pagePath} without cookie returns 401`).toBe(401);
     expect(
-      (await fetch(`${baseUrl}/batch`, { headers: { Cookie: `${SESSION_COOKIE}=bogus` } })).status,
-      'GET /batch with invalid cookie returns 401',
+      (await fetch(`${baseUrl}${pagePath}`, { headers: { Cookie: `${SESSION_COOKIE}=bogus` } })).status,
+      `GET ${pagePath} with invalid cookie returns 401`,
     ).toBe(401);
 
-    const page = await fetch(`${baseUrl}/batch`, { headers: { Cookie: `${SESSION_COOKIE}=${session.cookieSecret}` } });
-    expect(page.status, 'GET /batch with valid cookie returns 200').toBe(200);
-    expect(page.headers.get('content-type') ?? '', 'GET /batch content-type is HTML').toContain('text/html');
-    assertSecurityHeaders(page, 'GET /batch');
+    const page = await fetch(`${baseUrl}${pagePath}`, { headers: { Cookie: `${SESSION_COOKIE}=${session.cookieSecret}` } });
+    expect(page.status, `GET ${pagePath} with valid cookie returns 200`).toBe(200);
+    expect(page.headers.get('content-type') ?? '', `GET ${pagePath} content-type is HTML`).toContain('text/html');
+    assertSecurityHeaders(page, `GET ${pagePath}`);
     const html = await page.text();
     expect(html, 'HTML references /batch/app.css').toContain('/batch/app.css');
     expect(html, 'HTML references /batch/app.js').toContain('/batch/app.js');
@@ -243,20 +264,21 @@ describe('batch web server', () => {
     expect((await js.text()).length, 'app.js body is non-empty').toBeGreaterThan(0);
   });
 
-  it('guards /batch/state and returns full session, storage, galleries, limits, and totals state', async () => {
+  it('guards /batch/s/:id/state and returns full session, storage, galleries, limits, and totals state', async () => {
     const { baseUrl, sessions } = await startServer();
     const session = sessions.create({ userId: 'u1', displayName: 'Olive', preselect: 'G1' });
+    const statePath = `${batchPath(session.id)}/state`;
 
-    expect((await fetch(`${baseUrl}/batch/state`)).status, 'GET /batch/state without cookie returns 401').toBe(401);
+    expect((await fetch(`${baseUrl}${statePath}`)).status, `GET ${statePath} without cookie returns 401`).toBe(401);
 
-    const res = await fetch(`${baseUrl}/batch/state`, {
+    const res = await fetch(`${baseUrl}${statePath}`, {
       headers: { Cookie: `${SESSION_COOKIE}=${session.cookieSecret}` },
     });
-    expect(res.status, 'GET /batch/state with valid cookie returns 200').toBe(200);
-    assertSecurityHeaders(res, 'GET /batch/state');
+    expect(res.status, `GET ${statePath} with valid cookie returns 200`).toBe(200);
+    assertSecurityHeaders(res, `GET ${statePath}`);
 
     const state = (await res.json()) as Record<string, unknown>;
-    expect(state, 'GET /batch/state JSON payload').toMatchObject({
+    expect(state, `GET ${statePath} JSON payload`).toMatchObject({
       csrfToken: session.csrfToken,
       user: { displayName: 'Olive' },
       storage: {
@@ -280,12 +302,12 @@ describe('batch web server', () => {
     );
   });
 
-  it('enforces session cookie (401), X-CSRF-Token (403), and Origin (403) on every mutating /batch endpoint', async () => {
+  it('enforces session cookie (401), X-CSRF-Token (403), and Origin (403) on every mutating /batch/s/:id endpoint', async () => {
     const { baseUrl, origin, sessions } = await startServer();
     const session = sessions.create({ userId: 'u1', displayName: 'Olive' });
     const cookie = `${SESSION_COOKIE}=${session.cookieSecret}`;
 
-    const endpoints = ['/batch/start', '/batch/file', '/batch/flush', '/batch/close'] as const;
+    const endpoints = ['/start', '/file', '/flush', '/close'].map((p) => `${batchPath(session.id)}${p}`);
     for (const path of endpoints) {
       const noCookie = await fetch(`${baseUrl}${path}`, {
         method: 'POST',
@@ -325,6 +347,83 @@ describe('batch web server', () => {
     }
   });
 
+  it('returns 404 for the old unscoped /batch page and API routes, even with a valid cookie, CSRF token and Origin', async () => {
+    const { baseUrl, origin, sessions } = await startServer();
+    const session = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const headers = { Cookie: `${SESSION_COOKIE}=${session.cookieSecret}`, Origin: origin, 'X-CSRF-Token': session.csrfToken };
+
+    for (const [method, path] of [
+      ['GET', '/batch'],
+      ['GET', '/batch/state'],
+      ['POST', '/batch/start'],
+      ['POST', '/batch/file'],
+      ['POST', '/batch/flush'],
+      ['POST', '/batch/close'],
+    ] as const) {
+      const res = await fetch(`${baseUrl}${path}`, { method, headers });
+      expect(res.status, `${method} ${path} (old unscoped route) returns 404`).toBe(404);
+    }
+    expect(sessions.getByCookie(session.cookieSecret), 'POST /batch/close (404) did not close the session').toBe(session);
+  });
+
+  it("returns 401 when the cookie belongs to a different session than the :id in /batch/s/:id, for the page and every API route", async () => {
+    const { baseUrl, origin, sessions } = await startServer();
+    const a = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const b = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    // A's cookie, CSRF token and a correct Origin, aimed at B's paths.
+    const aHeaders = { Cookie: `${SESSION_COOKIE}=${a.cookieSecret}`, Origin: origin, 'X-CSRF-Token': a.csrfToken };
+    const bBase = `${baseUrl}${batchPath(b.id)}`;
+
+    const page = await fetch(bBase, { headers: aHeaders });
+    expect(page.status, "GET /batch/s/<B> with A's cookie returns 401").toBe(401);
+    expect(page.headers.get('content-type') ?? '', "GET /batch/s/<B> with A's cookie serves HTML").toContain('text/html');
+    expect(await page.text(), "GET /batch/s/<B> with A's cookie serves the expired-session page").toContain('Session expired');
+
+    const state = await fetch(`${bBase}/state`, { headers: aHeaders });
+    expect({ status: state.status, body: await state.json() }, "GET /batch/s/<B>/state with A's cookie").toEqual({
+      status: 401,
+      body: { error: 'Session expired' },
+    });
+
+    for (const p of ['/start', '/file', '/flush', '/close']) {
+      const res = await fetch(`${bBase}${p}`, {
+        method: 'POST',
+        headers: { ...aHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect({ status: res.status, body: await res.json() }, `POST /batch/s/<B>${p} with A's cookie`).toEqual({
+        status: 401,
+        body: { error: 'Session expired' },
+      });
+    }
+
+    const unknownId = await fetch(`${baseUrl}${batchPath('00000000-0000-4000-8000-000000000000')}/state`, { headers: aHeaders });
+    expect(unknownId.status, "GET /batch/s/<unknown id>/state with A's valid cookie returns 401").toBe(401);
+
+    expect(sessions.getByCookie(a.cookieSecret), "session A is still open after the cross-session POST /close").toBe(a);
+    expect(sessions.getByCookie(b.cookieSecret), "session B is still open after A's cookie hit its /close").toBe(b);
+  });
+
+  it('lets two sessions for the same user, each with its own per-path cookie from /u/:token, both load their own /batch/s/:id/state', async () => {
+    const { baseUrl, sessions } = await startServer();
+    const first = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const second = sessions.create({ userId: 'u1', displayName: 'Olive' });
+
+    const firstCookie = extractCookiePair(await fetch(`${baseUrl}/u/${first.token}`, { redirect: 'manual' }), SESSION_COOKIE);
+    const secondCookie = extractCookiePair(await fetch(`${baseUrl}/u/${second.token}`, { redirect: 'manual' }), SESSION_COOKIE);
+
+    for (const [label, session, cookie] of [
+      ['first', first, firstCookie],
+      ['second', second, secondCookie],
+    ] as const) {
+      const res = await fetch(`${baseUrl}${batchPath(session.id)}/state`, { headers: { Cookie: cookie } });
+      expect(res.status, `${label} session's GET /batch/s/<own id>/state with its own cookie returns 200`).toBe(200);
+      expect(((await res.json()) as { csrfToken: string }).csrfToken, `${label} session's state carries its own CSRF token`).toBe(
+        session.csrfToken,
+      );
+    }
+  });
+
   it('completes an end-to-end HTTP upload flow from /u/:token through start, file uploads, flush, and close', async () => {
     const { baseUrl, origin, sessions, storedCalls } = await startServer();
     const session = sessions.create({ userId: 'u1', displayName: 'Olive', preselect: 'G1' });
@@ -334,9 +433,10 @@ describe('batch web server', () => {
     expect(exchange.status, 'token exchange returns 200 landing HTML').toBe(200);
     expect(exchange.headers.get('content-type') ?? '', 'token exchange Content-Type is text/html').toContain('text/html');
     const cookie = extractCookiePair(exchange, SESSION_COOKIE);
+    const api = `${baseUrl}${batchPath(session.id)}`;
 
     // 2. Fetch state to obtain CSRF token and current storagePlaceKey.
-    const stateRes = await fetch(`${baseUrl}/batch/state`, { headers: { Cookie: cookie } });
+    const stateRes = await fetch(`${api}/state`, { headers: { Cookie: cookie } });
     expect(stateRes.status, 'state fetch succeeds').toBe(200);
     const state = (await stateRes.json()) as { csrfToken: string; storage: { placeKey: string } };
 
@@ -347,17 +447,17 @@ describe('batch web server', () => {
     };
 
     // 3. Start batch run.
-    const startRes = await fetch(`${baseUrl}/batch/start`, {
+    const startRes = await fetch(`${api}/start`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ galleryIds: ['G1'], caption: 'Kyoto trip', storagePlaceKey: state.storage.placeKey }),
     });
-    expect(startRes.status, 'POST /batch/start succeeds').toBe(200);
+    expect(startRes.status, 'POST /batch/s/:id/start succeeds').toBe(200);
     const { runId } = (await startRes.json()) as { runId: string };
     expect(runId, 'start returns runId').toBeTruthy();
 
     // 4. Upload two files with URI-encoded non-ASCII/space filename and optional custom name.
-    const file1Res = await fetch(`${baseUrl}/batch/file`, {
+    const file1Res = await fetch(`${api}/file`, {
       method: 'POST',
       headers: {
         ...authHeaders,
@@ -368,10 +468,10 @@ describe('batch web server', () => {
       },
       body: new Uint8Array(jpegBytes),
     });
-    expect(file1Res.status, 'POST /batch/file #1 succeeds').toBe(200);
+    expect(file1Res.status, 'POST /batch/s/:id/file #1 succeeds').toBe(200);
     expect(await file1Res.json(), 'file #1 staged response').toMatchObject({ status: 'staged', mime: 'image/jpeg' });
 
-    const file2Res = await fetch(`${baseUrl}/batch/file`, {
+    const file2Res = await fetch(`${api}/file`, {
       method: 'POST',
       headers: {
         ...authHeaders,
@@ -381,16 +481,16 @@ describe('batch web server', () => {
       },
       body: new Uint8Array(pngBytes),
     });
-    expect(file2Res.status, 'POST /batch/file #2 succeeds').toBe(200);
+    expect(file2Res.status, 'POST /batch/s/:id/file #2 succeeds').toBe(200);
     expect(await file2Res.json(), 'file #2 staged response').toMatchObject({ status: 'staged', mime: 'image/png' });
 
     // 5. Flush batch run.
-    const flushRes = await fetch(`${baseUrl}/batch/flush`, {
+    const flushRes = await fetch(`${api}/flush`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ runId }),
     });
-    expect(flushRes.status, 'POST /batch/flush succeeds').toBe(200);
+    expect(flushRes.status, 'POST /batch/s/:id/flush succeeds').toBe(200);
     const flushBody = (await flushRes.json()) as { totals?: { uploaded: number; rejected: number; batches: number } };
     expect(flushBody.totals, 'flush response reports updated totals').toEqual({ uploaded: 2, rejected: 0, batches: 1 });
     const flushSummaryJson = JSON.stringify(flushBody);
@@ -408,23 +508,26 @@ describe('batch web server', () => {
     ]);
 
     // 6. Close session: clears cookie and invalidates both link token and session cookie.
-    const closeRes = await fetch(`${baseUrl}/batch/close`, { method: 'POST', headers: authHeaders });
-    expect(closeRes.status, 'POST /batch/close succeeds').toBe(200);
+    const closeRes = await fetch(`${api}/close`, { method: 'POST', headers: authHeaders });
+    expect(closeRes.status, 'POST /batch/s/:id/close succeeds').toBe(200);
     const clearCookie = setCookieHeaders(closeRes).find((c) => c.startsWith(`${SESSION_COOKIE}=`)) ?? '';
-    expect(clearCookie, 'POST /batch/close clears cookie with Max-Age=0').toMatch(/;\s*Max-Age=0\b/i);
+    expect(clearCookie, 'POST /batch/s/:id/close clears cookie with Max-Age=0').toMatch(/;\s*Max-Age=0\b/i);
+    expect(clearCookie, 'POST /batch/s/:id/close clears the cookie on the same per-session Path it was set on').toMatch(
+      sessionCookiePath(session.id),
+    );
 
     const afterToken = await fetch(`${baseUrl}/u/${session.token}`, { redirect: 'manual' });
     expect(afterToken.status, 'GET /u/:token after close returns 410').toBe(410);
 
-    const afterState = await fetch(`${baseUrl}/batch/state`, { headers: { Cookie: cookie } });
-    expect(afterState.status, 'GET /batch/state after close returns 401').toBe(401);
+    const afterState = await fetch(`${api}/state`, { headers: { Cookie: cookie } });
+    expect(afterState.status, 'GET /batch/s/:id/state after close returns 401').toBe(401);
   });
 
-  it('returns 409 STORAGE_CHANGED with fresh storage details when POST /batch/start sends a stale storagePlaceKey', async () => {
+  it('returns 409 STORAGE_CHANGED with fresh storage details when POST /batch/s/:id/start sends a stale storagePlaceKey', async () => {
     const { baseUrl, origin, sessions } = await startServer();
     const session = sessions.create({ userId: 'u1', displayName: 'Olive' });
 
-    const res = await fetch(`${baseUrl}/batch/start`, {
+    const res = await fetch(`${baseUrl}${batchPath(session.id)}/start`, {
       method: 'POST',
       headers: {
         Cookie: `${SESSION_COOKIE}=${session.cookieSecret}`,
@@ -452,7 +555,7 @@ describe('batch web server', () => {
     });
   });
 
-  it('returns 403 or 502 with BATCH_FLUSH_FAILED JSON payload when storeBatch fails during POST /batch/flush', async () => {
+  it('returns 403 or 502 with BATCH_FLUSH_FAILED JSON payload when storeBatch fails during POST /batch/s/:id/flush', async () => {
     let storeMode: 'ok' | 'denied' | 'generic' = 'denied';
     let msgSeq = 0;
 
@@ -479,6 +582,7 @@ describe('batch web server', () => {
     });
 
     const session = sessions.create({ userId: 'u1', displayName: 'Olive' });
+    const api = `${baseUrl}${batchPath(session.id)}`;
     const authHeaders = {
       Cookie: `${SESSION_COOKIE}=${session.cookieSecret}`,
       Origin: origin,
@@ -486,7 +590,7 @@ describe('batch web server', () => {
     };
 
     // Case 1: storeBatch throws Denied -> 403 with BATCH_FLUSH_FAILED, failedIds, savedCount=0.
-    const start1 = await fetch(`${baseUrl}/batch/start`, {
+    const start1 = await fetch(`${api}/start`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) }),
@@ -494,7 +598,7 @@ describe('batch web server', () => {
     expect(start1.status, 'start run #1 succeeds').toBe(200);
     const { runId: runId1 } = (await start1.json()) as { runId: string };
 
-    const up1 = await fetch(`${baseUrl}/batch/file`, {
+    const up1 = await fetch(`${api}/file`, {
       method: 'POST',
       headers: { ...authHeaders, 'X-Run-Id': runId1, 'X-Filename': 'one.jpg', 'Content-Type': 'image/jpeg' },
       body: new Uint8Array(jpegBytes),
@@ -502,13 +606,13 @@ describe('batch web server', () => {
     expect(up1.status, 'upload file #1 staged').toBe(200);
     const staged1 = (await up1.json()) as { id: string };
 
-    const flushDenied = await fetch(`${baseUrl}/batch/flush`, {
+    const flushDenied = await fetch(`${api}/flush`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ runId: runId1 }),
     });
-    expect(flushDenied.status, 'POST /batch/flush returns 403 when storeBatch throws Denied').toBe(403);
-    assertSecurityHeaders(flushDenied, 'POST /batch/flush 403 BATCH_FLUSH_FAILED');
+    expect(flushDenied.status, 'POST /batch/s/:id/flush returns 403 when storeBatch throws Denied').toBe(403);
+    assertSecurityHeaders(flushDenied, 'POST /batch/s/:id/flush 403 BATCH_FLUSH_FAILED');
     const deniedBody = (await flushDenied.json()) as Record<string, unknown>;
     expect(deniedBody, '403 BATCH_FLUSH_FAILED JSON payload').toEqual({
       code: 'BATCH_FLUSH_FAILED',
@@ -519,7 +623,7 @@ describe('batch web server', () => {
 
     // Case 2: batch 1 (2 files) succeeds, then generic error on flush of file 3 -> 502 with savedCount=2.
     storeMode = 'ok';
-    const start2 = await fetch(`${baseUrl}/batch/start`, {
+    const start2 = await fetch(`${api}/start`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) }),
@@ -533,7 +637,7 @@ describe('batch web server', () => {
 
     expect(
       (
-        await fetch(`${baseUrl}/batch/file`, {
+        await fetch(`${api}/file`, {
           method: 'POST',
           headers: { ...authHeaders, 'X-Run-Id': runId2, 'X-Filename': 'b1-1.jpg', 'Content-Type': 'image/jpeg' },
           body: new Uint8Array(jpegBytes),
@@ -543,7 +647,7 @@ describe('batch web server', () => {
     ).toBe(200);
     expect(
       (
-        await fetch(`${baseUrl}/batch/file`, {
+        await fetch(`${api}/file`, {
           method: 'POST',
           headers: { ...authHeaders, 'X-Run-Id': runId2, 'X-Filename': 'b1-2.png', 'Content-Type': 'image/png' },
           body: new Uint8Array(pngBytes),
@@ -552,7 +656,7 @@ describe('batch web server', () => {
       'run #2 file 2 triggers successful batch 1 auto-flush',
     ).toBe(200);
 
-    const up3 = await fetch(`${baseUrl}/batch/file`, {
+    const up3 = await fetch(`${api}/file`, {
       method: 'POST',
       headers: { ...authHeaders, 'X-Run-Id': runId2, 'X-Filename': 'b2-1.jpg', 'Content-Type': 'image/jpeg' },
       body: new Uint8Array(thirdBytes),
@@ -561,13 +665,13 @@ describe('batch web server', () => {
     const staged3 = (await up3.json()) as { id: string };
 
     storeMode = 'generic';
-    const flushGeneric = await fetch(`${baseUrl}/batch/flush`, {
+    const flushGeneric = await fetch(`${api}/flush`, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ runId: runId2 }),
     });
-    expect(flushGeneric.status, 'POST /batch/flush returns 502 when storeBatch throws generic Error').toBe(502);
-    assertSecurityHeaders(flushGeneric, 'POST /batch/flush 502 BATCH_FLUSH_FAILED');
+    expect(flushGeneric.status, 'POST /batch/s/:id/flush returns 502 when storeBatch throws generic Error').toBe(502);
+    assertSecurityHeaders(flushGeneric, 'POST /batch/s/:id/flush 502 BATCH_FLUSH_FAILED');
     const genericBody = (await flushGeneric.json()) as {
       code?: unknown;
       error?: unknown;
@@ -594,22 +698,24 @@ describe('batch web server', () => {
       Origin: srv.origin,
       'X-CSRF-Token': session.csrfToken,
     };
+    const api = `${srv.baseUrl}${batchPath(session.id)}`;
+    /** POSTs JSON to this session's API; `path` is relative to /batch/s/:id (e.g. '/start'). */
     const postJson = (path: string, body: unknown) =>
-      fetch(`${srv.baseUrl}${path}`, {
+      fetch(`${api}${path}`, {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-    const postFile = (runId: string, filename: string, bytes: Buffer) =>
-      fetch(`${srv.baseUrl}/batch/file`, {
+    const postFile = (runId: string, filename: string, bytes: Buffer, extraHeaders: Record<string, string> = {}) =>
+      fetch(`${api}/file`, {
         method: 'POST',
-        headers: { ...authHeaders, 'X-Run-Id': runId, 'X-Filename': filename, 'Content-Type': 'image/jpeg' },
+        headers: { ...authHeaders, 'X-Run-Id': runId, 'X-Filename': filename, 'Content-Type': 'image/jpeg', ...extraHeaders },
         body: new Uint8Array(bytes),
       });
     return { ...srv, session, postJson, postFile };
   }
 
-  it('returns 502 BATCH_FLUSH_FAILED with failedIds when getDestination fails during POST /batch/flush', async () => {
+  it('returns 502 BATCH_FLUSH_FAILED with failedIds when getDestination fails during POST /batch/s/:id/flush', async () => {
     let destinationFails = false;
     const { postJson, postFile, storedCalls } = await authorizedClient({
       depsOverrides: {
@@ -620,7 +726,7 @@ describe('batch web server', () => {
       },
     });
 
-    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
     expect(start.status, 'start succeeds').toBe(200);
     const { runId } = (await start.json()) as { runId: string };
     const up = await postFile(runId, 'one.jpg', jpegBytes);
@@ -628,8 +734,8 @@ describe('batch web server', () => {
     const staged = (await up.json()) as { id: string };
 
     destinationFails = true;
-    const flush = await postJson('/batch/flush', { runId });
-    expect(flush.status, 'POST /batch/flush returns 502 when getDestination throws').toBe(502);
+    const flush = await postJson('/flush', { runId });
+    expect(flush.status, 'POST /batch/s/:id/flush returns 502 when getDestination throws').toBe(502);
     expect(await flush.json(), '502 BATCH_FLUSH_FAILED payload lists the staged file').toMatchObject({
       code: 'BATCH_FLUSH_FAILED',
       failedIds: [staged.id],
@@ -638,20 +744,20 @@ describe('batch web server', () => {
     expect(storedCalls, 'storeBatch never called').toHaveLength(0);
   });
 
-  it('returns 200 with the same flushedBatch when POST /batch/flush is retried with the same runId', async () => {
+  it('returns 200 with the same flushedBatch when POST /batch/s/:id/flush is retried with the same runId', async () => {
     const { postJson, postFile, storedCalls } = await authorizedClient();
 
-    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
     const { runId } = (await start.json()) as { runId: string };
     expect((await postFile(runId, 'one.jpg', jpegBytes)).status, 'file staged').toBe(200);
 
-    const first = await postJson('/batch/flush', { runId });
-    expect(first.status, 'first POST /batch/flush succeeds').toBe(200);
+    const first = await postJson('/flush', { runId });
+    expect(first.status, 'first POST /batch/s/:id/flush succeeds').toBe(200);
     const firstBody = (await first.json()) as { flushedBatch: unknown };
     expect(firstBody.flushedBatch, 'first flush stores the staged file').not.toBeNull();
 
-    const retry = await postJson('/batch/flush', { runId });
-    expect(retry.status, 'retried POST /batch/flush with the same runId returns 200').toBe(200);
+    const retry = await postJson('/flush', { runId });
+    expect(retry.status, 'retried POST /batch/s/:id/flush with the same runId returns 200').toBe(200);
     const retryBody = (await retry.json()) as { flushedBatch: unknown };
     expect(retryBody.flushedBatch, 'retried flush returns the same flushedBatch').toEqual(firstBody.flushedBatch);
     expect(storedCalls, 'storeBatch called only once').toHaveLength(1);
@@ -681,11 +787,11 @@ describe('batch web server', () => {
     return { queue: queue as BatchDeps['queue'], hold };
   }
 
-  it('returns 401 Session expired (not 409 INVALID_RUN) when the session is closed while POST /batch/file is in flight', async () => {
+  it('returns 401 Session expired (not 409 INVALID_RUN) when the session is closed while POST /batch/s/:id/file is in flight', async () => {
     const { queue, hold } = holdableQueue();
     const { postJson, postFile, sessions, session } = await authorizedClient({ depsOverrides: { queue } });
 
-    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
     expect(start.status, 'start succeeds').toBe(200);
     const { runId } = (await start.json()) as { runId: string };
 
@@ -698,22 +804,22 @@ describe('batch web server', () => {
     const res = await fileRes;
     expect(
       { status: res.status, body: await res.json() },
-      'POST /batch/file whose session closed mid-request returns the expired-session 401',
+      'POST /batch/s/:id/file whose session closed mid-request returns the expired-session 401',
     ).toEqual({ status: 401, body: { error: 'Session expired' } });
     await closing;
   });
 
-  it('returns 401 Session expired (not 409 INVALID_RUN) when the session is closed while POST /batch/flush is in flight', async () => {
+  it('returns 401 Session expired (not 409 INVALID_RUN) when the session is closed while POST /batch/s/:id/flush is in flight', async () => {
     const { queue, hold } = holdableQueue();
     const { postJson, postFile, sessions, session, storedCalls } = await authorizedClient({ depsOverrides: { queue } });
 
-    const start = await postJson('/batch/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
     expect(start.status, 'start succeeds').toBe(200);
     const { runId } = (await start.json()) as { runId: string };
     expect((await postFile(runId, 'one.jpg', jpegBytes)).status, 'file staged').toBe(200);
 
     const gate = hold();
-    const flushRes = postJson('/batch/flush', { runId });
+    const flushRes = postJson('/flush', { runId });
     await gate.entered;
     const closing = sessions.close(session);
     gate.release();
@@ -721,31 +827,75 @@ describe('batch web server', () => {
     const res = await flushRes;
     expect(
       { status: res.status, body: await res.json() },
-      'POST /batch/flush whose session closed mid-request returns the expired-session 401',
+      'POST /batch/s/:id/flush whose session closed mid-request returns the expired-session 401',
     ).toEqual({ status: 401, body: { error: 'Session expired' } });
     expect(storedCalls, 'nothing stored after the session closed').toHaveLength(0);
     await closing;
   });
 
-  it('returns 409 RUN_IN_PROGRESS for POST /batch/start while a run is active, and replaces it when replaceRunId matches', async () => {
+  it('returns 409 RUN_IN_PROGRESS for POST /batch/s/:id/start while a run is active, and replaces it when replaceRunId matches', async () => {
     const { postJson } = await authorizedClient();
     const startBody = { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) };
 
-    const first = await postJson('/batch/start', startBody);
+    const first = await postJson('/start', startBody);
     expect(first.status, 'first start succeeds').toBe(200);
     const { runId: firstRunId } = (await first.json()) as { runId: string };
 
-    const conflict = await postJson('/batch/start', startBody);
+    const conflict = await postJson('/start', startBody);
     expect(conflict.status, 'second start without replaceRunId returns 409').toBe(409);
     expect(await conflict.json(), '409 payload names the active run').toMatchObject({
       code: 'RUN_IN_PROGRESS',
       activeRunId: firstRunId,
     });
 
-    const replaced = await postJson('/batch/start', { ...startBody, replaceRunId: firstRunId });
+    const replaced = await postJson('/start', { ...startBody, replaceRunId: firstRunId });
     expect(replaced.status, 'start with matching replaceRunId returns 200').toBe(200);
     const { runId: secondRunId } = (await replaced.json()) as { runId: string };
     expect(secondRunId, 'replacement start returns a new runId').toBeTruthy();
     expect(secondRunId, 'replacement runId differs from the replaced one').not.toBe(firstRunId);
+  });
+
+  it('replays the same 200 JSON for a POST /batch/s/:id/file retried with the same X-File-Key, without preparing or storing again', async () => {
+    const runSerial = serial();
+    const queue = vi.fn(<T>(fn: () => Promise<T>) => runSerial(fn));
+    const { postJson, postFile, storedCalls } = await authorizedClient({
+      depsOverrides: { maxFilesPerMessage: 1, queue: queue as BatchDeps['queue'] },
+    });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    expect(start.status, 'start succeeds').toBe(200);
+    const { runId } = (await start.json()) as { runId: string };
+
+    // 64 chars, the longest allowed key, using every allowed character class.
+    const fileKey = `Ab9_-${'k'.repeat(59)}`;
+    const first = await postFile(runId, 'one.jpg', jpegBytes, { 'X-File-Key': fileKey });
+    expect(first.status, 'first POST with X-File-Key succeeds').toBe(200);
+    const firstBody = (await first.json()) as { status: string };
+    expect(firstBody.status, 'first file is stored by the 1-file auto-flush').toBe('stored');
+    expect(storedCalls, 'storeBatch called once for the first POST').toHaveLength(1);
+    const queuedAfterFirst = queue.mock.calls.length;
+
+    const retry = await postFile(runId, 'one.jpg', jpegBytes, { 'X-File-Key': fileKey });
+    expect(retry.status, 'retried POST with the same X-File-Key returns 200').toBe(200);
+    expect(await retry.json(), 'retried POST returns the same JSON body as the first').toEqual(firstBody);
+    expect(storedCalls, 'storeBatch is not called again for the retried X-File-Key').toHaveLength(1);
+    expect(queue.mock.calls.length, 'no prepare or flush work is queued for the retried X-File-Key').toBe(queuedAfterFirst);
+  });
+
+  it('returns 400 for a POST /batch/s/:id/file whose X-File-Key is not 1-64 characters of [A-Za-z0-9_-]', async () => {
+    const { postJson, postFile, storedCalls } = await authorizedClient({ depsOverrides: { maxFilesPerMessage: 1 } });
+    const start = await postJson('/start', { galleryIds: [], caption: '', storagePlaceKey: placeKey(DM_DEST.place) });
+    expect(start.status, 'start succeeds').toBe(200);
+    const { runId } = (await start.json()) as { runId: string };
+
+    for (const [label, key] of [
+      ['65 characters', 'a'.repeat(65)],
+      ['a space', 'has space'],
+      ['a dot', 'file.key'],
+      ['a slash', 'a/b'],
+    ] as const) {
+      const res = await postFile(runId, 'one.jpg', jpegBytes, { 'X-File-Key': key });
+      expect(res.status, `X-File-Key with ${label} returns 400`).toBe(400);
+    }
+    expect(storedCalls, 'nothing is stored for requests with an invalid X-File-Key').toHaveLength(0);
   });
 });

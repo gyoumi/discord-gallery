@@ -86,7 +86,12 @@ export type ActiveBatchRun = {
   seenHashes: Map<string, number>;
   acceptedSeq: number;
   savedCount: number;
+  /** Outcomes of this run's most recent file keys (oldest first, at most 20), so a retried POST /file replays its result. */
+  fileOutcomes: Map<string, FileOutcome>;
 };
+
+/** What a keyed POST /file ended with: a result to send again, or a failed auto-flush to report again. */
+type FileOutcome = { kind: 'result'; result: FileResult } | { kind: 'flushFailed'; error: BatchFlushError };
 
 export type FileResult =
   | {
@@ -119,8 +124,11 @@ export class StorageChangedError extends Error {
   }
 }
 
-/** How many recent final-flush results each session keeps for retried POST /batch/flush. */
+/** How many recent final-flush results each session keeps for retried POST /flush. */
 const MAX_SAVED_FINAL_FLUSHES = 5;
+
+/** How many recent file-key outcomes each run keeps for retried POST /file. */
+const MAX_SAVED_FILE_OUTCOMES = 20;
 
 export class InvalidRunError extends Error {
   override name = 'InvalidRunError';
@@ -505,24 +513,51 @@ export async function startBatchRun(
       seenHashes: new Map(),
       acceptedSeq: 0,
       savedCount: 0,
+      fileOutcomes: new Map(),
     };
     session.activeRun = run;
     return { runId, destination: dest };
   });
 }
 
-export async function processBatchFile(
-  session: BatchSession,
-  deps: BatchDeps,
-  input: {
-    runId: string;
-    filename: string;
-    customName?: string | null;
-    contentType?: string | null;
-    contentLength?: number | null;
-    stream: AsyncIterable<Buffer | Uint8Array>;
-  },
-): Promise<FileResult> {
+type BatchFileInput = {
+  runId: string;
+  filename: string;
+  customName?: string | null;
+  contentType?: string | null;
+  contentLength?: number | null;
+  /** Client-chosen key for this file; a retry with the same key in the same run gets the first attempt's outcome. */
+  fileKey?: string;
+  stream: AsyncIterable<Buffer | Uint8Array>;
+};
+
+function rememberFileOutcome(run: ActiveBatchRun, key: string, outcome: FileOutcome): void {
+  run.fileOutcomes.delete(key);
+  run.fileOutcomes.set(key, outcome);
+  while (run.fileOutcomes.size > MAX_SAVED_FILE_OUTCOMES) {
+    run.fileOutcomes.delete(run.fileOutcomes.keys().next().value!);
+  }
+}
+
+function replayFileOutcome(outcome: FileOutcome): FileResult {
+  switch (outcome.kind) {
+    case 'result':
+      return outcome.result;
+    case 'flushFailed': {
+      const { error } = outcome;
+      throw new BatchFlushError(error.message, {
+        failedIds: [...error.failedIds],
+        savedCount: error.savedCount,
+        status: error.status,
+        cause: error.cause,
+      });
+    }
+    default:
+      return outcome satisfies never;
+  }
+}
+
+export async function processBatchFile(session: BatchSession, deps: BatchDeps, input: BatchFileInput): Promise<FileResult> {
   return session.serial(async () => {
     const run = session.activeRun;
     if (session.closed || !isFullRun(run) || run.runId !== input.runId) {
@@ -530,145 +565,171 @@ export async function processBatchFile(
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
-    const tooBig = (bytes: number) => `${formatSize(bytes)}, over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`;
-    const reject = (reason: string, repeat?: boolean): FileResult => {
-      session.totals.rejected += 1;
-      return {
-        status: 'rejected',
-        filename: input.filename,
-        reason,
-        ...(repeat ? { repeat: true } : {}),
-        totals: { ...session.totals },
-      };
-    };
+    const key = input.fileKey;
+    if (key === undefined) return processRunFile(session, deps, run, input);
 
-    if (input.contentLength != null && Number.isFinite(input.contentLength) && input.contentLength > run.sizeLimit) {
+    const remembered = run.fileOutcomes.get(key);
+    if (remembered) {
+      // A retry of a file whose reply was lost: settle the resent body and report what the first attempt did.
       await cancelStream(input.stream);
-      return reject(tooBig(input.contentLength));
+      return replayFileOutcome(remembered);
     }
-
-    // Receive the body outside deps.queue so slow uploads never hold up other sessions' work.
-    const receivedPath = join(run.tempDir, `received-${randomBytes(9).toString('base64url')}`);
-    const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit);
-    switch (received.kind) {
-      case 'tooBig':
-        return reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`);
-      case 'empty':
-        return reject('file is empty');
-      case 'received':
-        break;
-      default:
-        received satisfies never;
+    try {
+      const result = await processRunFile(session, deps, run, input);
+      rememberFileOutcome(run, key, { kind: 'result', result });
+      return result;
+    } catch (err) {
+      if (err instanceof BatchFlushError) rememberFileOutcome(run, key, { kind: 'flushFailed', error: err });
+      throw err;
     }
+  });
+}
 
-    type StageOutcome = { ok: false; result: FileResult } | { ok: true; staged: StagedFile };
+/** Receives, prepares and stages one file for `run`; runs inside session.serial. */
+async function processRunFile(
+  session: BatchSession,
+  deps: BatchDeps,
+  run: ActiveBatchRun,
+  input: BatchFileInput,
+): Promise<FileResult> {
+  const tooBig = (bytes: number) => `${formatSize(bytes)}, over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`;
+  const reject = (reason: string, repeat?: boolean): FileResult => {
+    session.totals.rejected += 1;
+    return {
+      status: 'rejected',
+      filename: input.filename,
+      reason,
+      ...(repeat ? { repeat: true } : {}),
+      totals: { ...session.totals },
+    };
+  };
 
-    const outcome = await deps.queue<StageOutcome>(async () => {
-      if (session.closed || session.activeRun !== run) {
-        throw new InvalidRunError('Batch upload run is not active.');
-      }
+  if (input.contentLength != null && Number.isFinite(input.contentLength) && input.contentLength > run.sizeLimit) {
+    await cancelStream(input.stream);
+    return reject(tooBig(input.contentLength));
+  }
 
-      const original = await readFile(receivedPath);
+  // Receive the body outside deps.queue so slow uploads never hold up other sessions' work.
+  const receivedPath = join(run.tempDir, `received-${randomBytes(9).toString('base64url')}`);
+  const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit);
+  switch (received.kind) {
+    case 'tooBig':
+      return reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`);
+    case 'empty':
+      return reject('file is empty');
+    case 'received':
+      break;
+    default:
+      received satisfies never;
+  }
 
-      let prepared: PreparedImage;
-      try {
-        prepared = await prepareMedia(original, { maxBytes: run.sizeLimit });
-      } catch (error) {
-        if (!(error instanceof Rejected)) console.error('Preparing batch upload failed', input.filename, error);
-        return { ok: false, result: reject(error instanceof Rejected ? error.message : "couldn't be processed") };
-      }
+  type StageOutcome = { ok: false; result: FileResult } | { ok: true; staged: StagedFile };
 
-      if (prepared.data.length > run.sizeLimit) {
-        return { ok: false, result: reject(tooBig(prepared.data.length)) };
-      }
-
-      const firstIndex = run.seenHashes.get(prepared.sha256);
-      if (firstIndex !== undefined) {
-        const same = prepared.mime.startsWith('video/')
-          ? `the same video as file ${firstIndex}`
-          : `the same photo as image ${firstIndex}`;
-        return { ok: false, result: reject(same, true) };
-      }
-
-      if (session.closed || session.activeRun !== run) {
-        throw new InvalidRunError('Batch upload run is not active.');
-      }
-
-      const cleanedName = optionalCleanName(input.customName);
-      const id = newImageId();
-      const tempPath = join(run.tempDir, `${id}.${prepared.ext}`);
-      await writeFile(tempPath, prepared.data);
-
-      if (session.closed || session.activeRun !== run) {
-        await rm(tempPath, { force: true }).catch(() => {});
-        throw new InvalidRunError('Batch upload run is not active.');
-      }
-
-      return {
-        ok: true,
-        staged: {
-          id,
-          tempPath,
-          originalFilename: input.filename,
-          ext: prepared.ext,
-          mime: prepared.mime,
-          size: prepared.data.length,
-          sha256: prepared.sha256,
-          meta: prepared.meta,
-          ...(cleanedName ? { customName: cleanedName } : {}),
-        },
-      };
-    }).finally(() => rm(receivedPath, { force: true }).catch(() => {}));
-
-    if (!outcome.ok) {
-      return outcome.result;
-    }
-
-    const { staged } = outcome;
-    const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
-    const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
-    const flushedBatches: FlushedBatch[] = [];
-
-    if (run.staged.length > 0 && (run.staged.length >= maxFiles || run.stagedBytes + staged.size > maxBytes)) {
-      try {
-        flushedBatches.push(await flushStaged(session, deps, run));
-      } catch (err) {
-        await rm(staged.tempPath, { force: true }).catch(() => {});
-        throw err;
-      }
-      // The pre-flush refreshed run.sizeLimit; the pending file may no longer fit.
-      if (staged.size > run.sizeLimit) {
-        await rm(staged.tempPath, { force: true }).catch(() => {});
-        return { ...reject(tooBig(staged.size)), flushedBatches };
-      }
-    }
-
+  const outcome = await deps.queue<StageOutcome>(async () => {
     if (session.closed || session.activeRun !== run) {
-      await rm(staged.tempPath, { force: true }).catch(() => {});
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
-    run.staged.push(staged);
-    run.stagedBytes += staged.size;
-    run.acceptedSeq += 1;
-    run.seenHashes.set(staged.sha256, run.acceptedSeq);
+    const original = await readFile(receivedPath);
 
-    // At most one flush per request: after a pre-flush the pending file stays staged for the next request or the final flush.
-    let storedNow = false;
-    if (flushedBatches.length === 0 && (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes)) {
-      flushedBatches.push(await flushStaged(session, deps, run));
-      storedNow = true;
+    let prepared: PreparedImage;
+    try {
+      prepared = await prepareMedia(original, { maxBytes: run.sizeLimit });
+    } catch (error) {
+      if (!(error instanceof Rejected)) console.error('Preparing batch upload failed', input.filename, error);
+      return { ok: false, result: reject(error instanceof Rejected ? error.message : "couldn't be processed") };
+    }
+
+    if (prepared.data.length > run.sizeLimit) {
+      return { ok: false, result: reject(tooBig(prepared.data.length)) };
+    }
+
+    const firstIndex = run.seenHashes.get(prepared.sha256);
+    if (firstIndex !== undefined) {
+      const same = prepared.mime.startsWith('video/')
+        ? `the same video as file ${firstIndex}`
+        : `the same photo as image ${firstIndex}`;
+      return { ok: false, result: reject(same, true) };
+    }
+
+    if (session.closed || session.activeRun !== run) {
+      throw new InvalidRunError('Batch upload run is not active.');
+    }
+
+    const cleanedName = optionalCleanName(input.customName);
+    const id = newImageId();
+    const tempPath = join(run.tempDir, `${id}.${prepared.ext}`);
+    await writeFile(tempPath, prepared.data);
+
+    if (session.closed || session.activeRun !== run) {
+      await rm(tempPath, { force: true }).catch(() => {});
+      throw new InvalidRunError('Batch upload run is not active.');
     }
 
     return {
-      status: storedNow ? 'stored' : 'staged',
-      id: staged.id,
-      size: staged.size,
-      mime: staged.mime,
-      flushedBatches,
-      totals: { ...session.totals },
+      ok: true,
+      staged: {
+        id,
+        tempPath,
+        originalFilename: input.filename,
+        ext: prepared.ext,
+        mime: prepared.mime,
+        size: prepared.data.length,
+        sha256: prepared.sha256,
+        meta: prepared.meta,
+        ...(cleanedName ? { customName: cleanedName } : {}),
+      },
     };
-  });
+  }).finally(() => rm(receivedPath, { force: true }).catch(() => {}));
+
+  if (!outcome.ok) {
+    return outcome.result;
+  }
+
+  const { staged } = outcome;
+  const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
+  const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
+  const flushedBatches: FlushedBatch[] = [];
+
+  if (run.staged.length > 0 && (run.staged.length >= maxFiles || run.stagedBytes + staged.size > maxBytes)) {
+    try {
+      flushedBatches.push(await flushStaged(session, deps, run));
+    } catch (err) {
+      await rm(staged.tempPath, { force: true }).catch(() => {});
+      throw err;
+    }
+    // The pre-flush refreshed run.sizeLimit; the pending file may no longer fit.
+    if (staged.size > run.sizeLimit) {
+      await rm(staged.tempPath, { force: true }).catch(() => {});
+      return { ...reject(tooBig(staged.size)), flushedBatches };
+    }
+  }
+
+  if (session.closed || session.activeRun !== run) {
+    await rm(staged.tempPath, { force: true }).catch(() => {});
+    throw new InvalidRunError('Batch upload run is not active.');
+  }
+
+  run.staged.push(staged);
+  run.stagedBytes += staged.size;
+  run.acceptedSeq += 1;
+  run.seenHashes.set(staged.sha256, run.acceptedSeq);
+
+  // At most one flush per request: after a pre-flush the pending file stays staged for the next request or the final flush.
+  let storedNow = false;
+  if (flushedBatches.length === 0 && (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes)) {
+    flushedBatches.push(await flushStaged(session, deps, run));
+    storedNow = true;
+  }
+
+  return {
+    status: storedNow ? 'stored' : 'staged',
+    id: staged.id,
+    size: staged.size,
+    mime: staged.mime,
+    flushedBatches,
+    totals: { ...session.totals },
+  };
 }
 
 export async function flushBatchRun(
