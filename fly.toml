@@ -4,7 +4,9 @@ kill_signal = "SIGTERM"
 kill_timeout = 10
 
 [env]
-  PUBLIC_URL = "https://photogallery-bot.fly.dev"
+  # /batch-upload is off until its memory growth is fixed (it crashed the bot on 2026-12-07).
+  # Restore this line to turn it back on.
+  # PUBLIC_URL = "https://photogallery-bot.fly.dev"
 
 # Serves the /batch-upload web frontend on port 8080; auto_stop_machines is off so the Discord gateway bot stays running.
 [http_service]
