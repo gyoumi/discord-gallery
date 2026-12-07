@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 import type { Destination, Ready } from '../bot/upload.js';
-import { placeKey, shortPlace, type Place } from '../bot/views/storage.js';
+import { placeKey, shortPlace } from '../bot/views/storage.js';
 import { formatSize, MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import { cleanCaption, cleanName } from '../core/names.js';
@@ -103,7 +103,6 @@ export type ActiveBatchRun = {
   sizeLimit: number;
   /** Rejection text for a file over sizeLimit, e.g. "over the 20 MB limit for DMs". */
   overLimit: string;
-  place: Place;
   staged: StagedFile[];
   stagedBytes: number;
   seenHashes: Map<string, number>;
@@ -648,7 +647,6 @@ export async function startBatchRun(
       storagePlaceKey: input.storagePlaceKey,
       sizeLimit: limit.sizeLimit,
       overLimit: limit.overLimit,
-      place: dest.place,
       staged: [],
       stagedBytes: 0,
       seenHashes: new Map(),

@@ -5,7 +5,7 @@ import { getAccess } from '../core/galleries.js';
 import { can } from '../core/permissions.js';
 import { requireUploadTargets, uploadTargets } from '../core/uploads.js';
 import { db } from '../db/client.js';
-import type { BatchDeps } from '../web/batch.js';
+import { webLimit, type BatchDeps } from '../web/batch.js';
 import { createSessionStore } from '../web/sessions.js';
 import { command, type Command } from './handlers.js';
 import { pickOption, ULID } from './pick.js';
@@ -34,7 +34,7 @@ export async function openBatchUpload(
     }
   }
 
-  const { place, sizeLimit } = await destination(interaction);
+  const dest = await destination(interaction);
   const session = batchSessions.create({
     userId: interaction.user.id,
     displayName: interaction.user.globalName ?? interaction.user.username,
@@ -42,7 +42,7 @@ export async function openBatchUpload(
   });
 
   const url = `${publicUrl}/u/${session.token}`;
-  await interaction.editReply(batchUploadLinkView({ url, place, sizeLimit, preselectName }));
+  await interaction.editReply(batchUploadLinkView({ url, place: dest.place, sizeLimit: webLimit(dest).sizeLimit, preselectName }));
 }
 
 export const batchUpload: Command = {

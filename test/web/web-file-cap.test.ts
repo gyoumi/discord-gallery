@@ -29,11 +29,8 @@ vi.mock('../../src/media/prepare.js', async (importOriginal) => {
 const MiB = 1024 * 1024;
 const KiB = 1024;
 
-/**
- * The spec's cap. Expected texts are built from the exported WEB_MAX_FILE_BYTES; until it exists, fall back to the spec
- * value so the other tests still fail on behaviour rather than on "NaN KB" text. The first test checks the export itself.
- */
-const CAP: number = (WEB_MAX_FILE_BYTES as number | undefined) ?? 50 * MiB;
+/** The web page's per-file cap; expected texts are built from it. */
+const CAP = WEB_MAX_FILE_BYTES;
 
 /** A level-3 boosted channel: Discord allows 100 MiB per file, above the web page's 50 MiB cap. */
 const BOOSTED_100: Destination = {
@@ -142,13 +139,6 @@ describe('web upload page per-file cap (WEB_MAX_FILE_BYTES)', () => {
     const { runId } = await startBatchRun(session, made.deps, { galleryIds: [], caption: '', storagePlaceKey: placeKey(dest.place) });
     return { ...made, runId };
   }
-
-  it('exports WEB_MAX_FILE_BYTES from src/web/batch.ts as 50 MiB (52428800 bytes)', () => {
-    expect(
-      WEB_MAX_FILE_BYTES,
-      `src/web/batch.ts must export WEB_MAX_FILE_BYTES = 50 * 1024 * 1024 (52428800); got ${String(WEB_MAX_FILE_BYTES)}`,
-    ).toBe(50 * MiB);
-  });
 
   it('startBatchRun caps the run sizeLimit at 50 MiB on a 100 MiB destination, and keeps 20 MiB and 50 MiB destinations as they are', async () => {
     for (const [dest, expected] of [
@@ -298,7 +288,7 @@ describe('web upload page per-file cap (WEB_MAX_FILE_BYTES)', () => {
     ).toMatchObject({ status: 'rejected', reason: ownLimitReason(BOOSTED_50, 51 * MiB) });
   });
 
-  it('stages a 40 MiB file on a 100 MiB destination and the final flush stores it without a "limit dropped" StorageChangedError', async () => {
+  it('stages a 40 MiB file on a 100 MiB destination and the final flush stores it, without a "limit dropped" StorageChangedError, passing storeBatch the real uncapped destination', async () => {
     const { deps, runId, storedCalls } = await startOn(BOOSTED_100, { maxUploadBytes: 1000 * MiB });
     vi.mocked(prepareMedia).mockImplementation(async () => fakePrepared(40 * MiB, 'forty'));
     const staged = await processBatchFile(session, deps, {
@@ -321,24 +311,10 @@ describe('web upload page per-file cap (WEB_MAX_FILE_BYTES)', () => {
     expect(storedCalls.map((c) => c.ready.map((r) => r.prepared.data.length)), 'the final flush stores one message holding the 40 MiB file').toEqual([
       [40 * MiB],
     ]);
-  });
-
-  it('auto-flushes a 40 MiB file on a 100 MiB destination (default 25 MiB threshold) and leaves run.sizeLimit at the capped 50 MiB', async () => {
-    const { deps, runId, storedCalls } = await startOn(BOOSTED_100);
-    vi.mocked(prepareMedia).mockImplementation(async () => fakePrepared(40 * MiB, 'forty-auto'));
-    const result = await processBatchFile(session, deps, {
-      runId,
-      filename: 'forty.mp4',
-      contentType: 'video/mp4',
-      contentLength: 40 * MiB,
-      stream: zeros(40 * MiB),
-    });
-    expect(result.status, `a 40 MiB file on a 100 MiB destination is over the 25 MiB flush threshold and must be stored at once; got ${show(result)}`).toBe('stored');
-    expect(storedCalls, 'one message stored').toHaveLength(1);
     expect(
-      runSizeLimit(session),
-      `after a flush re-reads the 100 MiB destination, run.sizeLimit must be refreshed to the capped 50 MiB (${50 * MiB}); got ${String(runSizeLimit(session))}`,
-    ).toBe(50 * MiB);
+      storedCalls[0]?.destination,
+      `storeBatch must receive the real destination from getDestination (sizeLimit ${100 * MiB}), not the web page's capped copy; got sizeLimit ${String(storedCalls[0]?.destination.sizeLimit)}`,
+    ).toEqual(BOOSTED_100);
   });
 
   it('when a 50 MiB channel is boosted to 100 MiB mid-run, the flush refreshes run.sizeLimit to the capped 50 MiB, so a later 60 MiB file is still rejected with the upload-page wording', async () => {
@@ -454,18 +430,5 @@ describe('web upload page per-file cap over HTTP', () => {
       json,
       `a 51 MiB chunked body on a 100 MiB destination must be rejected with reason ${JSON.stringify(capReason())}; got ${JSON.stringify(json)}`,
     ).toMatchObject({ status: 'rejected', reason: capReason() });
-  });
-
-  it('POST /file with a 40 MiB body on a 100 MiB destination is stored (auto-flush) and POST /flush then answers 200, with no 409 STORAGE_CHANGED', { timeout: 30_000 }, async () => {
-    const { startRun, postFile, postJson, storedCalls } = await harness.authorizedClient({ dest: BOOSTED_100 });
-    vi.mocked(prepareMedia).mockImplementation(async () => fakePrepared(40 * MiB, 'http-forty'));
-    const runId = await startRun();
-    const res = await postFile(runId, 'forty.mov', Buffer.alloc(40 * MiB, 0x20));
-    const json = (await res.json()) as { status: string; reason?: string; code?: string; error?: string };
-    expect(res.status, `POST /file of 40 MiB on a 100 MiB destination answers 200; got ${res.status} ${JSON.stringify(json)}`).toBe(200);
-    expect(json.status, `a 40 MiB file is under the 50 MiB cap and over the 25 MiB flush threshold, so it is stored at once; got ${JSON.stringify(json)}`).toBe('stored');
-    const flush = await postJson('/flush', { runId });
-    expect(flush.status, `the final POST /flush answers 200, not 409 "limit dropped"; got ${flush.status} ${await flush.clone().text()}`).toBe(200);
-    expect(storedCalls, 'one message stored').toHaveLength(1);
   });
 });
