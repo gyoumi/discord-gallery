@@ -131,6 +131,10 @@ describe('batch web server', () => {
           galleries: input.accesses.map((a) => a.gallery.name),
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar: vi.fn(async () => {}),
@@ -584,6 +588,10 @@ describe('batch web server', () => {
             galleries: input.accesses.map((a) => a.gallery.name),
             differs: [],
             skipped: [],
+            status: 'stored' as const,
+            repeats: [],
+            alreadyIn: [],
+            gone: [],
           };
         }),
       },

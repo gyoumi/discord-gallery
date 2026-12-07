@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { addFromUploads, nameAdded } from '../../src/core/add.js';
@@ -14,6 +15,7 @@ import { image, user, useTestDb } from './helpers.js';
 
 const db = useTestDb();
 
+/** Each file gets its own sha256 unless one is given: matching sha256 values mean the same stored bytes. */
 function posted(originalFilename: string, extra: Partial<PostedImage> = {}): PostedImage {
   const id = newImageId();
   return {
@@ -25,7 +27,7 @@ function posted(originalFilename: string, extra: Partial<PostedImage> = {}): Pos
     size: 100,
     width: 4,
     height: 3,
-    sha256: 'a'.repeat(64),
+    sha256: createHash('sha256').update(id).digest('hex'),
     scanFlags: 0,
     takenAt: null,
     takenAtOffset: null,

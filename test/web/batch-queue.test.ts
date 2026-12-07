@@ -156,6 +156,10 @@ describe('batch upload receiving and byte thresholds', () => {
           galleries: [],
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar: vi.fn(async () => {}),

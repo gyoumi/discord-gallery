@@ -86,17 +86,47 @@ export const captionField = (value?: string) => ({
   },
 });
 
-export type UploadSummary = {
-  messageId: string;
-  place: Place;
-  /** Global names in upload order, with each stored file's URL for the preview strip. */
-  images: { name: string; url: string; mime: string }[];
-  galleries: string[];
-  /** Names that came out different in a gallery because of a clash there. */
-  differs: { gallery: string; image: number; name: string }[];
+/** A file the uploader had already stored: not posted again, but filed into the chosen galleries that lacked it. */
+export type Repeat = {
+  /** The `Ready.id` of the file in this upload. */
+  id: string;
+  /** The uploaded file's original name, for display only. */
+  filename: string;
+  /** The existing image's global name. */
+  name: string;
+  /** Galleries it was newly added to. */
+  addedTo: string[];
+};
+
+/** A file not added to a gallery that already held the same content. `byYou`: the uploader added that entry. */
+export type AlreadyIn = { gallery: string; name: string; by: string; byYou: boolean };
+
+/** A repeat whose earlier copy was deleted before it could be filed: not uploaded, and not posted again this time. */
+export type Gone = { id: string; filename: string };
+
+export const GONE_REASON = 'its earlier copy was deleted during this upload; upload it again';
+
+/** What `storeReady` did: `allRepeats` when every file was already stored, so nothing was posted. */
+export type StoreResult =
+  | {
+      status: 'stored';
+      messageId: string;
+      place: Place;
+      /** Global names of the newly stored files in upload order, with each one's URL for the preview strip. */
+      images: { name: string; url: string; mime: string }[];
+      galleries: string[];
+      /** Names that came out different in a gallery because of a clash there. */
+      differs: { gallery: string; image: number; name: string }[];
+      repeats: Repeat[];
+      gone: Gone[];
+      alreadyIn: AlreadyIn[];
+      skipped: string[];
+    }
+  | { status: 'allRepeats'; repeats: Repeat[]; gone: Gone[]; alreadyIn: AlreadyIn[]; skipped: string[] };
+
+export type UploadSummary = StoreResult & {
   /** `repeat`: the same bytes as an earlier file in this upload. */
   rejected: { filename: string; reason: string; repeat?: boolean }[];
-  skipped: string[];
   /** Videos over the size limit that can be split instead, with about how many parts they'd make. */
   splits: SplitOffer[];
 };
@@ -117,9 +147,11 @@ function clashNotes(clashes: { gallery: string; image: number; name: string; mim
   return lines;
 }
 
-function rejectedLines(rejected: UploadSummary['rejected'], splits: SplitOffer[] = []): string | null {
-  if (!rejected.length) return null;
-  const lines = rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`);
+function rejectedLines(rejected: UploadSummary['rejected'], splits: SplitOffer[] = [], gone: Gone[] = []): string | null {
+  if (!rejected.length && !gone.length) return null;
+  const lines = [...rejected, ...gone.map((g) => ({ filename: g.filename, reason: GONE_REASON }))].map(
+    (r) => `- ${safe(r.filename, 40)}: ${r.reason}`,
+  );
   if (splits.length) lines.push('-# A video over the limit can be split into parts that each fit, at full quality.');
   if (rejected.some((r) => r.repeat)) {
     lines.push(
@@ -135,7 +167,80 @@ const listed = (galleries: string[], max = 3) => {
   return galleries.length > max ? `${shown} and ${galleries.length - max} more` : shown;
 };
 
+/** Discord's limit on all the text in one message. */
+const TEXT_LIMIT = 4000;
+/** Lines listed per repeat section before "…and N more". */
+const MAX_SECTION_LINES = 10;
+
+/** Text the message already holds: text displays and media descriptions. */
+const textLength = (parts: APIComponentInContainer[]) =>
+  parts.reduce((sum, p) => {
+    if (p.type === ComponentType.TextDisplay) return sum + p.content.length;
+    if (p.type === ComponentType.MediaGallery) return sum + p.items.reduce((n, i) => n + (i.description?.length ?? 0), 0);
+    return sum;
+  }, 0);
+
+/** `title` and up to 10 lines, fewer if more would pass `budget` characters, then "…and N more". */
+function section(title: string, lines: string[], budget: number): string {
+  const more = (n: number) => `\n-# …and ${n} more.`;
+  let out = title;
+  let shown = 0;
+  for (const line of lines.slice(0, MAX_SECTION_LINES)) {
+    const left = lines.length - shown - 1;
+    if (out.length + 1 + line.length + (left ? more(left).length : 0) > budget) break;
+    out += `\n${line}`;
+    shown++;
+  }
+  return shown < lines.length ? out + more(lines.length - shown) : out;
+}
+
+/** The Already uploaded and Already in a gallery sections, together within `budget` characters. */
+function repeatSections(s: Pick<UploadSummary, 'repeats' | 'alreadyIn'>, budget: number): string[] {
+  const repeatLines = s.repeats.map((r) => {
+    const line = `- ${safe(r.filename, 40)}: already uploaded as **${safe(r.name, 60)}**`;
+    return r.addedTo.length ? `${line}; added to ${listed(r.addedTo)}` : line;
+  });
+  const alreadyInLines = s.alreadyIn.map(
+    (a) =>
+      `- ${safe(a.name, 60)} is already in ${safe(a.gallery, 60)} (added by ${a.byYou ? 'you' : safe(a.by, 60)}), so it wasn't added again`,
+  );
+  const sections: string[] = [];
+  // Each takes at most half when both are shown; the second gets whatever the first left.
+  let left = budget;
+  if (repeatLines.length) {
+    sections.push(section('**Already uploaded**', repeatLines, alreadyInLines.length ? Math.floor(left / 2) : left));
+    left -= sections[0]!.length;
+  }
+  if (alreadyInLines.length) sections.push(section('**Already in a gallery**', alreadyInLines, left));
+  return sections;
+}
+
+const skippedNote = (skipped: string[]) => (skipped.length ? [`-# Not added to ${listed(skipped)}: you're no longer a member.`] : []);
+
 export function uploadResultView(s: UploadSummary): View {
+  switch (s.status) {
+    case 'stored':
+      return storedView(s);
+    case 'allRepeats':
+      return nothingNewView(s);
+    default:
+      return s satisfies never;
+  }
+}
+
+/** Every file was already uploaded, so nothing was posted: no preview strip and no naming buttons. */
+function nothingNewView(s: Extract<UploadSummary, { status: 'allRepeats' }>): View {
+  const title = '## Nothing new uploaded';
+  const rest: APIComponentInContainer[] = [];
+  const notes = skippedNote(s.skipped);
+  if (notes.length) rest.push(text(notes.join('\n')));
+  const rejected = rejectedLines(s.rejected, s.splits, s.gone);
+  if (rejected) rest.push(text(rejected));
+  const budget = TEXT_LIMIT - textLength(rest) - title.length - 2;
+  return view(container(text([title, ...repeatSections(s, budget)].join('\n')), ...rest, ...splitRows(s.splits)));
+}
+
+function storedView(s: Extract<UploadSummary, { status: 'stored' }>): View {
   const where = listed(['My uploads', ...s.galleries], 4);
   const mimes = s.images.map((i) => i.mime);
   const parts: APIComponentInContainer[] = [
@@ -148,10 +253,13 @@ export function uploadResultView(s: UploadSummary): View {
   ];
   const notes = [
     ...clashNotes(s.differs.map((d) => ({ ...d, mime: mimes[d.image]! }))),
-    ...(s.skipped.length ? [`-# Not added to ${listed(s.skipped)}: you're no longer a member.`] : []),
+    ...skippedNote(s.skipped),
   ];
   if (notes.length) parts.push(text(notes.join('\n')));
-  const rejected = rejectedLines(s.rejected, s.splits);
+  const rejected = rejectedLines(s.rejected, s.splits, s.gone);
+  // The repeat sections share whatever room the rest of the result leaves.
+  const budget = TEXT_LIMIT - textLength(parts) - (rejected?.length ?? 0);
+  for (const repeats of repeatSections(s, budget)) parts.push(text(repeats));
   if (rejected) parts.push(text(rejected));
 
   const buttons = [];

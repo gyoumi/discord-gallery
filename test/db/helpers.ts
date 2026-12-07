@@ -25,8 +25,8 @@ export async function user(db: Db, name: string) {
   return { id, name, uploadsGalleryId };
 }
 
-/** An image row as `/upload` would record it, without touching Discord. */
-export async function image(db: Db, uploaderId: string, filename = 'photo.jpg') {
+/** An image row as `/upload` would record it, without touching Discord. `extra` overrides columns such as `sha256` or `status`. */
+export async function image(db: Db, uploaderId: string, filename = 'photo.jpg', extra: Partial<typeof images.$inferInsert> = {}) {
   const id = ulid();
   await db.insert(images).values({
     id,
@@ -39,6 +39,7 @@ export async function image(db: Db, uploaderId: string, filename = 'photo.jpg') 
     mime: 'image/jpeg',
     size: 1234,
     sha256: 'x'.repeat(64),
+    ...extra,
   });
   return id;
 }
