@@ -13,7 +13,7 @@ import { cleanCaption, cleanName } from '../core/names.js';
 import type { GalleryAccess } from '../core/permissions.js';
 import { newImageId } from '../core/uploads.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
-import { logEvent } from '../ops/log.js';
+import { describeError, logEvent } from '../ops/log.js';
 import { mb, memorySnapshot } from '../ops/memory.js';
 import { TEMP_DIR_PREFIX, type BatchSession, type BatchTotals } from './sessions.js';
 
@@ -440,14 +440,12 @@ const shortId = (id: string) => id.slice(0, 8);
 
 const roundMs = (since: number) => Math.round(performance.now() - since);
 
-function errorMessage(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
-  return String(err) || 'Unknown error';
-}
+const LOGGED_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif', 'mp4', 'mov', 'm4v', 'webm']);
 
-/** Lowercased extension only: the filename itself never goes in a log. */
+/** A known extension, 'other', or '' for none: the filename itself never goes in a log. */
 function logExt(filename: string): string {
-  return extname(filename).slice(1).toLowerCase().slice(0, 8);
+  const ext = extname(filename).slice(1).toLowerCase();
+  return !ext ? '' : LOGGED_EXTS.has(ext) ? ext : 'other';
 }
 
 /** `final` marks the end-of-run flush, for the `batch.flush` log. */
@@ -497,6 +495,17 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       }
       run.sizeLimit = dest.sizeLimit;
 
+      // Logged before the files are read and sent, so a crash mid-send still shows which step was running.
+      logEvent('batch.flush.start', {
+        session: shortId(session.id),
+        run: shortId(run.runId),
+        files: items.length,
+        bytes: mb(items.reduce((sum, item) => sum + item.size, 0)),
+        final,
+        rssMb: before.rssMb,
+        availMb: before.availMb,
+      });
+
       for (const item of items) {
         const data = await readFile(item.tempPath);
         ready.push({
@@ -526,7 +535,7 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       });
     } catch (err) {
       if (err instanceof InvalidRunError || err instanceof StorageChangedError) throw err;
-      logFlush(errorMessage(err));
+      logFlush(describeError(err));
       for (const item of items) {
         await rm(item.tempPath, { force: true }).catch(() => {});
         run.seenHashes.delete(item.sha256);
@@ -787,6 +796,9 @@ async function processRunFile(
       throw new InvalidRunError('Batch upload run is not active.');
     }
     prepareStarted = performance.now();
+    // Logged before preparing, so a crash mid-prepare still shows which step was running.
+    const { rssMb, availMb } = memorySnapshot();
+    logEvent('batch.file.start', { session: shortId(session.id), run: shortId(run.runId), ext: logExt(input.filename), bytes: mb(timing.bytes), rssMb, availMb });
 
     const original = await readFile(receivedPath);
 

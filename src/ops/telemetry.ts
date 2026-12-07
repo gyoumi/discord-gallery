@@ -15,6 +15,7 @@ export type MemoryTelemetryOptions = {
   /** Below this MemAvailable, log `mem.low` with the top processes. */
   lowBytes?: number;
   lowRepeatMs?: number;
+  now?: () => number;
 };
 
 /** Samples memory every `sampleMs` and logs it, more often while uploads are open; returns `stop`. */
@@ -26,16 +27,16 @@ export function startMemoryTelemetry(opts: MemoryTelemetryOptions): () => void {
   const idleLogMs = opts.idleLogMs ?? 600_000;
   const lowBytes = opts.lowBytes ?? 120 * 1024 * 1024;
   const lowRepeatMs = opts.lowRepeatMs ?? 30_000;
+  const now = opts.now ?? Date.now;
 
-  // Elapsed time counts samples rather than reading a clock, so it only moves with the timer.
-  let elapsed = 0;
+  // Deadlines read the clock: ticks missed while the event loop stalls (as it does when the VM thrashes) still count.
   let lastMem: number | null = null;
   let lastLow: number | null = null;
   let stopped = false;
 
   const sample = () => {
     if (stopped) return;
-    elapsed += sampleMs;
+    const elapsed = now();
     // A throw here would be an uncaught exception, which exits the process.
     try {
       const { sessions, activeRuns, stagedBytes } = opts.stats();

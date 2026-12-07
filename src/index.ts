@@ -44,7 +44,8 @@ client.once(Events.ClientReady, (c) => {
   stopJobs = startJobWorker(c.rest);
 });
 client.on(Events.InteractionCreate, handleInteraction);
-client.on(Events.Error, (error) => logEvent('gateway.error', { error, ...memorySnapshot() }));
+// ShardError, not Error: an Error listener would also swallow listener rejections (captureRejections) that should crash.
+client.on(Events.ShardError, (error) => logEvent('gateway.error', { error, ...memorySnapshot() }));
 client.on(Events.Warn, (message) => logEvent('gateway.warn', { message, ...memorySnapshot() }));
 client.on(Events.ShardDisconnect, (event) => logEvent('gateway.disconnect', { code: event.code, ...memorySnapshot() }));
 client.on(Events.ShardReconnecting, () => logEvent('gateway.reconnecting', memorySnapshot()));

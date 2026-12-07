@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { logEvent } from '../../src/ops/log.js';
+import { Denied } from '../../src/core/errors.js';
+import { describeError, logEvent } from '../../src/ops/log.js';
 import { captureEvents } from '../log-capture.js';
 
 describe('logEvent', () => {
@@ -95,5 +96,58 @@ describe('logEvent', () => {
     const parsed = JSON.parse(log.spy.mock.calls[0]![0] as string) as Record<string, unknown>;
     expect(parsed.evt, 'the BigInt fallback line keeps the evt name').toBe('mem');
     expect(typeof parsed.logError === 'string' && parsed.logError.length > 0, 'the BigInt fallback line has a non-empty logError').toBe(true);
+  });
+});
+
+describe('describeError', () => {
+  class DiscordAPIError extends Error {
+    override name = 'DiscordAPIError';
+    readonly status = 413;
+    readonly code = 40005;
+  }
+  class PostgresError extends Error {
+    override name = 'PostgresError';
+    readonly code = '23505';
+  }
+
+  it('gives just the name for a plain Error, never its message', () => {
+    expect(describeError(new Error('ENOENT /tmp/Holiday.jpg')), "new Error('ENOENT /tmp/Holiday.jpg') is described as 'Error'").toBe('Error');
+    expect(describeError(new TypeError('x is not a function')), "a TypeError is described as 'TypeError'").toBe('TypeError');
+  });
+
+  it('appends a numeric status and a simple code, joined by spaces', () => {
+    expect(describeError(new DiscordAPIError('Request entity too large: Holiday.jpg')), "a DiscordAPIError with status 413 and code 40005 is 'DiscordAPIError 413 40005'").toBe(
+      'DiscordAPIError 413 40005',
+    );
+    expect(
+      describeError(new PostgresError('duplicate key value violates unique constraint (name)=(Holiday.jpg)')),
+      "a PostgresError with code '23505' is 'PostgresError 23505', without the message quoting the filename",
+    ).toBe('PostgresError 23505');
+    expect(describeError(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), "an Error with code 'ECONNRESET' is 'Error ECONNRESET'").toBe(
+      'Error ECONNRESET',
+    );
+  });
+
+  it('leaves out a status that is not a number and a code that is not simple', () => {
+    expect(describeError(Object.assign(new Error('m'), { status: '413' })), "a string status '413' is left out").toBe('Error');
+    expect(describeError(Object.assign(new Error('m'), { code: { nested: true } })), 'an object code is left out').toBe('Error');
+    expect(
+      describeError(Object.assign(new Error('m'), { code: 'key (name)=(Holiday Secret.jpg) exists' })),
+      'a code containing spaces and punctuation (which could quote a filename) is left out',
+    ).toBe('Error');
+  });
+
+  it("keeps the message only for Denied, as 'Denied: <message>'", () => {
+    expect(describeError(new Denied('Missing permissions')), "new Denied('Missing permissions') is 'Denied: Missing permissions'").toBe(
+      'Denied: Missing permissions',
+    );
+  });
+
+  it('gives typeof for a non-Error value', () => {
+    expect(describeError('Holiday.jpg failed'), "a thrown string is described as 'string', not its text").toBe('string');
+    expect(describeError(42), "a thrown number is 'number'").toBe('number');
+    expect(describeError(undefined), "undefined is 'undefined'").toBe('undefined');
+    expect(describeError(null), "null is 'object'").toBe('object');
+    expect(describeError({ message: 'Holiday.jpg' }), "a plain object with a message is 'object'").toBe('object');
   });
 });

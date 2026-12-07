@@ -186,6 +186,26 @@ describe('startMemoryTelemetry', () => {
     expect(log.named('mem')[0]?.availMb, 'the mem line reports availMb null').toBeNull();
   });
 
+  it('uses the injected clock: a stalled event loop that skips ticks still logs mem on the next tick once 30 s have passed', () => {
+    stats = { sessions: 1, activeRuns: 1, stagedBytes: 0 };
+    let clock = 1_000_000;
+    start({ now: () => clock });
+    clock += 5_000;
+    advanceTo(5_000);
+    expect(memCount(), 'the first tick logs one mem line').toBe(1);
+
+    clock += 5_000;
+    advanceTo(10_000);
+    expect(memCount(), 'a normal tick 5 s later (clock +5 s) logs nothing more').toBe(1);
+
+    // The event loop stalls: the clock moves 60 s but no interval fires.
+    clock += 60_000;
+    expect(memCount(), 'no mem line while the loop is stalled').toBe(1);
+    clock += 5_000;
+    advanceTo(15_000);
+    expect(memCount(), 'the one tick after a 60 s stall logs mem, since the clock says 30 s have passed (tick counting would not)').toBe(2);
+  });
+
   it('logs nothing after stop()', () => {
     stats = { sessions: 1, activeRuns: 1, stagedBytes: 0 };
     avail = 10 * MiB;

@@ -4,7 +4,7 @@ import type { Destination } from '../bot/upload.js';
 import { describePlace, placeKey, shortPlace } from '../bot/views/storage.js';
 import { MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
-import { logEvent } from '../ops/log.js';
+import { describeError, logEvent } from '../ops/log.js';
 import { mb, readMemAvailable } from '../ops/memory.js';
 import {
   ActiveRunConflictError,
@@ -583,7 +583,7 @@ export function createBatchWebServer({
       sendText(res, 404, 'Not Found');
     })().catch((err) => {
       console.error('Batch web server error', err);
-      logEvent('batch.error', { route: logRoute, error: err });
+      logEvent('batch.error', { route: logRoute, error: describeError(err) });
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 500, { error: 'Internal server error' });
       } else if (!res.writableEnded && !res.destroyed) {

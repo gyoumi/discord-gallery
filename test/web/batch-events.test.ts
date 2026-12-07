@@ -39,6 +39,34 @@ function fakePrepared(tag: string): PreparedImage {
 const FILE_KEYS = ['session', 'run', 'ext', 'bytes', 'outcome', 'receiveMs', 'prepareMs', 'rssMb', 'availMb'];
 const FLUSH_KEYS = ['session', 'run', 'files', 'bytes', 'ms', 'ok', 'final', 'rssBeforeMb', 'rssAfterMb', 'availBeforeMb', 'availAfterMb'];
 
+const FILE_START_KEYS = ['session', 'run', 'ext', 'bytes', 'rssMb', 'availMb'];
+const FLUSH_START_KEYS = ['session', 'run', 'files', 'bytes', 'final', 'rssMb', 'availMb'];
+
+/** Checks the exact key set and the memory fields of a batch.file.start or batch.flush.start event. */
+function expectStartShape(e: LoggedEvent, label: string, keys: string[]) {
+  expect(Object.keys(e).filter((k) => k !== 'evt').sort(), `${label}: ${e.evt} has exactly the spec's fields`).toEqual([...keys].sort());
+  expect(typeof e.rssMb, `${label}: rssMb is a number`).toBe('number');
+  expect(e.availMb === null || typeof e.availMb === 'number', `${label}: availMb is a number or null (got ${String(e.availMb)})`).toBe(true);
+}
+
+/** Every batch.flush must directly follow (among flush events) a batch.flush.start for the same run, files and final. */
+function expectEachFlushHasStart(all: LoggedEvent[], label: string) {
+  const flushEvents = all.filter((e) => e.evt === 'batch.flush' || e.evt === 'batch.flush.start');
+  for (const [i, e] of flushEvents.entries()) {
+    if (e.evt !== 'batch.flush') continue;
+    const prev = flushEvents[i - 1];
+    expect(prev?.evt, `${label}: batch.flush #${i} is preceded by a batch.flush.start`).toBe('batch.flush.start');
+    expect(
+      { run: prev?.run, files: prev?.files, final: prev?.final },
+      `${label}: the batch.flush.start before batch.flush #${i} has the same run, files and final`,
+    ).toEqual({ run: e.run, files: e.files, final: e.final });
+  }
+}
+
+/** The order of the file and flush step events, as evt names. */
+const stepOrder = (all: LoggedEvent[]) =>
+  all.map((e) => e.evt).filter((evt) => ['batch.file.start', 'batch.file', 'batch.flush.start', 'batch.flush'].includes(evt));
+
 /** Checks the exact key set and the types of the measured fields of a batch.file event. */
 function expectFileShape(e: LoggedEvent, label: string, withReason: boolean) {
   expect(Object.keys(e).filter((k) => k !== 'evt').sort(), `${label}: batch.file has exactly the spec's fields${withReason ? ' plus reason' : ' and no reason'}`).toEqual(
@@ -267,22 +295,91 @@ describe('batch event logs', () => {
       expect(rej.reason, 'the rejected file logs the prepareMedia rejection text').toBe(REJECT_REASON);
       expectFileShape(rej, 'rejected file', true);
 
+      expect(stepOrder(log.all()), 'each received file logs batch.file.start before its batch.file; the auto-flush (start, then result) runs inside the 2nd file').toEqual([
+        'batch.file.start',
+        'batch.file',
+        'batch.file.start',
+        'batch.flush.start',
+        'batch.flush',
+        'batch.file',
+        'batch.file.start',
+        'batch.file',
+      ]);
+      const starts = log.named('batch.file.start');
+      expect(
+        starts.map((e) => ({ session: e.session, run: e.run, ext: e.ext, bytes: e.bytes })),
+        'batch.file.start carries the short ids, the allowlisted ext and the received size in MiB for each of the three files',
+      ).toEqual([
+        { session: session.id.slice(0, 8), run: runId.slice(0, 8), ext: 'jpg', bytes: expectedMb(700 * KiB) },
+        { session: session.id.slice(0, 8), run: runId.slice(0, 8), ext: 'jpeg', bytes: expectedMb(2 * KiB) },
+        { session: session.id.slice(0, 8), run: runId.slice(0, 8), ext: 'png', bytes: 1.5 },
+      ]);
+      for (const [i, e] of starts.entries()) expectStartShape(e, `batch.file.start #${i + 1}`, FILE_START_KEYS);
+
       for (const line of log.raw()) {
         expect(line.includes('Holiday-Secret'), `no console.log line contains the original filename (line: ${line.slice(0, 120)})`).toBe(false);
         expect(line.includes(encodeURIComponent(secret)), 'no console.log line contains the URI-encoded filename').toBe(false);
       }
     });
 
-    it("logs ext '' for a filename without an extension and at most 8 characters of a long one", async () => {
+    it("logs ext from the allowlist, 'other' for any other extension, and '' for none", async () => {
       const { startRun, postFile } = await harness.authorizedClient();
       const runId = await startRun();
-      await postFile(runId, 'README', body('bad-1'));
-      await postFile(runId, 'clip.SuperLongExtension', body('bad-2'));
-      const [noExt, longExt] = log.named('batch.file') as [LoggedEvent, LoggedEvent];
-      expect(noExt?.ext, "a filename without an extension (README) logs ext ''").toBe('');
-      expect(typeof longExt?.ext, 'a long extension still logs a string ext').toBe('string');
-      expect((longExt!.ext as string).length, 'a long extension (SuperLongExtension) logs at most 8 characters').toBeLessThanOrEqual(8);
-      expect(longExt!.ext, 'the truncated ext is lowercased').toBe((longExt!.ext as string).toLowerCase());
+      const cases: Array<[string, string]> = [
+        ['README', ''],
+        ['secret.abcdefg', 'other'],
+        ['clip.SuperLongExtension', 'other'],
+        ['notes.txt', 'other'],
+        ['IMG_0001.HEIC', 'heic'],
+        ['photo.heif', 'heif'],
+        ['photo.WebP', 'webp'],
+        ['anim.gif', 'gif'],
+        ['pic.avif', 'avif'],
+        ['clip.MP4', 'mp4'],
+        ['clip.m4v', 'm4v'],
+        ['clip.webm', 'webm'],
+        ['clip.Mov', 'mov'],
+      ];
+      for (const [i, [name]] of cases.entries()) await postFile(runId, name, body(`bad-${i}`));
+      const exts = log.named('batch.file').map((e) => e.ext);
+      expect(exts, "each filename logs its lowercased allowlisted ext, 'other' for abcdefg/SuperLongExtension/txt, and '' for README").toEqual(
+        cases.map(([, ext]) => ext),
+      );
+      expect(log.named('batch.file.start').map((e) => e.ext), 'batch.file.start uses the same ext rules').toEqual(cases.map(([, ext]) => ext));
+      for (const line of log.raw()) {
+        expect(line.includes('abcdefg'), 'an unknown extension (abcdefg) never appears in any log line').toBe(false);
+        expect(line.toLowerCase().includes('superlong'), 'an unknown extension (SuperLongExtension) never appears in any log line').toBe(false);
+      }
+    });
+
+    it('logs no batch.file.start for files that never reach preparation: too big (streamed), or empty', async () => {
+      const smallLimit = { ...DM_DEST, sizeLimit: 1 * MiB };
+      const { startRun, postFile, api, authHeaders } = await harness.authorizedClient({ dest: smallLimit });
+      const runId = await startRun();
+
+      // A chunked body without Content-Length, so the size is only found while receiving.
+      const chunk = new Uint8Array(256 * KiB).fill(0x20);
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 8) return controller.close();
+          sent += 1;
+          controller.enqueue(chunk);
+        },
+      });
+      const tooBig = await fetch(`${api}/file`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'X-Run-Id': runId, 'X-Filename': 'big.mov', 'Content-Type': 'video/quicktime' },
+        body: stream,
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' });
+      expect(((await tooBig.json()) as { status: string }).status, 'a 2 MiB chunked body over the 1 MiB limit is rejected while receiving').toBe('rejected');
+
+      const empty = await postFile(runId, 'empty.jpg', Buffer.alloc(0));
+      expect(((await empty.json()) as { reason: string }).reason, 'an empty body is rejected as empty').toBe('file is empty');
+
+      expect(log.named('batch.file').map((e) => e.outcome), 'both requests log a rejected batch.file').toEqual(['rejected', 'rejected']);
+      expect(log.named('batch.file.start'), 'neither a too-big streamed body nor an empty body logs batch.file.start').toEqual([]);
     });
 
     it('logs an early Content-Length rejection with bytes from Content-Length and 0 ms for receive and prepare', async () => {
@@ -304,6 +401,7 @@ describe('batch event logs', () => {
         prepareMs: 0,
       });
       expectFileShape(events[0]!, 'early rejection', true);
+      expect(log.named('batch.file.start'), 'an early Content-Length rejection never starts preparation, so logs no batch.file.start').toEqual([]);
     });
 
     it("logs a repeated X-File-Key as outcome 'replayed' with 0 ms stages", async () => {
@@ -323,6 +421,7 @@ describe('batch event logs', () => {
         prepareMs: 0,
       });
       expectFileShape(events[1]!, 'replayed file', false);
+      expect(log.named('batch.file.start'), 'only the first attempt logs batch.file.start; the replay does not').toHaveLength(1);
     });
 
     it('logs batch.flush for a successful auto-flush (final false) and the final flush (final true)', async () => {
@@ -355,9 +454,20 @@ describe('batch event logs', () => {
         final: true,
       });
       expectFlushShape(last, 'final flush', false);
+
+      const starts = log.named('batch.flush.start');
+      expect(
+        starts.map((e) => ({ session: e.session, run: e.run, files: e.files, bytes: e.bytes, final: e.final })),
+        'two send attempts log two batch.flush.start: 2 files/3 MiB not final, then 1 file/1.5 MiB final',
+      ).toEqual([
+        { session: session.id.slice(0, 8), run: runId.slice(0, 8), files: 2, bytes: 3, final: false },
+        { session: session.id.slice(0, 8), run: runId.slice(0, 8), files: 1, bytes: 1.5, final: true },
+      ]);
+      for (const [i, e] of starts.entries()) expectStartShape(e, `batch.flush.start #${i + 1}`, FLUSH_START_KEYS);
+      expectEachFlushHasStart(log.all(), 'auto and final flush');
     });
 
-    it('logs batch.flush with ok false and the error message when storeBatch fails', async () => {
+    it('logs batch.flush with ok false and the error description (never the message) when storeBatch fails', async () => {
       const { startRun, postFile, postJson } = await harness.authorizedClient({
         depsOverrides: {
           storeBatch: vi.fn(async () => {
@@ -384,8 +494,42 @@ describe('batch event logs', () => {
         ok: false,
         final: true,
       });
-      expect(typeof events[0]!.error === 'string' && (events[0]!.error as string).length > 0, 'the failed flush logs a non-empty error message string').toBe(true);
+      expect(events[0]!.error, "a plain Error('Discord upstream 500') is described by its name only").toBe('Error');
+      expect(String(events[0]!.error), 'the error field never carries the message text').not.toContain('upstream');
       expectFlushShape(events[0]!, 'failed flush', true);
+      expect(log.named('batch.flush.start'), 'the failed send attempt still logged batch.flush.start first').toMatchObject([{ files: 2, bytes: 3, final: true }]);
+      expectEachFlushHasStart(log.all(), 'failed flush');
+    });
+
+    it("never leaks the filename through batch.flush's error when storeBatch's error message quotes it", async () => {
+      class PostgresError extends Error {
+        override name = 'PostgresError';
+        readonly code = '23505';
+      }
+      const { startRun, postFile, postJson } = await harness.authorizedClient({
+        depsOverrides: {
+          storeBatch: vi.fn(async (input: { ready: { source: { name: string } }[] }) => {
+            throw new PostgresError(`duplicate key value violates unique constraint "images_name" (name)=(${input.ready[0]!.source.name})`);
+          }),
+        },
+      });
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const runId = await startRun();
+        await postFile(runId, encodeURIComponent('Private-Beach-Trip 7.jpg'), body('img-a'));
+        const res = await postJson('/flush', { runId });
+        expect(res.status, 'a final flush whose storeBatch throws a PostgresError returns 502').toBe(502);
+      } finally {
+        errSpy.mockRestore();
+      }
+
+      const events = log.named('batch.flush');
+      expect(events, 'the failed flush logs one batch.flush').toHaveLength(1);
+      expect(events[0]!.error, "a PostgresError with code 23505 is described as 'PostgresError 23505'").toBe('PostgresError 23505');
+      for (const line of log.raw()) {
+        expect(line.includes('Private-Beach-Trip'), `no console.log line contains the filename quoted in the database error (line: ${line.slice(0, 120)})`).toBe(false);
+        expect(line.includes('duplicate key'), 'no console.log line contains the database error message').toBe(false);
+      }
     });
 
     it('logs no batch.flush when the run is invalid or storage changed before sending, or nothing is staged', async () => {
@@ -411,6 +555,7 @@ describe('batch event logs', () => {
       expect(empty.status, 'a final flush with nothing staged succeeds').toBe(200);
 
       expect(log.named('batch.flush'), 'no InvalidRunError, StorageChangedError or empty final flush logs batch.flush').toEqual([]);
+      expect(log.named('batch.flush.start'), 'no InvalidRunError, StorageChangedError or empty final flush logs batch.flush.start').toEqual([]);
     });
 
     it('logs batch.error with the route and error for an unexpected error in the top-level catch', async () => {
@@ -430,9 +575,10 @@ describe('batch event logs', () => {
       const events = log.named('batch.error');
       expect(events, 'the unexpected error logs one batch.error').toHaveLength(1);
       expect(events[0]!.route, "batch.error names the route 'state'").toBe('state');
-      const error = events[0]!.error as unknown;
-      const message = typeof error === 'string' ? error : (error as { message?: unknown } | undefined)?.message;
-      expect(message, 'batch.error carries the error message').toContain('database unreachable');
+      expect(events[0]!.error, "batch.error describes a plain Error by its name, 'Error'").toBe('Error');
+      for (const line of log.raw()) {
+        expect(line.includes('database unreachable'), 'no console.log line carries the error message text').toBe(false);
+      }
     });
   });
 });
