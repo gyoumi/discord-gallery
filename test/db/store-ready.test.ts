@@ -6,8 +6,10 @@
  *     | { status: 'stored'; messageId: string; place: Place;
  *         images: { name: string; url: string; mime: string }[];      // fresh files only, upload order
  *         galleries: string[]; differs: { gallery: string; image: number; name: string }[];
- *         repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped: string[] }
- *     | { status: 'allRepeats'; repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped: string[] }  // nothing posted
+ *         repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped: string[]; gone: Gone[] }
+ *     | { status: 'allRepeats'; repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped: string[]; gone: Gone[] }  // nothing posted
+ *   type Gone = { id: string; filename: string }
+ *     // an own repeat whose original was deleted after the repeat lookup: not in `repeats`, shown as not uploaded
  *   type Repeat = { id: string; filename: string; name: string; addedTo: string[] }
  *     // id: the Ready.id passed in (the web page maps it to its staged item); filename: source.name; name: global name
  *   type AlreadyIn = { gallery: string; name: string; by: string; byYou: boolean }
@@ -18,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { Collection, type Client, type User } from 'discord.js';
 import { eq } from 'drizzle-orm';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { startDelete } from '../../src/core/deletes.js';
 import { createGallery } from '../../src/core/galleries.js';
 import { invite, respondToInvite } from '../../src/core/sharing.js';
 import { newImageId, requireUploadTargets } from '../../src/core/uploads.js';
@@ -63,9 +66,12 @@ type Payload = { content: string; files: { attachment: Buffer; name: string }[] 
 function fakeUser(id: string) {
   const sent: Payload[] = [];
   let failure: Error | null = null;
+  /** Runs while a storage message is being posted, i.e. after storeReady's repeat lookup and before its reuse step. */
+  let duringSend: (() => Promise<unknown>) | null = null;
   let seq = 0;
   const send = vi.fn(async (payload: Payload) => {
     if (failure) throw failure;
+    if (duringSend) await duringSend();
     sent.push(payload);
     seq += 1;
     const messageId = `${id}-msg-${seq}`;
@@ -92,6 +98,9 @@ function fakeUser(id: string) {
     send,
     failWith(error: Error) {
       failure = error;
+    },
+    whileSending(fn: () => Promise<unknown>) {
+      duringSend = fn;
     },
   };
 }
@@ -146,6 +155,7 @@ describe('storeReady with files already uploaded', () => {
       repeats: [{ id: again.id, filename: 'again.jpg', name: 'Temple', addedTo: ['Kyoto'] }],
       alreadyIn: [],
       skipped: [],
+      gone: [],
     });
     expect((await entries(kyoto.id)).get(first.id), "the existing Temple image is filed in Kyoto under 'Temple' with the new upload's caption").toEqual({
       name: 'Temple',
@@ -169,6 +179,7 @@ describe('storeReady with files already uploaded', () => {
       repeats: [{ id: again.id, filename: 'again.jpg', name: 'Temple', addedTo: ['Kyoto'] }],
       alreadyIn: [],
       skipped: [],
+      gone: [],
     });
     expect(await imageCount(), 'no images rows are added for a repeat').toBe(before);
     expect((await entries(kyoto.id)).get(first.id), "Temple is filed in Kyoto with caption 'Again'").toEqual({ name: 'Temple', caption: 'Again' });
@@ -221,5 +232,27 @@ describe('storeReady with files already uploaded', () => {
       'storeReady rethrows the posting error',
     ).rejects.toThrow('Discord is down');
     expect((await entries(kyoto.id)).has(first.id), 'the repeat of Temple must not be filed in Kyoto when posting the fresh file failed').toBe(false);
+  });
+
+  it('reports a repeat whose original was deleted during the upload as gone, not as already uploaded', async () => {
+    const { olive, kyoto, oliveDm } = await scene();
+    const first = ready('Temple.jpg', 'temple');
+    await storeReady(noClient, oliveDm.user, DM, [], [first], '');
+    // The original is deleted after storeReady looked up repeats, while the fresh file is being posted.
+    oliveDm.whileSending(() => startDelete(db, olive.id, first.id));
+
+    const again = ready('again.jpg', 'temple');
+    const fresh = ready('new.jpg', 'new');
+    const accesses = await requireUploadTargets(db, olive.id, [kyoto.id]);
+    const result = await storeReady(noClient, oliveDm.user, DM, accesses, [again, fresh], '');
+
+    expect(oliveDm.sent.at(-1)!.files.map((f) => f.name), 'only new.jpg is posted; the gone repeat is not reposted in the same attempt').toEqual([`${fresh.id}.jpg`]);
+    if (result.status !== 'stored') throw new Error(`expected status 'stored' (new.jpg was stored), got ${JSON.stringify(result)}`);
+    expect(
+      { repeats: result.repeats, gone: result.gone },
+      "again.jpg's original (Temple) was deleted between the repeat lookup and the reuse: it must be in `gone` as { id, filename }, not in `repeats`",
+    ).toEqual({ repeats: [], gone: [{ id: again.id, filename: 'again.jpg' }] });
+    expect(result.images.map((i) => i.name), 'new.jpg is still stored').toEqual(['new']);
+    expect((await entries(kyoto.id)).has(first.id), 'the deleted Temple image is not filed in Kyoto').toBe(false);
   });
 });

@@ -134,6 +134,7 @@ describe('batch web server', () => {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar: vi.fn(async () => {}),
@@ -590,6 +591,7 @@ describe('batch web server', () => {
             status: 'stored' as const,
             repeats: [],
             alreadyIn: [],
+            gone: [],
           };
         }),
       },

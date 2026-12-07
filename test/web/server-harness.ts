@@ -104,6 +104,7 @@ export function createServerHarness() {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar: vi.fn(async () => {}),

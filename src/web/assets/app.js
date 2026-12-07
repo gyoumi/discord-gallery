@@ -335,6 +335,8 @@
     return item.status === 'stored' || item.status === 'repeat';
   }
 
+  const GONE_REASON = 'its earlier copy was deleted during this upload; upload it again';
+
   function badgeInfo(item) {
     switch (item.status) {
       case 'uploading':
@@ -570,6 +572,11 @@
         updateRow(item);
       }
     }
+    // Repeats whose earlier copy was deleted during the upload weren't uploaded.
+    for (const g of batch.gone) {
+      const item = itemByServerId.get(g.id) || queue.find((q) => q.serverId === g.id);
+      if (item && item.status !== 'skipped' && !isDone(item)) skipItem(item, GONE_REASON, runStats);
+    }
   }
 
   function reconcileFailedIds(failedIds, reason, runStats, currentItem = null) {
@@ -594,12 +601,16 @@
   function renderSummary(runStats, stoppedEarly) {
     const batchWord = runStats.batches === 1 ? 'batch' : 'batches';
     const fileWord = runStats.stored === 1 ? 'file' : 'files';
-    const counts = `${runStats.stored} ${fileWord} stored in ${runStats.batches} ${batchWord}` +
-      (runStats.repeats > 0 ? ` · ${runStats.repeats} already uploaded` : '');
+    const repeated = runStats.repeats > 0 ? ` · ${runStats.repeats} already uploaded` : '';
+    const counts = runStats.stored > 0
+      ? `${runStats.stored} ${fileWord} stored in ${runStats.batches} ${batchWord}${repeated}`
+      : `Nothing new uploaded${repeated}`;
     els.summaryHeadline.textContent = stoppedEarly ? `Stopped early · ${counts}` : counts;
 
-    const targetNames = ['My uploads', ...runStats.galleries];
-    els.summaryGalleries.textContent = `Saved to: ${targetNames.join(', ')}`;
+    // Only places that got a new or reused entry in this run.
+    const targetNames = [...(runStats.stored > 0 ? ['My uploads'] : []), ...runStats.galleries];
+    els.summaryGalleries.textContent = targetNames.length ? `Saved to: ${targetNames.join(', ')}` : '';
+    els.summaryGalleries.classList.toggle('hidden', targetNames.length === 0);
 
     els.summaryNotes.textContent = '';
     const notes = [...runStats.differs, ...runStats.alreadyIn];
@@ -960,13 +971,21 @@
       }
 
       const result = fileRes.data;
-      if (result.status === 'rejected') {
-        skipItem(item, result.reason || 'Rejected', runStats);
-      } else {
-        item.serverId = result.id;
-        itemByServerId.set(result.id, item);
-        item.status = result.status === 'stored' ? 'stored' : 'cleaned';
-        updateRow(item);
+      switch (result.status) {
+        case 'rejected':
+          skipItem(item, result.reason || 'Rejected', runStats);
+          break;
+        case 'staged':
+        case 'stored':
+        case 'repeat':
+          item.serverId = result.id;
+          itemByServerId.set(result.id, item);
+          item.status = result.status === 'staged' ? 'cleaned' : result.status;
+          if (result.status === 'repeat') item.storedName = result.name;
+          updateRow(item);
+          break;
+        default:
+          skipItem(item, `Unexpected reply (${result.status})`, runStats);
       }
       // A rejected file can still carry a batch of earlier files that was saved just before it.
       if (Array.isArray(result.flushedBatches)) {

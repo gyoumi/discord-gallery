@@ -297,22 +297,26 @@ export async function storeReady(
         galleryIds,
         caption,
       })
-    : { reused: [], alreadyIn: [], skipped: [] };
+    : { reused: [], alreadyIn: [], skipped: [], missing: [] };
 
-  // An image deleted since the lookup isn't in `reuse.reused`; it keeps the name found then and goes nowhere new.
+  // A repeat whose earlier copy was deleted since the lookup is reported as not uploaded; it isn't posted this time.
+  const missing = new Set(reuse.missing);
+  const isGone = (r: Ready) => missing.has(own.get(r.prepared.sha256)!.imageId);
+  const gone = repeated.filter(isGone).map((r) => ({ id: r.id, filename: r.source.name }));
   const reused = new Map(reuse.reused.map((r) => [r.imageId, r]));
-  const repeats = repeated.map((r) => {
-    const found = own.get(r.prepared.sha256)!;
-    const { name, addedTo } = reused.get(found.imageId) ?? { name: found.name, addedTo: [] };
-    return { id: r.id, filename: r.source.name, name, addedTo };
-  });
+  const repeats = repeated
+    .filter((r) => !isGone(r))
+    .map((r) => {
+      const { name, addedTo } = reused.get(own.get(r.prepared.sha256)!.imageId)!;
+      return { id: r.id, filename: r.source.name, name, addedTo };
+    });
   const alreadyIn: AlreadyIn[] = [
     ...(stored?.alreadyIn ?? []),
     ...reuse.alreadyIn.map((a) => ({ gallery: a.gallery, name: reused.get(a.imageId)!.name, by: a.by, byYou: a.byId === user.id })),
   ];
   const skipped = [...new Set([...(stored?.skipped ?? []), ...reuse.skipped])];
-  if (!stored) return { status: 'allRepeats', repeats, alreadyIn, skipped };
-  return { ...stored, status: 'stored', repeats, alreadyIn, skipped };
+  if (!stored) return { status: 'allRepeats', repeats, gone, alreadyIn, skipped };
+  return { ...stored, status: 'stored', repeats, gone, alreadyIn, skipped };
 }
 
 /** Posts files new to the uploader as one storage message and records them in My uploads and the chosen galleries. */

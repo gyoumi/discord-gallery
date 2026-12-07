@@ -199,6 +199,8 @@ export type ReusedImages = {
   alreadyIn: { galleryId: string; gallery: string; imageId: string; byId: string; by: string }[];
   /** Galleries the uploader lost access to. */
   skipped: string[];
+  /** Input image ids no longer the uploader's own `ok` image (deleted meanwhile), in input order; filed nowhere. */
+  missing: string[];
 };
 
 /**
@@ -224,6 +226,8 @@ export async function reuseImages(
             and(eq(galleries.id, galleryImages.galleryId), eq(galleries.kind, 'uploads'), eq(galleries.ownerId, uploaderId)),
           )
           .where(and(inArray(images.id, imageIds), eq(images.uploaderId, uploaderId), eq(images.status, 'ok')))
+          // A delete (`startDelete` locks the image row) then waits for this to commit, or committed before it.
+          .for('share', { of: images })
       : [];
     const byId = new Map(rows.map((r) => [r.imageId, r]));
     const found = imageIds.flatMap((id) => {
@@ -234,6 +238,7 @@ export async function reuseImages(
       reused: found.map((r) => ({ imageId: r.imageId, name: r.name, addedTo: [] })),
       alreadyIn: [],
       skipped: [],
+      missing: imageIds.filter((id) => !byId.has(id)),
     };
     for (const id of targets) {
       const access = await getAccess(tx, uploaderId, id);

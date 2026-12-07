@@ -9,11 +9,13 @@
  *     reused: { imageId: string; name: string; addedTo: string[] }[];
  *     alreadyIn: { galleryId: string; gallery: string; imageId: string; byId: string; by: string }[];
  *     skipped: string[];   // gallery names, each listed once per call
+ *     missing: string[];   // input image ids not found as the uploader's own status='ok' image (deleted meanwhile)
  *   }>
  */
 import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
+import { startDelete } from '../../src/core/deletes.js';
 import { createGallery } from '../../src/core/galleries.js';
 import { invite, leaveGallery, respondToInvite } from '../../src/core/sharing.js';
 import { findOwnRepeats, newImageId, recordUpload, reuseImages, type PostedImage } from '../../src/core/uploads.js';
@@ -194,7 +196,7 @@ describe('reuseImages', () => {
     expect(
       result,
       "reusing Olive's 'Temple' into [Osaka, Kyoto] (neither holds it): reused lists it with addedTo in galleryIds order, nothing alreadyIn or skipped",
-    ).toEqual({ reused: [{ imageId: temple.id, name: 'Temple', addedTo: ['Osaka', 'Kyoto'] }], alreadyIn: [], skipped: [] });
+    ).toEqual({ reused: [{ imageId: temple.id, name: 'Temple', addedTo: ['Osaka', 'Kyoto'] }], alreadyIn: [], skipped: [], missing: [] });
     for (const [label, galleryId] of [['Kyoto', kyoto.id], ['Osaka', osaka.id]] as const) {
       expect((await entries(galleryId)).get(temple.id), `${label} gets the existing image as 'Temple' with caption 'Again', added by Olive`).toEqual({
         name: 'Temple',
@@ -230,6 +232,7 @@ describe('reuseImages', () => {
       reused: [{ imageId: temple.id, name: 'Temple', addedTo: ['Osaka'] }],
       alreadyIn: [{ galleryId: kyoto.id, gallery: 'Kyoto', imageId: temple.id, byId: olive.id, by: 'Olive' }],
       skipped: [],
+      missing: [],
     });
     expect((await entries(kyoto.id)).get(temple.id)?.caption, "the existing Kyoto entry keeps its caption 'Kept'").toBe('Kept');
   });
@@ -246,6 +249,7 @@ describe('reuseImages', () => {
       reused: [{ imageId: temple.id, name: 'Temple', addedTo: [] }],
       alreadyIn: [{ galleryId: kyoto.id, gallery: 'Kyoto', imageId: temple.id, byId: max.id, by: 'Max' }],
       skipped: [],
+      missing: [],
     });
     expect((await entries(kyoto.id)).has(temple.id), "Olive's image is not added to Kyoto").toBe(false);
 
@@ -272,7 +276,32 @@ describe('reuseImages', () => {
       ],
       alreadyIn: [],
       skipped: ['Kyoto'],
+      missing: [],
     });
     expect((await entries(kyoto.id)).size, 'nothing is added to Kyoto').toBe(0);
+  });
+
+  it('reports an image deleted before it was read as missing, and files it nowhere', async () => {
+    const { olive, kyoto } = await scene();
+    const kept = posted('Kept.jpg', 'kept');
+    const deleted = posted('Deleted.jpg', 'deleted');
+    const erased = posted('Erased.jpg', 'erased');
+    await upload(olive.id, [kept, deleted, erased]);
+    // A delete that committed before reuseImages read the rows: one marked 'deleting', one whose row is gone entirely.
+    await startDelete(db, olive.id, deleted.id);
+    await db.delete(images).where(eq(images.id, erased.id));
+
+    const result = await reuseImages(db, { uploaderId: olive.id, imageIds: [deleted.id, kept.id, erased.id], galleryIds: [kyoto.id], caption: null });
+    expect(
+      result,
+      "reusing [Deleted (startDelete committed: status 'deleting'), Kept, Erased (row removed)] into Kyoto: only Kept is reused; the other two ids are in `missing`, in input order",
+    ).toEqual({
+      reused: [{ imageId: kept.id, name: 'Kept', addedTo: ['Kyoto'] }],
+      alreadyIn: [],
+      skipped: [],
+      missing: [deleted.id, erased.id],
+    });
+    const inKyoto = await entries(kyoto.id);
+    expect([inKyoto.has(kept.id), inKyoto.has(deleted.id)], 'Kyoto gets Kept but not the deleted image: [Kept in Kyoto, Deleted in Kyoto]').toEqual([true, false]);
   });
 });

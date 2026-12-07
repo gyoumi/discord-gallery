@@ -127,6 +127,7 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar: vi.fn(async () => {}),

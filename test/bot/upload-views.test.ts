@@ -2,16 +2,18 @@
  * UploadSummary, the input of uploadResultView, is a discriminated union on `status` (the dedup spec left the
  * "nothing new stored" shape open; this is the shape chosen):
  *   | { status: 'stored'; messageId; place; images; galleries; differs;   // as before, fresh files only
- *       repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped; rejected; splits }
+ *       repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped; gone: Gone[]; rejected; splits }
  *   | { status: 'allRepeats';                                           // every file was already uploaded: nothing posted
- *       repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped; rejected; splits }
+ *       repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped; gone: Gone[]; rejected; splits }
  *   Repeat = { id: string; filename: string; name: string; addedTo: string[] }   // id is the Ready id; filename for display
  *   AlreadyIn = { gallery: string; name: string; by: string; byYou: boolean }      // byYou: shown as "you"
- * A repeat line ends "; already in every gallery you picked" when its addedTo is empty and alreadyIn has an entry with
- * its name, and ends after the name when addedTo is empty and alreadyIn has none (no shared galleries were picked).
+ *   Gone = { id: string; filename: string }   // an own repeat whose original was deleted during the upload
+ * A repeat line is "- <filename>: already uploaded as **<name>**", plus "; added to <galleries>" only when addedTo is
+ * non-empty. Gone files are "Not uploaded" lines with GONE_REASON. The whole reply stays under 4,000 characters.
  */
 import { ComponentType } from 'discord.js';
 import { describe, expect, it } from 'vitest';
+import { NAME_MAX } from '../../src/core/names.js';
 import { namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary } from '../../src/bot/views/upload.js';
 
 type Node = {
@@ -71,6 +73,7 @@ const summary = (count: number, over: Partial<StoredSummary> = {}): StoredSummar
   splits: [],
   repeats: [],
   alreadyIn: [],
+  gone: [],
   ...over,
 });
 
@@ -233,22 +236,19 @@ describe('files already uploaded', () => {
     expect(many, 'five galleries are shortened like other gallery lists (listed())').toContain('- again.jpg: already uploaded as **Temple**; added to A, B, C and 2 more');
   });
 
-  it('says a repeat is already in every gallery picked, or stops after its name when no shared gallery was picked', () => {
-    const lines = linesOf(
-      uploadResultView(
-        summary(1, {
-          repeats: [repeat('again.jpg', 'Temple'), repeat('old.jpg', 'Pagoda')],
-          alreadyIn: [{ gallery: 'Kyoto', name: 'Temple', by: 'Max', byYou: false }],
-        }),
-      ),
+  it('ends a repeat line after its name when it was added nowhere new, even if a picked gallery already had it', () => {
+    const view = uploadResultView(
+      summary(1, {
+        repeats: [repeat('again.jpg', 'Temple'), repeat('old.jpg', 'Pagoda')],
+        alreadyIn: [{ gallery: 'Kyoto', name: 'Temple', by: 'Max', byYou: false }],
+      }),
     );
-    expect(
-      lines,
-      "repeat 'Temple' with empty addedTo and an alreadyIn entry (Kyoto) should read '; already in every gallery you picked'",
-    ).toContain('- again.jpg: already uploaded as **Temple**; already in every gallery you picked');
-    expect(lines, "repeat 'Pagoda' with empty addedTo and no alreadyIn entry (no shared gallery picked) should be exactly this line, nothing after the name").toContain(
-      '- old.jpg: already uploaded as **Pagoda**',
+    const lines = linesOf(view);
+    expect(lines, "repeat 'Temple' with empty addedTo (and an alreadyIn note for Kyoto) is exactly this line, with nothing after the name").toContain(
+      '- again.jpg: already uploaded as **Temple**',
     );
+    expect(lines, "repeat 'Pagoda' with empty addedTo is exactly this line, with nothing after the name").toContain('- old.jpg: already uploaded as **Pagoda**');
+    expect(textOf(view), "no blanket claim: the text never says 'already in every gallery you picked'").not.toContain('every gallery');
   });
 
   it('lists Already in a gallery lines, saying "you" when the uploader added the existing entry', () => {
@@ -303,6 +303,7 @@ describe('uploadResultView when every file was already uploaded', () => {
     repeats: [repeat('again.jpg', 'Temple', ['Kyoto'])],
     alreadyIn: [{ gallery: 'Osaka', name: 'Temple', by: 'Olive', byYou: true }],
     skipped: [],
+    gone: [],
     rejected: [],
     splits: [],
     ...over,
@@ -329,5 +330,122 @@ describe('uploadResultView when every file was already uploaded', () => {
     expect(text, 'the split explanation is shown').toContain('can be split into parts');
     expect(nodes.filter((n) => n.custom_id?.startsWith('sp:')).map((n) => n.custom_id), 'the Split button is kept').toEqual(['sp:k1']);
     expect(text, "a gallery the uploader lost access to is still noted").toContain("Not added to Nara: you're no longer a member.");
+  });
+});
+
+const GONE_REASON = 'its earlier copy was deleted during this upload; upload it again';
+const gone = (filename: string) => ({ id: `id-${filename}`, filename });
+const allRepeatsSummary = (over: Partial<AllRepeatsSummary> = {}): AllRepeatsSummary => ({
+  status: 'allRepeats',
+  repeats: [],
+  alreadyIn: [],
+  skipped: [],
+  gone: [],
+  rejected: [],
+  splits: [],
+  ...over,
+});
+
+describe('repeats whose original was deleted during the upload', () => {
+  it('lists them under Not uploaded with the deleted-copy reason, without the phone-picker hint', () => {
+    const text = textOf(uploadResultView(summary(1, { gone: [gone('again.jpg')] })));
+    expect(text, "a stored result with gone [again.jpg] shows a '**Not uploaded**' section").toContain('**Not uploaded**');
+    expect(text, 'the gone file gets a "- <filename>: <reason>" line').toContain(`- again.jpg: ${GONE_REASON}`);
+    expect(text, 'a gone file is not a phone sending the same photo twice: no picker hint').not.toContain('sent the same photo');
+  });
+
+  it('merges them with rejected files in one Not uploaded section, escaping the filename', () => {
+    const text = textOf(
+      uploadResultView(summary(1, { rejected: [{ filename: 'doc.pdf', reason: 'not a supported image type' }], gone: [gone('IMG_1.jpg')] })),
+    );
+    expect(text.match(/Not uploaded/g), 'rejected doc.pdf and gone IMG_1.jpg share a single Not uploaded section').toHaveLength(1);
+    expect(text, 'the rejected line is kept').toContain('- doc.pdf: not a supported image type');
+    expect(text, 'the gone filename IMG_1.jpg goes through safe()').toContain(`- IMG\\_1.jpg: ${GONE_REASON}`);
+  });
+
+  it("shows them on the Nothing new uploaded result when every repeat's original was deleted", () => {
+    const view = uploadResultView(allRepeatsSummary({ gone: [gone('again.jpg')] }));
+    const text = textOf(view);
+    expect(text, "status 'allRepeats' with empty repeats and gone [again.jpg] is still headed '## Nothing new uploaded'").toContain('## Nothing new uploaded');
+    expect(text, 'the gone file is listed under Not uploaded with its reason').toContain(`**Not uploaded**`);
+    expect(text, 'the gone line').toContain(`- again.jpg: ${GONE_REASON}`);
+    expect(text, 'with no repeats there is no Already uploaded section').not.toContain('Already uploaded');
+  });
+});
+
+describe('repeat sections stay short', () => {
+  const sectionLines = (text: string, heading: string) => {
+    const start = text.indexOf(heading);
+    if (start < 0) return [];
+    const rest = text.slice(start + heading.length).split('\n').slice(1);
+    const end = rest.findIndex((l) => l === '' || l.startsWith('**'));
+    return end < 0 ? rest : rest.slice(0, end);
+  };
+
+  it('lists at most 10 repeats, then "…and N more"', () => {
+    const repeats = Array.from({ length: 15 }, (_, i) => repeat(`file${i}.jpg`, `Name ${i}`));
+    const text = textOf(uploadResultView(summary(1, { repeats })));
+    expect(text.match(/already uploaded as/g), '15 repeats show exactly 10 "already uploaded as" lines').toHaveLength(10);
+    expect(text, 'the other 5 repeats are summed up as "…and 5 more"').toContain('…and 5 more');
+  });
+
+  it('lists at most 10 Already in a gallery lines, then "…and N more"', () => {
+    const alreadyIn = Array.from({ length: 15 }, (_, i) => ({ gallery: `G${i}`, name: `Name ${i}`, by: 'Max', byYou: false }));
+    const text = textOf(uploadResultView(summary(1, { alreadyIn })));
+    expect(text.match(/so it wasn't added again/g), '15 alreadyIn entries show exactly 10 lines').toHaveLength(10);
+    expect(sectionLines(text, '**Already in a gallery**').join('\n'), 'the other 5 are summed up as "…and 5 more"').toContain('…and 5 more');
+  });
+
+  it('truncates filenames to 40 characters and image names to 60 in both sections', () => {
+    const filename = `${'f'.repeat(200)}.jpg`;
+    const name = 'n'.repeat(NAME_MAX);
+    const text = textOf(
+      uploadResultView(
+        summary(1, {
+          repeats: [repeat(filename, name, ['Kyoto'])],
+          alreadyIn: [{ gallery: 'Osaka', name, by: 'Max', byYou: false }],
+        }),
+      ),
+    );
+    const repeatLine = text.split('\n').find((l) => l.includes('already uploaded as'))!;
+    const [, shownFile, shownName] = repeatLine.match(/^- (.*): already uploaded as \*\*(.*)\*\*/) ?? [];
+    expect(shownFile?.length, `a 204-character filename is cut to at most 40 characters (line: ${repeatLine})`).toBeLessThanOrEqual(40);
+    expect(shownName?.length, `an ${NAME_MAX}-character name is cut to at most 60 characters in the Already uploaded line (line: ${repeatLine})`).toBeLessThanOrEqual(60);
+    const inLine = text.split('\n').find((l) => l.includes('is already in'))!;
+    const [, inName] = inLine.match(/^- (.*) is already in /) ?? [];
+    expect(inName?.length, `an ${NAME_MAX}-character name is cut to at most 60 characters in the Already in a gallery line (line: ${inLine})`).toBeLessThanOrEqual(60);
+  });
+
+  describe('worst case: 10 stored files, 10 repeats, 4 galleries, maximum-length names', () => {
+    const replyText = (v: { components: unknown[] }) =>
+      walk(v.components as Node[]).reduce((n, node) => n + (node.content?.length ?? 0) + (node.items ?? []).reduce((m, i) => m + i.description.length, 0), 0);
+    // Markdown characters double in length when escaped, so these are the longest possible after safe().
+    const name = '*'.repeat(NAME_MAX);
+    const filename = `${'#'.repeat(251)}.jpg`;
+    const galleries = Array.from({ length: 4 }, (_, g) => `${'_'.repeat(99)}${g}`);
+    const by = '`'.repeat(100);
+    const repeats = Array.from({ length: 10 }, (_, i) => ({ id: `r${i}`, filename, name, addedTo: galleries }));
+    const repeatAlreadyIn = galleries.flatMap((gallery) => repeats.map(() => ({ gallery, name, by, byYou: false })));
+
+    it('keeps a stored result under 4,000 characters', () => {
+      const view = uploadResultView(
+        summary(10, {
+          images: Array.from({ length: 10 }, (_, i) => ({ name, url: `https://cdn.example/${i}.jpg`, mime: 'image/jpeg' })),
+          galleries,
+          differs: galleries.flatMap((gallery) => Array.from({ length: 10 }, (_, image) => ({ gallery, image, name }))),
+          skipped: galleries,
+          repeats,
+          alreadyIn: [...repeatAlreadyIn, ...galleries.flatMap((gallery) => Array.from({ length: 10 }, () => ({ gallery, name, by, byYou: false })))],
+        }),
+      );
+      const length = replyText(view);
+      expect(length, `stored result with 10 files, 10 repeats into 4 galleries and 80 alreadyIn notes, all names at maximum length: ${length} characters`).toBeLessThan(4000);
+    });
+
+    it('keeps a Nothing new uploaded result under 4,000 characters', () => {
+      const view = uploadResultView(allRepeatsSummary({ repeats, alreadyIn: repeatAlreadyIn, skipped: galleries }));
+      const length = replyText(view);
+      expect(length, `all-repeat result with 10 repeats into 4 galleries and 40 alreadyIn notes, all names at maximum length: ${length} characters`).toBeLessThan(4000);
+    });
   });
 });

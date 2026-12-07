@@ -248,6 +248,7 @@ describe('batch event logs', () => {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       });
       const { startRun, postFile, sessions, session } = await harness.authorizedClient({

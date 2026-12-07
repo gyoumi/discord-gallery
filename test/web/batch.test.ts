@@ -161,6 +161,7 @@ describe('batch upload pipeline', () => {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar,
@@ -711,6 +712,7 @@ describe('batch upload pipeline', () => {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       }),
     });
@@ -788,6 +790,7 @@ describe('batch upload pipeline', () => {
           status: 'stored' as const,
           repeats: [],
           alreadyIn: [],
+          gone: [],
         };
       }),
     });
