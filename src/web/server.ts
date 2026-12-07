@@ -15,6 +15,7 @@ import {
   startBatchRun,
   StorageChangedError,
   WEB_FLUSH_BYTES,
+  webLimit,
   type BatchDeps,
 } from './batch.js';
 import { SESSION_MAX_MS, type BatchSession, type BatchSessionStore } from './sessions.js';
@@ -137,7 +138,7 @@ function formatStorage(dest: Destination) {
     placeKey: placeKey(dest.place),
     description: describePlace(dest.place),
     shortPlace: shortPlace(dest.place),
-    sizeLimit: dest.sizeLimit,
+    sizeLimit: webLimit(dest).sizeLimit,
   };
 }
 

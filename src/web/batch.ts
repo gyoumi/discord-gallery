@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 import type { Destination, Ready } from '../bot/upload.js';
-import { placeKey, shortPlace, type Place } from '../bot/views/storage.js';
+import { placeKey, shortPlace } from '../bot/views/storage.js';
 import { formatSize, MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import { cleanCaption, cleanName } from '../core/names.js';
@@ -23,6 +23,23 @@ import { TEMP_DIR_PREFIX, type BatchSession, type BatchTotals } from './sessions
  * file over the threshold is still sent, alone in its message.
  */
 export const WEB_FLUSH_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Per-file cap for the web page, below the 100 MiB a level 3 server allows: a single send costs several times its size
+ * in memory on the 512 MB VM. /upload keeps the destination's full limit.
+ */
+export const WEB_MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+/** The web page's per-file limit for `dest`, and the "over ..." text that names whichever limit binds. */
+export function webLimit(dest: Destination): { sizeLimit: number; overLimit: string } {
+  if (dest.sizeLimit > WEB_MAX_FILE_BYTES) {
+    return {
+      sizeLimit: WEB_MAX_FILE_BYTES,
+      overLimit: `over the ${formatSize(WEB_MAX_FILE_BYTES)} limit for the upload page; use /upload for bigger files`,
+    };
+  }
+  return { sizeLimit: dest.sizeLimit, overLimit: `over the ${formatSize(dest.sizeLimit)} limit for ${shortPlace(dest.place)}` };
+}
 
 export type StoredBatchItem = {
   id: string;
@@ -82,8 +99,10 @@ export type ActiveBatchRun = {
   accesses: GalleryAccess[];
   caption: string;
   storagePlaceKey: string;
+  /** The web page's capped per-file limit (see webLimit). */
   sizeLimit: number;
-  place: Place;
+  /** Rejection text for a file over sizeLimit, e.g. "over the 20 MB limit for DMs". */
+  overLimit: string;
   staged: StagedFile[];
   stagedBytes: number;
   seenHashes: Map<string, number>;
@@ -484,16 +503,18 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       }
 
       const placeChanged = placeKey(dest.place) !== run.storagePlaceKey;
-      const limitExceeded = items.some((s) => s.size > dest.sizeLimit);
+      const limit = webLimit(dest);
+      const limitExceeded = items.some((s) => s.size > limit.sizeLimit);
       if (placeChanged || limitExceeded) {
         await rm(run.tempDir, { recursive: true, force: true }).catch(() => {});
         if (session.activeRun === run) session.activeRun = null;
         const message = placeChanged
           ? `Your storage changed to ${shortPlace(dest.place)} during this upload. Reload storage info to upload remaining files there.`
-          : `The file size limit for ${shortPlace(dest.place)} dropped to ${formatSize(dest.sizeLimit)} during this upload. Reload storage info to upload remaining files.`;
+          : `The file size limit for ${shortPlace(dest.place)} dropped to ${formatSize(limit.sizeLimit)} during this upload. Reload storage info to upload remaining files.`;
         throw new StorageChangedError(message, dest, run.savedCount);
       }
-      run.sizeLimit = dest.sizeLimit;
+      run.sizeLimit = limit.sizeLimit;
+      run.overLimit = limit.overLimit;
 
       // Logged before the files are read and sent, so a crash mid-send still shows which step was running.
       logEvent('batch.flush.start', {
@@ -617,14 +638,15 @@ export async function startBatchRun(
     }
 
     const runId = randomBytes(12).toString('base64url');
+    const limit = webLimit(dest);
     const run: ActiveBatchRun = {
       runId,
       tempDir,
       accesses,
       caption: cleanCaption(input.caption) ?? '',
       storagePlaceKey: input.storagePlaceKey,
-      sizeLimit: dest.sizeLimit,
-      place: dest.place,
+      sizeLimit: limit.sizeLimit,
+      overLimit: limit.overLimit,
       staged: [],
       stagedBytes: 0,
       seenHashes: new Map(),
@@ -753,7 +775,7 @@ async function processRunFile(
   input: BatchFileInput,
   timing: FileTiming,
 ): Promise<FileResult> {
-  const tooBig = (bytes: number) => `${formatSize(bytes)}, over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`;
+  const tooBig = (bytes: number) => `${formatSize(bytes)}, ${run.overLimit}`;
   const reject = (reason: string, repeat?: boolean): FileResult => {
     session.totals.rejected += 1;
     return {
@@ -779,7 +801,7 @@ async function processRunFile(
   timing.bytes = received.kind === 'empty' ? 0 : received.bytes;
   switch (received.kind) {
     case 'tooBig':
-      return reject(`over the ${formatSize(run.sizeLimit)} limit for ${shortPlace(run.place)}`);
+      return reject(run.overLimit);
     case 'empty':
       return reject('file is empty');
     case 'received':
