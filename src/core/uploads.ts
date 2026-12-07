@@ -169,6 +169,8 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
       alreadyIn: [],
     };
     const targets = [...new Set(upload.galleryIds)];
+    const [named] = await tx.select({ by: users.displayName }).from(users).where(eq(users.id, upload.uploaderId));
+    const uploader = { byId: upload.uploaderId, by: named?.by ?? upload.uploaderId };
     // Lock every target up front, in ID order, so concurrent uploads can't deadlock on each other's galleries,
     // then check access under the lock so a concurrent leave or removal can't slip in between.
     for (const id of [...targets].sort()) await lockGallery(tx, id);
@@ -178,11 +180,14 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
         if (access) result.skipped.push(access.gallery.name);
         continue;
       }
-      // A gallery that already holds the same content (from anyone) doesn't get it again.
+      // A gallery that already holds the same content (from anyone) doesn't get it again. Two images of this upload
+      // with the same content (split parts can repeat) are placed once: the first counts as held for the rest.
       const held = await heldContent(tx, id, upload.images.map((img) => img.sha256));
       const fresh = items.filter((_, i) => {
-        const existing = held.get(upload.images[i]!.sha256);
+        const { sha256 } = upload.images[i]!;
+        const existing = held.get(sha256);
         if (existing) result.alreadyIn.push({ galleryId: id, gallery: access.gallery.name, image: i, ...existing });
+        else held.set(sha256, uploader);
         return !existing;
       });
       if (!fresh.length) continue;

@@ -183,6 +183,26 @@ describe('recordUpload with content already in a gallery', () => {
     expect((await entries(kyoto.id)).has(y.id), "y is placed in Kyoto despite the 'deleting' image with the same sha256").toBe(true);
     expect(result.galleries.map((g) => g.name), 'Kyoto is in result.galleries').toEqual(['Kyoto']);
   });
+
+  it('places only the first of two same-sha256 images in one upload (like split video parts) in a shared gallery', async () => {
+    const { olive, kyoto } = await scene();
+    const part1 = { ...posted('walk.mp4', 'same part'), name: 'walk (part 1 of 2)' };
+    const part2 = { ...posted('walk.mp4', 'same part'), name: 'walk (part 2 of 2)' };
+    const result = await upload(olive.id, [part1, part2], [kyoto.id]);
+
+    const mine = await entries(olive.uploadsGalleryId);
+    expect([mine.has(part1.id), mine.has(part2.id)], "one upload of [part1, part2] with the same sha256: Olive's My uploads gets both [part1, part2]").toEqual([true, true]);
+    const inKyoto = await entries(kyoto.id);
+    expect(
+      [inKyoto.has(part1.id), inKyoto.has(part2.id)],
+      'Kyoto held neither beforehand; it should get only the first of the two same-content images: [part1 in Kyoto, part2 in Kyoto]',
+    ).toEqual([true, false]);
+    expect(
+      result.alreadyIn,
+      "alreadyIn should have exactly one entry: Kyoto, image 1 (part2, the second in upload.images), added by the uploader herself (byId 'Olive-id', by 'Olive')",
+    ).toEqual([{ galleryId: kyoto.id, gallery: 'Kyoto', image: 1, byId: olive.id, by: 'Olive' }]);
+    expect(result.galleries.map((g) => g.name), 'Kyoto got part1, so it is in result.galleries').toEqual(['Kyoto']);
+  });
 });
 
 describe('reuseImages', () => {
