@@ -5,17 +5,20 @@ function serializeError(err: Error): Record<string, unknown> {
 
 const replacer = (_key: string, value: unknown) => (value instanceof Error ? serializeError(value) : value);
 
-/** Writes one JSON line `{ evt, ...fields }` to stdout. Undefined fields are dropped; it never throws. */
+/** The JSON line for an event; undefined fields are dropped, and fields that can't be serialised become a marker. */
+export function formatEvent(evt: string, fields?: Record<string, unknown>): string {
+  try {
+    return JSON.stringify({ evt, ...fields }, replacer);
+  } catch {
+    // A fixed marker: JSON.stringify's own message can quote object keys.
+    return JSON.stringify({ evt, logError: 'unserializable fields' });
+  }
+}
+
+/** Writes one JSON line `{ evt, ...fields }` to stdout; it never throws. */
 export function logEvent(evt: string, fields?: Record<string, unknown>): void {
   try {
-    let line: string;
-    try {
-      line = JSON.stringify({ evt, ...fields }, replacer);
-    } catch (err) {
-      // JSON.stringify's own TypeError (e.g. a circular structure); its message names no field values.
-      line = JSON.stringify({ evt, logError: err instanceof TypeError ? err.message : 'unserializable fields' });
-    }
-    console.log(line);
+    console.log(formatEvent(evt, fields));
   } catch {
     // Logging must never break the caller.
   }
@@ -26,11 +29,25 @@ export function logEvent(evt: string, fields?: Record<string, unknown>): void {
  * include filenames), so messages stay out of batch logs. A Denied message is our own text and is kept.
  */
 export function describeError(err: unknown): string {
-  if (!(err instanceof Error)) return typeof err;
-  if (err.name === 'Denied') return `Denied: ${err.message}`;
-  const { status, code } = err as { status?: unknown; code?: unknown };
-  const parts = [err.name];
-  if (typeof status === 'number') parts.push(String(status));
-  if ((typeof code === 'string' && /^[\w.-]{1,40}$/.test(code)) || typeof code === 'number') parts.push(String(code));
-  return parts.join(' ');
+  try {
+    if (!(err instanceof Error)) return typeof err;
+    if (err.name === 'Denied') return `Denied: ${err.message}`;
+    const { status, code } = err as { status?: unknown; code?: unknown };
+    const parts = [String(err.name)];
+    if (typeof status === 'number') parts.push(String(status));
+    if ((typeof code === 'string' && /^[\w.-]{1,40}$/.test(code)) || typeof code === 'number') parts.push(String(code));
+    return parts.join(' ');
+  } catch {
+    return 'Error';
+  }
+}
+
+/** The `at ...` lines of an error's stack, without the message lines (which can quote filenames). */
+export function stackFrames(err: unknown): string[] | undefined {
+  try {
+    const stack = err instanceof Error ? err.stack : undefined;
+    return stack ? stack.split('\n').filter((line) => line.trimStart().startsWith('at ')).map((line) => line.trim()) : undefined;
+  } catch {
+    return undefined;
+  }
 }

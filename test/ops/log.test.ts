@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Denied } from '../../src/core/errors.js';
-import { describeError, logEvent } from '../../src/ops/log.js';
+import { describeError, formatEvent, logEvent, stackFrames } from '../../src/ops/log.js';
 import { captureEvents } from '../log-capture.js';
 
 describe('logEvent', () => {
@@ -77,25 +77,66 @@ describe('logEvent', () => {
     ]);
   });
 
-  it('never throws on a circular field, logging { evt, logError } with the serialisation error message instead', () => {
+  it("never throws on a circular field, logging the fixed marker { evt, logError: 'unserializable fields' } without quoting its keys", () => {
     const circular: Record<string, unknown> = { a: 1 };
-    circular.self = circular;
+    // V8's circular-structure message names the property that closes the circle.
+    circular.Holiday_Secret_jpg = circular;
 
     expect(() => logEvent('mem', { circular }), 'logEvent with a circular field value does not throw').not.toThrow();
     expect(log.spy, 'logEvent with a circular field still logs exactly one line').toHaveBeenCalledTimes(1);
-    const parsed = JSON.parse(log.spy.mock.calls[0]![0] as string) as Record<string, unknown>;
-    expect(Object.keys(parsed).sort(), 'the fallback line for a circular field holds only evt and logError').toEqual(['evt', 'logError']);
-    expect(parsed.evt, 'the fallback line keeps the original evt name').toBe('mem');
-    expect(typeof parsed.logError, 'logError is the serialisation error message (a string)').toBe('string');
-    expect((parsed.logError as string).toLowerCase(), "logError carries JSON.stringify's circular-structure message").toContain('circular');
+    const line = log.spy.mock.calls[0]![0] as string;
+    expect(JSON.parse(line), "a circular field logs exactly { evt: 'mem', logError: 'unserializable fields' }").toEqual({
+      evt: 'mem',
+      logError: 'unserializable fields',
+    });
+    expect(line.includes('Holiday_Secret_jpg'), "the fallback line never contains the circular object's key name").toBe(false);
   });
 
-  it('never throws on a BigInt field either, falling back to { evt, logError }', () => {
+  it("never throws on a BigInt field either, logging the same fixed marker", () => {
     expect(() => logEvent('mem', { big: 10n }), 'logEvent with a BigInt field value does not throw').not.toThrow();
     expect(log.spy, 'logEvent with a BigInt field logs exactly one line').toHaveBeenCalledTimes(1);
-    const parsed = JSON.parse(log.spy.mock.calls[0]![0] as string) as Record<string, unknown>;
-    expect(parsed.evt, 'the BigInt fallback line keeps the evt name').toBe('mem');
-    expect(typeof parsed.logError === 'string' && parsed.logError.length > 0, 'the BigInt fallback line has a non-empty logError').toBe(true);
+    expect(JSON.parse(log.spy.mock.calls[0]![0] as string), "a BigInt field logs exactly { evt: 'mem', logError: 'unserializable fields' }").toEqual({
+      evt: 'mem',
+      logError: 'unserializable fields',
+    });
+  });
+
+  it('prints exactly the line formatEvent returns', () => {
+    const fields = { session: 'abcd1234', bytes: 1.5, reason: undefined };
+    logEvent('batch.file', fields);
+    expect(log.spy.mock.calls[0]![0], "logEvent('batch.file', fields) prints formatEvent('batch.file', fields)").toBe(formatEvent('batch.file', fields));
+  });
+});
+
+describe('formatEvent', () => {
+  it('returns the JSON line with evt first, undefined fields dropped and Errors serialised, without printing anything', () => {
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const err = Object.assign(new Error('boom'), { code: 'EPIPE' });
+      const line = formatEvent('gateway.error', { error: err, skipped: undefined, n: 0 });
+      expect(typeof line, 'formatEvent returns a string').toBe('string');
+      expect(line.startsWith('{"evt":"gateway.error"'), 'the returned line starts with the evt key').toBe(true);
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      expect(Object.keys(parsed), 'an undefined field is dropped from the formatted line').not.toContain('skipped');
+      expect(parsed, 'an Error field is serialised as { name, message, stack, code } and other fields kept').toMatchObject({
+        evt: 'gateway.error',
+        n: 0,
+        error: { name: 'Error', message: 'boom', code: 'EPIPE', stack: err.stack },
+      });
+      expect(formatEvent('gateway.resume'), "formatEvent('gateway.resume') with no fields is just the evt").toBe('{"evt":"gateway.resume"}');
+      expect(spy, 'formatEvent itself never writes to console.log').not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('returns the fixed marker for unserializable fields instead of throwing', () => {
+    const circular: Record<string, unknown> = {};
+    circular.loop = circular;
+    expect(() => formatEvent('mem', { circular }), 'formatEvent with a circular field does not throw').not.toThrow();
+    expect(formatEvent('mem', { circular }), "formatEvent with a circular field returns the fixed 'unserializable fields' marker line").toBe(
+      JSON.stringify({ evt: 'mem', logError: 'unserializable fields' }),
+    );
   });
 });
 
@@ -149,5 +190,69 @@ describe('describeError', () => {
     expect(describeError(undefined), "undefined is 'undefined'").toBe('undefined');
     expect(describeError(null), "null is 'object'").toBe('object');
     expect(describeError({ message: 'Holiday.jpg' }), "a plain object with a message is 'object'").toBe('object');
+  });
+});
+
+describe('describeError never throws', () => {
+  it("gives 'Error' when reading status or code throws", () => {
+    const badStatus = new Error('m');
+    Object.defineProperty(badStatus, 'status', {
+      get() {
+        throw new Error('status getter exploded');
+      },
+    });
+    const badCode = new Error('m');
+    Object.defineProperty(badCode, 'code', {
+      get() {
+        throw new Error('code getter exploded');
+      },
+    });
+    expect(() => describeError(badStatus), 'describeError on an Error whose status getter throws does not throw').not.toThrow();
+    expect(describeError(badStatus), "an Error whose status getter throws is described as 'Error'").toBe('Error');
+    expect(describeError(badCode), "an Error whose code getter throws is described as 'Error'").toBe('Error');
+  });
+});
+
+describe('stackFrames', () => {
+  it('returns the trimmed "at ..." lines of the stack without the message lines', () => {
+    const err = new Error('ENOENT: open /tmp/discord-gallery-batch-x/Holiday-Secret 1.jpg\nsecond message line Holiday-Secret');
+    const frames = stackFrames(err);
+    expect(Array.isArray(frames) && frames.length > 0, 'a thrown Error has at least one stack frame').toBe(true);
+    for (const frame of frames!) {
+      expect(frame.startsWith('at '), `every frame starts with "at " (got ${frame})`).toBe(true);
+      expect(frame, 'every frame is trimmed').toBe(frame.trim());
+      expect(frame.includes('Holiday-Secret'), 'no frame contains the filename from the (multi-line) message').toBe(false);
+    }
+    const expected = err.stack!.split('\n').filter((l) => l.trimStart().startsWith('at ')).map((l) => l.trim());
+    expect(frames, "the frames are exactly the stack's trimmed at-lines, in order").toEqual(expected);
+  });
+
+  it('handles a hand-written stack', () => {
+    const err = new Error('x');
+    err.stack = 'PostgresError: duplicate key (name)=(Beach.jpg)\n    at query (db.js:10:5)\n    at async storeBatch (batch.js:20:3)';
+    expect(stackFrames(err), 'a stack with a message line and two frames gives just the two trimmed frames').toEqual([
+      'at query (db.js:10:5)',
+      'at async storeBatch (batch.js:20:3)',
+    ]);
+  });
+
+  it('returns undefined for non-Errors and Errors without a stack', () => {
+    expect(stackFrames('Holiday.jpg failed'), 'a thrown string gives undefined').toBeUndefined();
+    expect(stackFrames({ stack: '    at fake (x.js:1:1)' }), 'a plain object with a stack property gives undefined').toBeUndefined();
+    expect(stackFrames(undefined), 'undefined gives undefined').toBeUndefined();
+    const noStack = new Error('m');
+    noStack.stack = undefined;
+    expect(stackFrames(noStack), 'an Error with no stack gives undefined').toBeUndefined();
+  });
+
+  it('never throws, even when reading the stack throws', () => {
+    const err = new Error('m');
+    Object.defineProperty(err, 'stack', {
+      get() {
+        throw new Error('stack getter exploded');
+      },
+    });
+    expect(() => stackFrames(err), 'stackFrames on an Error whose stack getter throws does not throw').not.toThrow();
+    expect(stackFrames(err), 'an Error whose stack getter throws gives undefined').toBeUndefined();
   });
 });

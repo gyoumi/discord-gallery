@@ -13,7 +13,7 @@ import { cleanCaption, cleanName } from '../core/names.js';
 import type { GalleryAccess } from '../core/permissions.js';
 import { newImageId } from '../core/uploads.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
-import { describeError, logEvent } from '../ops/log.js';
+import { describeError, logEvent, stackFrames } from '../ops/log.js';
 import { mb, memorySnapshot } from '../ops/memory.js';
 import { TEMP_DIR_PREFIX, type BatchSession, type BatchTotals } from './sessions.js';
 
@@ -543,7 +543,8 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       run.staged = [];
       run.stagedBytes = 0;
       const isDenied = err instanceof Denied;
-      if (!isDenied) console.error('Flushing batch upload failed', session.userId, err);
+      // Not the raw error: a failed insert's message quotes the original filenames.
+      if (!isDenied) console.error('Flushing batch upload failed', session.userId, describeError(err), stackFrames(err));
       throw new BatchFlushError(
         isDenied ? err.message : 'Could not save batch to Discord.',
         {

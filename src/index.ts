@@ -1,3 +1,4 @@
+import { writeSync } from 'node:fs';
 import { Client, Events, GatewayIntentBits, Options, Partials } from 'discord.js';
 import { batchSessions, createBotBatchDeps } from './bot/batch.js';
 import { startJobWorker } from './bot/deletes.js';
@@ -6,7 +7,7 @@ import { handleInteraction } from './bot/router.js';
 import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
 import { sql } from './db/client.js';
-import { logEvent } from './ops/log.js';
+import { formatEvent, logEvent } from './ops/log.js';
 import { memorySnapshot, topProcesses } from './ops/memory.js';
 import { startMemoryTelemetry } from './ops/telemetry.js';
 import { createBatchWebServer } from './web/server.js';
@@ -18,7 +19,8 @@ logEvent('start', { ...memorySnapshot(), image: process.env.FLY_IMAGE_REF });
 for (const kind of ['uncaughtException', 'unhandledRejection'] as const) {
   process.on(kind, (error: unknown) => {
     try {
-      logEvent('crash', { kind, error, ...memorySnapshot(), top: topProcesses() });
+      // Written synchronously: process.exit doesn't wait for an asynchronous stdout.
+      writeSync(1, `${formatEvent('crash', { kind, error, ...memorySnapshot(), top: topProcesses() })}\n`);
     } finally {
       process.exit(1);
     }

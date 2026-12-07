@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Place } from '../../src/bot/views/storage.js';
 import type { Storage } from '../../src/core/storage.js';
@@ -61,6 +62,11 @@ function expectEachFlushHasStart(all: LoggedEvent[], label: string) {
       `${label}: the batch.flush.start before batch.flush #${i} has the same run, files and final`,
     ).toEqual({ run: e.run, files: e.files, final: e.final });
   }
+}
+
+/** Everything a console.error spy was given, rendered the way the console would (Errors show message and stack). */
+function stderrLines(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls.map((args) => args.map((a) => (typeof a === 'string' ? a : inspect(a, { depth: 6 }))).join(' '));
 }
 
 /** The order of the file and flush step events, as evt names. */
@@ -514,12 +520,14 @@ describe('batch event logs', () => {
         },
       });
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let stderr: string[] = [];
       try {
         const runId = await startRun();
         await postFile(runId, encodeURIComponent('Private-Beach-Trip 7.jpg'), body('img-a'));
         const res = await postJson('/flush', { runId });
         expect(res.status, 'a final flush whose storeBatch throws a PostgresError returns 502').toBe(502);
       } finally {
+        stderr = stderrLines(errSpy);
         errSpy.mockRestore();
       }
 
@@ -529,6 +537,12 @@ describe('batch event logs', () => {
       for (const line of log.raw()) {
         expect(line.includes('Private-Beach-Trip'), `no console.log line contains the filename quoted in the database error (line: ${line.slice(0, 120)})`).toBe(false);
         expect(line.includes('duplicate key'), 'no console.log line contains the database error message').toBe(false);
+      }
+      expect(stderr.length, 'the failed flush is reported on stderr').toBeGreaterThan(0);
+      expect(stderr.some((line) => line.includes('PostgresError 23505')), "stderr describes the failure as 'PostgresError 23505'").toBe(true);
+      for (const line of stderr) {
+        expect(line.includes('Private-Beach-Trip'), `no console.error output contains the filename (line: ${line.slice(0, 160)})`).toBe(false);
+        expect(line.includes('duplicate key'), 'no console.error output contains the database error message').toBe(false);
       }
     });
 
@@ -562,22 +576,31 @@ describe('batch event logs', () => {
       const { getState } = await harness.authorizedClient({
         depsOverrides: {
           getTargets: vi.fn(async () => {
-            throw new Error('database unreachable');
+            throw new Error('database unreachable while reading Private-Beach-Trip 7.jpg');
           }),
         },
       });
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let stderr: string[] = [];
       try {
         expect((await getState()).status, 'GET /state whose getTargets throws returns 500').toBe(500);
       } finally {
+        stderr = stderrLines(errSpy);
         errSpy.mockRestore();
       }
       const events = log.named('batch.error');
       expect(events, 'the unexpected error logs one batch.error').toHaveLength(1);
       expect(events[0]!.route, "batch.error names the route 'state'").toBe('state');
       expect(events[0]!.error, "batch.error describes a plain Error by its name, 'Error'").toBe('Error');
-      for (const line of log.raw()) {
-        expect(line.includes('database unreachable'), 'no console.log line carries the error message text').toBe(false);
+      const at = events[0]!.at as unknown;
+      expect(Array.isArray(at) && at.length > 0, 'batch.error carries the stack frames as a non-empty array in at').toBe(true);
+      for (const frame of at as unknown[]) {
+        expect(typeof frame === 'string' && frame.startsWith('at '), `every batch.error frame is an "at ..." string (got ${String(frame)})`).toBe(true);
+      }
+      expect(Object.keys(events[0]!).sort(), 'batch.error has exactly evt, route, error and at').toEqual(['at', 'error', 'evt', 'route']);
+      for (const line of [...log.raw(), ...stderr]) {
+        expect(line.includes('database unreachable'), `neither stdout nor stderr carries the error message text (line: ${line.slice(0, 160)})`).toBe(false);
+        expect(line.includes('Private-Beach-Trip'), 'neither stdout nor stderr carries the filename quoted in the error message').toBe(false);
       }
     });
   });
