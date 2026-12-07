@@ -1,6 +1,6 @@
 # Deploying
 
-Production is one container running the [Dockerfile](../Dockerfile): it applies pending migrations, then starts the bot. The bot only makes outgoing connections (Discord and Postgres), so it needs no domain or open port. The database is Supabase, so the bot can move between hosts without moving data.
+Production is one container running the [Dockerfile](../Dockerfile): it applies pending migrations, then starts the bot (and its built-in HTTP server for `/batch-upload` when `PUBLIC_URL` is configured). The database is Supabase, so the bot can move between hosts without moving data.
 
 Only one copy of the bot may run per Discord token. Two copies both answer every interaction, and one of them fails. Stop the local bot before production goes live, and stop the old host before starting a new one.
 
@@ -13,7 +13,7 @@ Only one copy of the bot may run per Discord token. Two copies both answer every
 | `FLY_API_TOKEN` | GitHub repo → Settings → Secrets and variables → Actions | A Fly deploy token for the app |
 | `DISCORD_TOKEN` | GitHub repo → Settings → Secrets and variables → Actions | The production bot token again, so each deploy registers its slash commands |
 
-`DEV_GUILD_ID` is for local development only; leave it unset in production.
+`DEV_GUILD_ID` is for local development only; leave it unset in production. For local `/batch-upload` testing, set `PUBLIC_URL=http://localhost:8080` in `.env` (in production, `fly.toml` sets `PUBLIC_URL = "https://photogallery-bot.fly.dev"`).
 
 ## Supabase
 
@@ -25,7 +25,7 @@ The direct connection string is IPv6-only on the Free plan; the session pooler w
 
 ## Fly.io
 
-[fly.toml](../fly.toml) runs one `shared-cpu-1x` machine with 512 MB in `iad` (Ashburn, Virginia) and no services. [The deploy workflow](../.github/workflows/fly-deploy.yml) deploys on every push to `main`, building the image on Fly's builders, and can also be run by hand from the Actions tab.
+[fly.toml](../fly.toml) runs one `shared-cpu-1x` machine with 512 MB in `iad` (Ashburn, Virginia), exposing port 8080 via `[http_service]` (`force_https = true`, `auto_stop_machines = "off"`, `min_machines_running = 1`) and `PUBLIC_URL = "https://photogallery-bot.fly.dev"` for `/batch-upload`. Keeping `auto_stop_machines = "off"` ensures the Discord gateway bot stays always-on. [The deploy workflow](../.github/workflows/fly-deploy.yml) deploys on every push to `main`, building the image on Fly's builders, and can also be run by hand from the Actions tab.
 
 One-time setup:
 

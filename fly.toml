@@ -3,7 +3,16 @@ primary_region = "iad"
 kill_signal = "SIGTERM"
 kill_timeout = 10
 
-# No services: the bot only makes outgoing connections, so it needs no ports and Fly never auto-stops it.
+[env]
+  PUBLIC_URL = "https://photogallery-bot.fly.dev"
+
+# Serves the /batch-upload web frontend on port 8080; auto_stop_machines is off so the Discord gateway bot stays running.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
 
 [deploy]
   # One machine at a time, so two bots never run on the same token.

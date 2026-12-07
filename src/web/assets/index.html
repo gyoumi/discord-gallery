@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Batch upload · Discord Gallery</title>
+    <link rel="stylesheet" href="/batch/app.css" />
+    <script src="/batch/app.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="card header-card">
+        <div class="header-main">
+          <div>
+            <h1>Batch upload</h1>
+            <p id="user-storage" class="meta">Loading session…</p>
+          </div>
+          <button id="close-link-btn" type="button" class="btn btn-secondary">Close link</button>
+        </div>
+      </header>
+
+      <section id="banner-expired" class="card banner banner-danger hidden" role="alert">
+        <h2>Session expired</h2>
+        <p id="banner-expired-msg">This private upload link has expired or been closed. Run <code>/batch-upload</code> in Discord for a fresh link.</p>
+      </section>
+
+      <section id="banner-storage" class="card banner banner-warn hidden" role="alert">
+        <div class="banner-row">
+          <div>
+            <h2>Storage destination changed</h2>
+            <p id="banner-storage-msg"></p>
+          </div>
+          <button id="reload-storage-btn" type="button" class="btn btn-primary">Reload storage info</button>
+        </div>
+      </section>
+
+      <section id="banner-error" class="card banner banner-danger hidden" role="alert">
+        <p id="banner-error-msg"></p>
+      </section>
+
+      <div id="workspace" class="stack hidden">
+        <section id="progress-bar" class="card progress-card sticky hidden" aria-live="polite">
+          <div class="progress-header">
+            <span id="progress-text" class="progress-text">Uploading…</span>
+            <button id="stop-btn" type="button" class="btn btn-danger">Stop after current file</button>
+            <button id="resume-btn" type="button" class="btn btn-primary hidden">Resume</button>
+          </div>
+          <progress id="progress-meter" value="0" max="1"></progress>
+        </section>
+
+        <section id="summary-card" class="card summary-card hidden" aria-live="polite">
+          <h2>Upload complete</h2>
+          <p id="summary-headline" class="summary-headline"></p>
+          <p id="summary-galleries" class="meta"></p>
+          <ul id="summary-notes" class="notes-list hidden"></ul>
+          <div id="summary-rejected-wrap" class="rejected-wrap hidden">
+            <h3>Skipped files</h3>
+            <ul id="summary-rejected" class="notes-list"></ul>
+          </div>
+          <div class="actions-row">
+            <button id="upload-more-btn" type="button" class="btn btn-primary">Upload more files</button>
+            <button id="summary-close-btn" type="button" class="btn btn-secondary">Close link</button>
+          </div>
+        </section>
+
+        <section id="picker-card" class="card">
+          <div class="section-head">
+            <h2>1. Photos &amp; videos</h2>
+            <div class="inline-actions">
+              <button id="add-more-btn" type="button" class="btn btn-secondary btn-sm">Add more files</button>
+              <button id="clear-queue-btn" type="button" class="btn btn-ghost btn-sm" disabled>Clear queue</button>
+            </div>
+          </div>
+
+          <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Choose or drop photos and videos">
+            <input
+              id="file-input"
+              class="sr-only"
+              type="file"
+              multiple
+              accept="image/*,video/*,.heic,.heif,.avif"
+            />
+            <p class="drop-title">Drop photos and videos here, or click to select</p>
+            <p class="drop-sub">Select as many files as you like at once. Original quality; private metadata is removed.</p>
+          </div>
+
+          <p id="queue-summary" class="meta queue-summary hidden"></p>
+          <ul id="queue-list" class="queue-list hidden"></ul>
+        </section>
+
+        <section id="galleries-card" class="card">
+          <div class="section-head">
+            <h2>2. Galleries</h2>
+            <span class="pill">My uploads · always included</span>
+          </div>
+          <div id="gallery-search-wrap" class="search-wrap hidden">
+            <input
+              id="gallery-search"
+              type="search"
+              class="input"
+              placeholder="Filter galleries…"
+              aria-label="Filter galleries"
+            />
+          </div>
+          <div id="gallery-list" class="gallery-list"></div>
+          <p id="no-galleries-note" class="meta hidden">You aren't in any shared galleries yet. Files will be saved to My uploads.</p>
+        </section>
+
+        <section id="caption-card" class="card">
+          <div class="section-head">
+            <label for="caption-input" class="h2-label">3. Caption (optional)</label>
+            <span id="caption-count" class="meta">0 / 500</span>
+          </div>
+          <textarea
+            id="caption-input"
+            class="input textarea"
+            rows="3"
+            maxlength="500"
+            placeholder="Added to every file in this upload"
+          ></textarea>
+        </section>
+
+        <div class="submit-bar">
+          <button id="start-upload-btn" type="button" class="btn btn-primary btn-lg" disabled>
+            Start upload
+          </button>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>
