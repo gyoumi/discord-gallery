@@ -305,7 +305,7 @@ describe('batch web server', () => {
       totals: { uploaded: 0, rejected: 0, batches: 0 },
     });
     expect(state.maxUploadBytes, 'state no longer reports the 250 MiB bot limit as the web flush threshold').not.toBe(MAX_UPLOAD_BYTES);
-    expect([undefined, WEB_FLUSH_BYTES], 'state reports the 100 MiB web flush threshold, or omits it when deps leave it unset').toContain(
+    expect([undefined, WEB_FLUSH_BYTES], 'state reports the 25 MiB web flush threshold, or omits it when deps leave it unset').toContain(
       state.maxUploadBytes,
     );
   });

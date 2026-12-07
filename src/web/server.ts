@@ -4,6 +4,8 @@ import type { Destination } from '../bot/upload.js';
 import { describePlace, placeKey, shortPlace } from '../bot/views/storage.js';
 import { MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
+import { logEvent } from '../ops/log.js';
+import { mb, readMemAvailable } from '../ops/memory.js';
 import {
   ActiveRunConflictError,
   BatchFlushError,
@@ -20,6 +22,9 @@ import { SESSION_MAX_MS, type BatchSession, type BatchSessionStore } from './ses
 export const SESSION_COOKIE = 'batch_session';
 
 const MAX_JSON_BYTES = 64 * 1024;
+
+/** Below this MemAvailable, /file and /flush are refused with a 503 rather than letting the VM thrash. */
+export const MIN_FREE_BYTES = 100 * 1024 * 1024;
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -235,12 +240,17 @@ export type BatchWebServerOptions = {
   publicUrl: string;
   sessions: BatchSessionStore;
   deps: BatchDeps;
+  /** MemAvailable in bytes, or null where unknown (a null reading never refuses). */
+  memoryAvailable?: () => number | null;
+  minFreeBytes?: number;
 };
 
 export function createBatchWebServer({
   publicUrl,
   sessions,
   deps,
+  memoryAvailable = readMemAvailable,
+  minFreeBytes = MIN_FREE_BYTES,
 }: BatchWebServerOptions): { server: Server; close: () => Promise<void> } {
   const expectedOrigin = new URL(publicUrl).origin;
   const isHttps = publicUrl.startsWith('https://');
@@ -271,7 +281,27 @@ export function createBatchWebServer({
     return session;
   }
 
+  /**
+   * Refuses work that would read a file or send a batch while memory is low; the page retries a 503 after 1, 2 and
+   * 4 seconds, then offers Resume. The body is drained, never read into the run.
+   */
+  function refuseWhenLow(req: IncomingMessage, res: ServerResponse, session: BatchSession, route: string): boolean {
+    const avail = memoryAvailable();
+    if (avail === null || avail >= minFreeBytes) return false;
+    req.resume();
+    logEvent('batch.busy', { session: session.id.slice(0, 8), route, availMb: mb(avail) });
+    sendJson(
+      res,
+      503,
+      { error: 'The server is busy. Try again in a minute.', code: 'SERVER_BUSY' },
+      { 'Retry-After': '30' },
+    );
+    return true;
+  }
+
   const server = createServer((req, res) => {
+    // For the batch.error log: the bare route segment, never the path (a /u/ path holds the link's token).
+    let logRoute: string | undefined;
     void (async () => {
       const method = req.method ?? 'GET';
       let pathname: string;
@@ -358,6 +388,7 @@ export function createBatchWebServer({
       }
       const basePath = sessionBasePath(sessionId);
       const route = sessionRoute[2];
+      logRoute = route ?? 'page';
 
       if (route === undefined) {
         if (method !== 'GET') {
@@ -448,6 +479,7 @@ export function createBatchWebServer({
         }
         const session = authorizeMutation(req, res, sessionId);
         if (!session) return;
+        if (refuseWhenLow(req, res, session, route)) return;
 
         const runId = header(req, 'x-run-id');
         if (!runId) {
@@ -513,6 +545,7 @@ export function createBatchWebServer({
         }
         const session = authorizeMutation(req, res, sessionId);
         if (!session) return;
+        if (refuseWhenLow(req, res, session, route)) return;
         try {
           const body = await readJsonBody(req);
           const { runId } = body;
@@ -550,6 +583,7 @@ export function createBatchWebServer({
       sendText(res, 404, 'Not Found');
     })().catch((err) => {
       console.error('Batch web server error', err);
+      logEvent('batch.error', { route: logRoute, error: err });
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 500, { error: 'Internal server error' });
       } else if (!res.writableEnded && !res.destroyed) {
