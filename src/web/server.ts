@@ -4,7 +4,7 @@ import type { Destination } from '../bot/upload.js';
 import { describePlace, placeKey, shortPlace } from '../bot/views/storage.js';
 import { MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
-import { describeError, logEvent, stackFrames } from '../ops/log.js';
+import { describeError, logEvent } from '../ops/log.js';
 import { mb, readMemAvailable } from '../ops/memory.js';
 import {
   ActiveRunConflictError,
@@ -582,8 +582,8 @@ export function createBatchWebServer({
 
       sendText(res, 404, 'Not Found');
     })().catch((err) => {
-      // Not the raw error: a failed insert's message quotes the original filenames.
-      logEvent('batch.error', { route: logRoute, error: describeError(err), at: stackFrames(err) });
+      // Not the raw error or its stack: a failed insert's message quotes the original filenames.
+      logEvent('batch.error', { route: logRoute, error: describeError(err) });
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 500, { error: 'Internal server error' });
       } else if (!res.writableEnded && !res.destroyed) {

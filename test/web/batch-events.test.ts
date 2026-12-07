@@ -592,12 +592,7 @@ describe('batch event logs', () => {
       expect(events, 'the unexpected error logs one batch.error').toHaveLength(1);
       expect(events[0]!.route, "batch.error names the route 'state'").toBe('state');
       expect(events[0]!.error, "batch.error describes a plain Error by its name, 'Error'").toBe('Error');
-      const at = events[0]!.at as unknown;
-      expect(Array.isArray(at) && at.length > 0, 'batch.error carries the stack frames as a non-empty array in at').toBe(true);
-      for (const frame of at as unknown[]) {
-        expect(typeof frame === 'string' && frame.startsWith('at '), `every batch.error frame is an "at ..." string (got ${String(frame)})`).toBe(true);
-      }
-      expect(Object.keys(events[0]!).sort(), 'batch.error has exactly evt, route, error and at').toEqual(['at', 'error', 'evt', 'route']);
+      expect(Object.keys(events[0]!).sort(), 'batch.error has exactly evt, route and error (no stack: it can quote filenames)').toEqual(['error', 'evt', 'route']);
       for (const line of [...log.raw(), ...stderr]) {
         expect(line.includes('database unreachable'), `neither stdout nor stderr carries the error message text (line: ${line.slice(0, 160)})`).toBe(false);
         expect(line.includes('Private-Beach-Trip'), 'neither stdout nor stderr carries the filename quoted in the error message').toBe(false);
