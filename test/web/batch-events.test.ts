@@ -507,6 +507,44 @@ describe('batch event logs', () => {
       expectEachFlushHasStart(log.all(), 'failed flush');
     });
 
+    it('rejects a file whose preparation throws an unexpected error, reporting only its ext and description on stderr', async () => {
+      vi.mocked(prepareMedia).mockImplementation(async () => {
+        throw new Error('ffmpeg failed on Private-Beach-Trip.mp4: title=Secret');
+      });
+      const { startRun, postFile } = await harness.authorizedClient();
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let stderr: string[] = [];
+      let calls: unknown[][] = [];
+      let result: { status: string; reason?: string };
+      try {
+        const runId = await startRun();
+        const res = await postFile(runId, encodeURIComponent('Private-Beach-Trip.mp4'), body('img-ffmpeg'), { 'Content-Type': 'video/mp4' });
+        expect(res.status, 'POST /file whose prepareMedia throws a plain Error still answers 200').toBe(200);
+        result = (await res.json()) as { status: string; reason?: string };
+      } finally {
+        stderr = stderrLines(errSpy);
+        calls = errSpy.mock.calls.map((args) => [...args]);
+        errSpy.mockRestore();
+      }
+
+      expect(result, "a file whose prepareMedia throws a non-Rejected Error is rejected as \"couldn't be processed\"").toMatchObject({
+        status: 'rejected',
+        reason: "couldn't be processed",
+      });
+      expect(log.named('batch.file'), "the failed preparation logs one rejected batch.file with ext mp4").toMatchObject([
+        { outcome: 'rejected', ext: 'mp4', reason: "couldn't be processed" },
+      ]);
+      expect(calls, "console.error is called with ('Preparing batch upload failed', 'mp4', 'Error'), not the raw error").toContainEqual([
+        'Preparing batch upload failed',
+        'mp4',
+        'Error',
+      ]);
+      for (const line of [...log.raw(), ...stderr]) {
+        expect(line.includes('Private-Beach-Trip'), `neither stdout nor stderr contains the filename from the ffmpeg error (line: ${line.slice(0, 160)})`).toBe(false);
+        expect(line.includes('Secret'), 'neither stdout nor stderr contains the file metadata (title=Secret) from the ffmpeg error').toBe(false);
+      }
+    });
+
     it("never leaks the filename through batch.flush's error when storeBatch's error message quotes it", async () => {
       class PostgresError extends Error {
         override name = 'PostgresError';

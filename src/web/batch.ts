@@ -807,7 +807,8 @@ async function processRunFile(
     try {
       prepared = await prepareMedia(original, { maxBytes: run.sizeLimit });
     } catch (error) {
-      if (!(error instanceof Rejected)) console.error('Preparing batch upload failed', logExt(input.filename), error);
+      // Not the raw error: ffmpeg's output can quote the file's own metadata.
+      if (!(error instanceof Rejected)) console.error('Preparing batch upload failed', logExt(input.filename), describeError(error));
       return { ok: false, result: reject(error instanceof Rejected ? error.message : "couldn't be processed") };
     }
 
