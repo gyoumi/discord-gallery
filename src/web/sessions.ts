@@ -104,6 +104,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
 
   const byId = new Map<string, BatchSession>();
   const cleanupPromises = new WeakMap<BatchSession, Promise<void>>();
+  const endReasons = new WeakMap<BatchSession, SessionEndReason>();
 
   const isExpired = (session: BatchSession, ts = now()) => ts >= session.expiresAt || ts >= session.hardExpiresAt;
   // The hard limit wins when both have passed.
@@ -115,16 +116,21 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
     session.closed = true;
     byId.delete(session.id);
     session.receiveAbort.abort();
-    if (wasOpen) {
-      const { uploaded, rejected, batches } = session.totals;
-      logEvent('batch.session.end', { session: session.id.slice(0, 8), user: session.userId, reason, uploaded, rejected, batches });
-    }
+    if (wasOpen) endReasons.set(session, reason);
   }
 
   function scheduleCleanup(session: BatchSession): Promise<void> {
     const existing = cleanupPromises.get(session);
     if (existing) return existing;
     const promise = session.serial(async () => {
+      // Logged here, after work already queued on the session (such as a send to Discord) has finished, so the totals
+      // include it.
+      const reason = endReasons.get(session);
+      if (reason) {
+        endReasons.delete(session);
+        const { uploaded, rejected, batches } = session.totals;
+        logEvent('batch.session.end', { session: session.id.slice(0, 8), user: session.userId, reason, uploaded, rejected, batches });
+      }
       const tempDir = session.activeRun?.tempDir ?? null;
       session.activeRun = null;
       if (tempDir) {

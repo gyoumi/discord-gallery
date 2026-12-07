@@ -233,6 +233,57 @@ describe('batch event logs', () => {
       await harness.cleanup();
     });
 
+    it('logs batch.session.end after a send that was in flight when the session closed, with that send in its totals', async () => {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const storeBatch = vi.fn(async (input: { ready: { id: string; name?: string; source: { name: string }; prepared: PreparedImage }[] }) => {
+        await released;
+        return {
+          messageId: 'msg-1',
+          images: input.ready.map((r) => ({ name: r.name ?? r.source.name, url: `https://cdn.example/${r.id}.jpg`, mime: r.prepared.mime })),
+          galleries: [],
+          differs: [],
+          skipped: [],
+        };
+      });
+      const { startRun, postFile, sessions, session } = await harness.authorizedClient({
+        depsOverrides: { maxFilesPerMessage: 2, storeBatch },
+      });
+      const runId = await startRun();
+      expect((await postFile(runId, 'a.jpg', body('img-a'))).status, 'first file is staged').toBe(200);
+
+      // The second file fills the 2-file message; its auto-flush then waits inside storeBatch.
+      const second = postFile(runId, 'b.jpg', body('img-b'));
+      await vi.waitFor(() => expect(storeBatch, 'the auto-flush has reached storeBatch and is blocked there').toHaveBeenCalledTimes(1));
+
+      let endsWhileInFlight: unknown[];
+      let closing: Promise<void>;
+      try {
+        closing = sessions.close(session);
+        endsWhileInFlight = log.named('batch.session.end');
+      } finally {
+        // Always unblock the send, so a failure here can't leave the request hanging.
+        release();
+      }
+      const res = await second;
+      await res.text();
+      await closing;
+      expect(endsWhileInFlight, 'while the send was still in flight, batch.session.end had not been logged').toEqual([]);
+
+      const ends = log.named('batch.session.end');
+      expect(ends, "closing mid-send logs exactly one batch.session.end, reason 'closed', counting the 2 files of the in-flight send in 1 batch").toEqual([
+        { evt: 'batch.session.end', session: session.id.slice(0, 8), user: 'u1', reason: 'closed', uploaded: 2, rejected: 0, batches: 1 },
+      ]);
+      const order = log.all().map((e) => e.evt);
+      const flushAt = order.indexOf('batch.flush');
+      expect(flushAt, 'the in-flight send logged its batch.flush').toBeGreaterThanOrEqual(0);
+      expect(log.named('batch.flush')[0], 'the in-flight send succeeded with both files').toMatchObject({ ok: true, files: 2 });
+      expect(order.indexOf('batch.session.end'), 'batch.session.end is logged after the batch.flush of the send that was in flight').toBeGreaterThan(flushAt);
+
+      await sessions.closeAll();
+      expect(log.named('batch.session.end'), 'a later closeAll does not log the session again').toHaveLength(1);
+    });
+
     it('logs batch.run.start with the short session and run ids and the gallery count', async () => {
       const { startRun, postJson, session } = await harness.authorizedClient();
       const runId = await startRun(['G1']);
