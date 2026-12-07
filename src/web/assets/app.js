@@ -330,6 +330,11 @@
     return null;
   }
 
+  /** Stored now, or already uploaded before (a repeat, filed under its existing name instead of stored again). */
+  function isDone(item) {
+    return item.status === 'stored' || item.status === 'repeat';
+  }
+
   function badgeInfo(item) {
     switch (item.status) {
       case 'uploading':
@@ -340,6 +345,8 @@
         return { text: 'Cleaned', cls: 'badge-cleaned' };
       case 'stored':
         return { text: item.storedName ? `Stored as ${item.storedName}` : 'Stored', cls: 'badge-stored' };
+      case 'repeat':
+        return { text: `Already uploaded as ${item.storedName}`, cls: 'badge-stored' };
       case 'skipped':
         return { text: `Skipped: ${item.statusDetail}`, cls: 'badge-skipped' };
       default:
@@ -443,9 +450,9 @@
     if (!refs) return;
 
     const warning = itemWarning(item);
-    refs.li.classList.toggle('is-done', item.status === 'stored');
+    refs.li.classList.toggle('is-done', isDone(item));
     refs.li.classList.toggle('is-error', item.status === 'skipped');
-    refs.li.classList.toggle('is-warning', item.status !== 'stored' && item.status !== 'skipped' && Boolean(warning));
+    refs.li.classList.toggle('is-warning', !isDone(item) && item.status !== 'skipped' && Boolean(warning));
 
     refs.nameInput.disabled = isLocked() || item.status !== 'queued';
     refs.removeBtn.disabled = isLocked();
@@ -531,9 +538,16 @@
 
   function applyFlushedBatch(batch, runStats) {
     if (!batch) return;
-    runStats.batches += 1;
+    // No message is posted when every file in the batch was already uploaded.
+    if (batch.messageId !== null) runStats.batches += 1;
     runStats.stored += batch.images.length;
+    runStats.repeats += batch.repeats.length;
     for (const g of batch.galleries) runStats.galleries.add(g);
+    for (const r of batch.repeats) for (const g of r.addedTo) runStats.galleries.add(g);
+    for (const a of batch.alreadyIn) {
+      const by = a.byYou ? 'you' : a.by;
+      runStats.alreadyIn.push(`"${a.name}" is already in ${a.gallery} (added by ${by}), so it wasn't added again.`);
+    }
     for (const s of batch.skipped) runStats.skippedGalleries.add(s);
     for (const d of batch.differs) {
       const img = batch.images[d.image];
@@ -548,20 +562,28 @@
         updateRow(item);
       }
     }
+    for (const r of batch.repeats) {
+      const item = itemByServerId.get(r.id) || queue.find((q) => q.serverId === r.id);
+      if (item) {
+        item.status = 'repeat';
+        item.storedName = r.name;
+        updateRow(item);
+      }
+    }
   }
 
   function reconcileFailedIds(failedIds, reason, runStats, currentItem = null) {
     const idSet = new Set(Array.isArray(failedIds) ? failedIds : []);
     for (const id of idSet) {
       const item = itemByServerId.get(id) || queue.find((q) => q.serverId === id);
-      if (item && item.status !== 'skipped' && item.status !== 'stored') {
+      if (item && item.status !== 'skipped' && !isDone(item)) {
         item.status = 'skipped';
         item.statusDetail = reason;
         runStats.rejected.push({ filename: item.file.name, reason });
         updateRow(item);
       }
     }
-    if (currentItem && currentItem.status !== 'skipped' && currentItem.status !== 'stored') {
+    if (currentItem && currentItem.status !== 'skipped' && !isDone(currentItem)) {
       currentItem.status = 'skipped';
       currentItem.statusDetail = reason;
       runStats.rejected.push({ filename: currentItem.file.name, reason });
@@ -572,15 +594,15 @@
   function renderSummary(runStats, stoppedEarly) {
     const batchWord = runStats.batches === 1 ? 'batch' : 'batches';
     const fileWord = runStats.stored === 1 ? 'file' : 'files';
-    els.summaryHeadline.textContent = stoppedEarly
-      ? `Stopped early · ${runStats.stored} ${fileWord} stored in ${runStats.batches} ${batchWord}`
-      : `${runStats.stored} ${fileWord} stored in ${runStats.batches} ${batchWord}`;
+    const counts = `${runStats.stored} ${fileWord} stored in ${runStats.batches} ${batchWord}` +
+      (runStats.repeats > 0 ? ` · ${runStats.repeats} already uploaded` : '');
+    els.summaryHeadline.textContent = stoppedEarly ? `Stopped early · ${counts}` : counts;
 
     const targetNames = ['My uploads', ...runStats.galleries];
     els.summaryGalleries.textContent = `Saved to: ${targetNames.join(', ')}`;
 
     els.summaryNotes.textContent = '';
-    const notes = [...runStats.differs];
+    const notes = [...runStats.differs, ...runStats.alreadyIn];
     if (runStats.skippedGalleries.size > 0) {
       notes.push(`Not added to ${[...runStats.skippedGalleries].join(', ')}: you are no longer a member.`);
     }
@@ -714,7 +736,7 @@
     resetUnstoredToQueued();
     dispatch({ type: 'TAKEN_OVER' });
     showError("This upload was stopped because it was started again from another tab. Files that weren't saved are back in the queue.");
-    if (runStats.stored > 0 || runStats.rejected.length > 0) {
+    if (runStats.stored > 0 || runStats.repeats > 0 || runStats.rejected.length > 0) {
       renderSummary(runStats, true);
     }
   }
@@ -748,6 +770,8 @@
         galleries: new Set(),
         skippedGalleries: new Set(),
         differs: [],
+        alreadyIn: [],
+        repeats: 0,
         rejected: [],
       },
       stoppedEarly: false,
@@ -997,7 +1021,7 @@
       resetUnstoredToQueued();
       dispatch({ type: 'FINISH' });
       showError(reason);
-      if (runStats.stored > 0 || runStats.rejected.length > 0) {
+      if (runStats.stored > 0 || runStats.repeats > 0 || runStats.rejected.length > 0) {
         renderSummary(runStats, ctx.stoppedEarly);
       }
       return;
@@ -1006,7 +1030,7 @@
       resetUnstoredToQueued();
       dispatch({ type: 'FINISH' });
       showError((flushRes.data && flushRes.data.error) || 'Failed to save the final batch.');
-      if (runStats.stored > 0 || runStats.rejected.length > 0) {
+      if (runStats.stored > 0 || runStats.repeats > 0 || runStats.rejected.length > 0) {
         renderSummary(runStats, ctx.stoppedEarly);
       }
       return;

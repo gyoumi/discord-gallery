@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { monotonicFactory } from 'ulid';
 import { upTo, type Executor } from '../db/connect.js';
-import { galleries, galleryImages, galleryMembers, images } from '../db/schema.js';
+import { galleries, galleryImages, galleryMembers, images, users } from '../db/schema.js';
 import { Denied, deny } from './errors.js';
 import { getAccess, lockGallery, requireAccess } from './galleries.js';
 import { placeImages, renameEntry, type Placed } from './entries.js';
@@ -79,10 +79,62 @@ export type UploadRecord = {
 export type RecordedUpload = {
   /** My uploads entries, in upload order; their names are the global names. */
   uploads: Placed[];
+  /** Galleries where at least one image was placed; `placed` holds only those images. */
   galleries: { id: string; name: string; placed: Placed[] }[];
   /** Galleries the uploader lost access to while the files were posting. */
   skipped: string[];
+  /** Images not placed in a gallery because it already holds the same content; `image` indexes `upload.images`. */
+  alreadyIn: { galleryId: string; gallery: string; image: number; byId: string; by: string }[];
 };
+
+/**
+ * The uploader's own `ok` images with these fingerprints, keyed by sha256, with their global (My uploads) names.
+ * When several match, the oldest wins.
+ */
+export async function findOwnRepeats(
+  ex: Executor,
+  uploaderId: string,
+  sha256s: string[],
+): Promise<Map<string, { imageId: string; name: string }>> {
+  const found = new Map<string, { imageId: string; name: string }>();
+  if (!sha256s.length) return found;
+  const rows = await ex
+    .select({ imageId: images.id, sha256: images.sha256, name: galleryImages.name })
+    .from(images)
+    .innerJoin(galleryImages, eq(galleryImages.imageId, images.id))
+    .innerJoin(
+      galleries,
+      and(eq(galleries.id, galleryImages.galleryId), eq(galleries.kind, 'uploads'), eq(galleries.ownerId, uploaderId)),
+    )
+    .where(and(eq(images.uploaderId, uploaderId), eq(images.status, 'ok'), inArray(images.sha256, [...new Set(sha256s)])))
+    .orderBy(asc(images.createdAt), asc(images.id));
+  for (const { sha256, imageId, name } of rows) if (!found.has(sha256)) found.set(sha256, { imageId, name });
+  return found;
+}
+
+/**
+ * Entries in a gallery whose `ok` image has one of these fingerprints, oldest first, with who added each.
+ * Call under the gallery's lock.
+ */
+const entriesWithContent = (ex: Executor, galleryId: string, sha256s: string[]) =>
+  sha256s.length
+    ? ex
+        .select({ sha256: images.sha256, byId: galleryImages.addedBy, by: users.displayName })
+        .from(galleryImages)
+        .innerJoin(images, eq(images.id, galleryImages.imageId))
+        .leftJoin(users, eq(users.id, galleryImages.addedBy))
+        .where(and(eq(galleryImages.galleryId, galleryId), eq(images.status, 'ok'), inArray(images.sha256, sha256s)))
+        .orderBy(asc(galleryImages.addedAt), asc(galleryImages.imageId))
+    : Promise.resolve([]);
+
+/** Who added the first entry with each fingerprint. */
+async function heldContent(ex: Executor, galleryId: string, sha256s: string[]) {
+  const held = new Map<string, { byId: string; by: string }>();
+  for (const e of await entriesWithContent(ex, galleryId, [...new Set(sha256s)])) {
+    if (!held.has(e.sha256)) held.set(e.sha256, { byId: e.byId, by: e.by ?? e.byId });
+  }
+  return held;
+}
 
 /** `YYYY:MM:DD HH:MM:SS` camera-local time, stored without a time zone. */
 const exifToTimestamp = (exif: string | null) => {
@@ -114,6 +166,7 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
       uploads: await placeImages(tx, uploads.id, upload.uploaderId, items, upload.caption),
       galleries: [],
       skipped: [],
+      alreadyIn: [],
     };
     const targets = [...new Set(upload.galleryIds)];
     // Lock every target up front, in ID order, so concurrent uploads can't deadlock on each other's galleries,
@@ -125,8 +178,81 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
         if (access) result.skipped.push(access.gallery.name);
         continue;
       }
-      const placed = await placeImages(tx, id, upload.uploaderId, items, upload.caption);
+      // A gallery that already holds the same content (from anyone) doesn't get it again.
+      const held = await heldContent(tx, id, upload.images.map((img) => img.sha256));
+      const fresh = items.filter((_, i) => {
+        const existing = held.get(upload.images[i]!.sha256);
+        if (existing) result.alreadyIn.push({ galleryId: id, gallery: access.gallery.name, image: i, ...existing });
+        return !existing;
+      });
+      if (!fresh.length) continue;
+      const placed = await placeImages(tx, id, upload.uploaderId, fresh, upload.caption);
       result.galleries.push({ id, name: access.gallery.name, placed });
+    }
+    return result;
+  });
+}
+
+export type ReusedImages = {
+  /** In input order; `name` is the global name, `addedTo` gallery names in `galleryIds` order. */
+  reused: { imageId: string; name: string; addedTo: string[] }[];
+  alreadyIn: { galleryId: string; gallery: string; imageId: string; byId: string; by: string }[];
+  /** Galleries the uploader lost access to. */
+  skipped: string[];
+};
+
+/**
+ * Files the uploader's own existing images into the chosen shared galleries instead of storing the same file again.
+ * My uploads already has them. Galleries already holding the same content are reported rather than given a copy.
+ */
+export async function reuseImages(
+  ex: Executor,
+  request: { uploaderId: string; imageIds: string[]; galleryIds: string[]; caption: string | null },
+): Promise<ReusedImages> {
+  const { uploaderId, imageIds, caption } = request;
+  return ex.transaction(async (tx) => {
+    const targets = [...new Set(request.galleryIds)];
+    // Same discipline as `recordUpload`: lock in ID order, then check access under the lock.
+    for (const id of [...targets].sort()) await lockGallery(tx, id);
+    const rows = imageIds.length
+      ? await tx
+          .select({ imageId: images.id, sha256: images.sha256, name: galleryImages.name })
+          .from(images)
+          .innerJoin(galleryImages, eq(galleryImages.imageId, images.id))
+          .innerJoin(
+            galleries,
+            and(eq(galleries.id, galleryImages.galleryId), eq(galleries.kind, 'uploads'), eq(galleries.ownerId, uploaderId)),
+          )
+          .where(and(inArray(images.id, imageIds), eq(images.uploaderId, uploaderId), eq(images.status, 'ok')))
+      : [];
+    const byId = new Map(rows.map((r) => [r.imageId, r]));
+    const found = imageIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+    const result: ReusedImages = {
+      reused: found.map((r) => ({ imageId: r.imageId, name: r.name, addedTo: [] })),
+      alreadyIn: [],
+      skipped: [],
+    };
+    for (const id of targets) {
+      const access = await getAccess(tx, uploaderId, id);
+      if (!access || access.gallery.kind !== 'shared' || !can.upload(access)) {
+        if (access) result.skipped.push(access.gallery.name);
+        continue;
+      }
+      const held = await heldContent(tx, id, found.map((r) => r.sha256));
+      const toPlace: { imageId: string; name: string }[] = [];
+      for (const [i, r] of found.entries()) {
+        const existing = held.get(r.sha256);
+        if (existing) {
+          result.alreadyIn.push({ galleryId: id, gallery: access.gallery.name, imageId: r.imageId, ...existing });
+          continue;
+        }
+        toPlace.push({ imageId: r.imageId, name: r.name });
+        result.reused[i]!.addedTo.push(access.gallery.name);
+      }
+      if (toPlace.length) await placeImages(tx, id, uploaderId, toPlace, caption);
     }
     return result;
   });

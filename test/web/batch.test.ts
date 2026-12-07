@@ -158,6 +158,9 @@ describe('batch upload pipeline', () => {
           galleries: input.accesses.map((a) => a.gallery.name),
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
         };
       }),
       refreshAvatar,
@@ -705,6 +708,9 @@ describe('batch upload pipeline', () => {
           galleries: input.accesses.map((a) => a.gallery.name),
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
         };
       }),
     });
@@ -779,6 +785,9 @@ describe('batch upload pipeline', () => {
           galleries: input.accesses.map((a) => a.gallery.name),
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
         };
       }),
     });

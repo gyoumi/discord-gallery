@@ -56,6 +56,9 @@ export const images = pgTable(
   (t) => [
     index('images_uploader_idx').on(t.uploaderId, t.createdAt),
     index('images_message_idx').on(t.storageChannelId, t.messageId),
+    // Repeat checks: the uploader's own copies, and copies already in a gallery.
+    index('images_uploader_sha256_idx').on(t.uploaderId, t.sha256),
+    index('images_sha256_idx').on(t.sha256),
   ],
 );
 

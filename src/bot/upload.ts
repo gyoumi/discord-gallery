@@ -15,8 +15,8 @@ import { defaultName, partName } from '../core/names.js';
 import { can, type GalleryAccess } from '../core/permissions.js';
 import { serial } from '../core/serial.js';
 import {
-  nameUpload, newImageId, recordUpload, requireUploadTargets, updateScanFlags, uploadBatch, uploadTargets,
-  type PostedImage,
+  findOwnRepeats, nameUpload, newImageId, recordUpload, requireUploadTargets, reuseImages, updateScanFlags, uploadBatch,
+  uploadTargets, type PostedImage, type ReusedImages,
 } from '../core/uploads.js';
 import { forgetMessages } from '../core/integrity.js';
 import { getStorage, type Storage } from '../core/storage.js';
@@ -31,8 +31,8 @@ import { refreshPostsShowing } from './posts.js';
 import { checkStorageChannel, placeOf } from './storage.js';
 import { plural, safe } from './ui.js';
 import {
-  formatSize, ids, MAX_FILES_PER_MESSAGE, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type SplitOffer,
-  type UploadSummary,
+  formatSize, ids, MAX_FILES_PER_MESSAGE, namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type AlreadyIn,
+  type SplitOffer, type StoreResult, type UploadSummary,
 } from './views/upload.js';
 export { MAX_FILES_PER_MESSAGE };
 import {
@@ -270,7 +270,11 @@ async function unchangedDestination(
   return dest;
 }
 
-/** Posts prepared files as one storage message and records them in My uploads and the chosen galleries. */
+/**
+ * Stores prepared files: those the uploader already stored are filed into the chosen galleries instead of being posted
+ * again; the rest are posted as one storage message and recorded in My uploads and the chosen galleries.
+ * Runs in the caller's upload queue.
+ */
 export async function storeReady(
   client: Client,
   user: User,
@@ -278,7 +282,41 @@ export async function storeReady(
   accesses: GalleryAccess[],
   ready: Ready[],
   caption: string,
-): Promise<Omit<UploadSummary, 'rejected' | 'splits'>> {
+): Promise<StoreResult> {
+  const galleryIds = accesses.map((a) => a.gallery.id);
+  // Looked up before anything is posted, so a file the uploader already stored is never posted again.
+  const own = await findOwnRepeats(db, user.id, ready.map((r) => r.prepared.sha256));
+  const fresh = ready.filter((r) => !own.has(r.prepared.sha256));
+  const repeated = ready.filter((r) => own.has(r.prepared.sha256));
+  // Fresh files first: if storing them fails, the repeats haven't been filed anywhere yet.
+  const stored = fresh.length ? await storeFresh(client, user, dest, galleryIds, fresh, caption) : null;
+  const reuse: ReusedImages = repeated.length
+    ? await reuseImages(db, {
+        uploaderId: user.id,
+        imageIds: repeated.map((r) => own.get(r.prepared.sha256)!.imageId),
+        galleryIds,
+        caption,
+      })
+    : { reused: [], alreadyIn: [], skipped: [] };
+
+  // An image deleted since the lookup isn't in `reuse.reused`; it keeps the name found then and goes nowhere new.
+  const reused = new Map(reuse.reused.map((r) => [r.imageId, r]));
+  const repeats = repeated.map((r) => {
+    const found = own.get(r.prepared.sha256)!;
+    const { name, addedTo } = reused.get(found.imageId) ?? { name: found.name, addedTo: [] };
+    return { id: r.id, filename: r.source.name, name, addedTo };
+  });
+  const alreadyIn: AlreadyIn[] = [
+    ...(stored?.alreadyIn ?? []),
+    ...reuse.alreadyIn.map((a) => ({ gallery: a.gallery, name: reused.get(a.imageId)!.name, by: a.by, byYou: a.byId === user.id })),
+  ];
+  const skipped = [...new Set([...(stored?.skipped ?? []), ...reuse.skipped])];
+  if (!stored) return { status: 'allRepeats', repeats, alreadyIn, skipped };
+  return { ...stored, status: 'stored', repeats, alreadyIn, skipped };
+}
+
+/** Posts files new to the uploader as one storage message and records them in My uploads and the chosen galleries. */
+async function storeFresh(client: Client, user: User, dest: Destination, galleryIds: string[], ready: Ready[], caption: string) {
   const message = await postToStorage(client, user, dest, ready);
   const stored = new Map(message.attachments.map((a) => [a.name, a]));
   const images: PostedImage[] = ready.map((r) => {
@@ -313,7 +351,7 @@ export async function storeReady(
       storageGuildId: dest.storage.kind === 'channel' ? dest.storage.guildId : null,
       messageId: message.id,
       images,
-      galleryIds: accesses.map((a) => a.gallery.id),
+      galleryIds,
       caption,
     });
   } catch (error) {
@@ -333,14 +371,20 @@ export async function storeReady(
     .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, error));
 
   const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
+  const indexOf = new Map(images.map((img, i) => [img.id, i]));
+  const names = recorded.uploads.map((p) => p.name);
   return {
     messageId: message.id,
     place: dest.place,
-    images: recorded.uploads.map((p, i) => ({ name: p.name, url: urls[i]!, mime: ready[i]!.prepared.mime })),
+    images: names.map((name, i) => ({ name, url: urls[i]!, mime: ready[i]!.prepared.mime })),
     galleries: recorded.galleries.map((g) => g.name),
     differs: recorded.galleries.flatMap((g) =>
-      g.placed.flatMap((p, i) => (p.name !== recorded.uploads[i]!.name ? [{ gallery: g.name, image: i, name: p.name }] : [])),
+      g.placed.flatMap((p) => {
+        const i = indexOf.get(p.imageId)!;
+        return p.name !== names[i] ? [{ gallery: g.name, image: i, name: p.name }] : [];
+      }),
     ),
+    alreadyIn: recorded.alreadyIn.map((a) => ({ gallery: a.gallery, name: names[a.image]!, by: a.by, byYou: a.byId === user.id })),
     skipped: recorded.skipped,
   };
 }

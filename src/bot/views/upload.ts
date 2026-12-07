@@ -86,17 +86,41 @@ export const captionField = (value?: string) => ({
   },
 });
 
-export type UploadSummary = {
-  messageId: string;
-  place: Place;
-  /** Global names in upload order, with each stored file's URL for the preview strip. */
-  images: { name: string; url: string; mime: string }[];
-  galleries: string[];
-  /** Names that came out different in a gallery because of a clash there. */
-  differs: { gallery: string; image: number; name: string }[];
+/** A file the uploader had already stored: not posted again, but filed into the chosen galleries that lacked it. */
+export type Repeat = {
+  /** The `Ready.id` of the file in this upload. */
+  id: string;
+  /** The uploaded file's original name, for display only. */
+  filename: string;
+  /** The existing image's global name. */
+  name: string;
+  /** Galleries it was newly added to. */
+  addedTo: string[];
+};
+
+/** A file not added to a gallery that already held the same content. `byYou`: the uploader added that entry. */
+export type AlreadyIn = { gallery: string; name: string; by: string; byYou: boolean };
+
+/** What `storeReady` did: `allRepeats` when every file was already stored, so nothing was posted. */
+export type StoreResult =
+  | {
+      status: 'stored';
+      messageId: string;
+      place: Place;
+      /** Global names of the newly stored files in upload order, with each one's URL for the preview strip. */
+      images: { name: string; url: string; mime: string }[];
+      galleries: string[];
+      /** Names that came out different in a gallery because of a clash there. */
+      differs: { gallery: string; image: number; name: string }[];
+      repeats: Repeat[];
+      alreadyIn: AlreadyIn[];
+      skipped: string[];
+    }
+  | { status: 'allRepeats'; repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped: string[] };
+
+export type UploadSummary = StoreResult & {
   /** `repeat`: the same bytes as an earlier file in this upload. */
   rejected: { filename: string; reason: string; repeat?: boolean }[];
-  skipped: string[];
   /** Videos over the size limit that can be split instead, with about how many parts they'd make. */
   splits: SplitOffer[];
 };
@@ -135,7 +159,54 @@ const listed = (galleries: string[], max = 3) => {
   return galleries.length > max ? `${shown} and ${galleries.length - max} more` : shown;
 };
 
+/** Like the clash notes, only the first few "already in" lines are listed, to stay under 4,000 characters. */
+const MAX_ALREADY_IN = 10;
+
+function repeatSections(s: Pick<UploadSummary, 'repeats' | 'alreadyIn'>): string[] {
+  const sections: string[] = [];
+  if (s.repeats.length) {
+    const lines = s.repeats.map((r) => {
+      const line = `- ${safe(r.filename, 40)}: already uploaded as **${safe(r.name)}**`;
+      if (r.addedTo.length) return `${line}; added to ${listed(r.addedTo)}`;
+      return s.alreadyIn.some((a) => a.name === r.name) ? `${line}; already in every gallery you picked` : line;
+    });
+    sections.push(`**Already uploaded**\n${lines.join('\n')}`);
+  }
+  if (s.alreadyIn.length) {
+    const lines = s.alreadyIn
+      .slice(0, MAX_ALREADY_IN)
+      .map((a) => `- ${safe(a.name)} is already in ${safe(a.gallery, 60)} (added by ${a.byYou ? 'you' : safe(a.by, 60)}), so it wasn't added again`);
+    const more = s.alreadyIn.length - MAX_ALREADY_IN;
+    if (more > 0) lines.push(`-# …and ${more} more already in a gallery.`);
+    sections.push(`**Already in a gallery**\n${lines.join('\n')}`);
+  }
+  return sections;
+}
+
+const skippedNote = (skipped: string[]) => (skipped.length ? [`-# Not added to ${listed(skipped)}: you're no longer a member.`] : []);
+
 export function uploadResultView(s: UploadSummary): View {
+  switch (s.status) {
+    case 'stored':
+      return storedView(s);
+    case 'allRepeats':
+      return nothingNewView(s);
+    default:
+      return s satisfies never;
+  }
+}
+
+/** Every file was already uploaded, so nothing was posted: no preview strip and no naming buttons. */
+function nothingNewView(s: Extract<UploadSummary, { status: 'allRepeats' }>): View {
+  const parts: APIComponentInContainer[] = [text(['## Nothing new uploaded', ...repeatSections(s)].join('\n'))];
+  const notes = skippedNote(s.skipped);
+  if (notes.length) parts.push(text(notes.join('\n')));
+  const rejected = rejectedLines(s.rejected, s.splits);
+  if (rejected) parts.push(text(rejected));
+  return view(container(...parts, ...splitRows(s.splits)));
+}
+
+function storedView(s: Extract<UploadSummary, { status: 'stored' }>): View {
   const where = listed(['My uploads', ...s.galleries], 4);
   const mimes = s.images.map((i) => i.mime);
   const parts: APIComponentInContainer[] = [
@@ -148,9 +219,10 @@ export function uploadResultView(s: UploadSummary): View {
   ];
   const notes = [
     ...clashNotes(s.differs.map((d) => ({ ...d, mime: mimes[d.image]! }))),
-    ...(s.skipped.length ? [`-# Not added to ${listed(s.skipped)}: you're no longer a member.`] : []),
+    ...skippedNote(s.skipped),
   ];
   if (notes.length) parts.push(text(notes.join('\n')));
+  for (const section of repeatSections(s)) parts.push(text(section));
   const rejected = rejectedLines(s.rejected, s.splits);
   if (rejected) parts.push(text(rejected));
 

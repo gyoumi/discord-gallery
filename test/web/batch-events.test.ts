@@ -38,7 +38,8 @@ function fakePrepared(tag: string): PreparedImage {
 }
 
 const FILE_KEYS = ['session', 'run', 'ext', 'bytes', 'outcome', 'receiveMs', 'prepareMs', 'rssMb', 'availMb'];
-const FLUSH_KEYS = ['session', 'run', 'files', 'bytes', 'ms', 'ok', 'final', 'rssBeforeMb', 'rssAfterMb', 'availBeforeMb', 'availAfterMb'];
+// `repeats`: how many staged files were already uploaded and reused instead of posted (0 when the flush failed).
+const FLUSH_KEYS = ['session', 'run', 'files', 'repeats', 'bytes', 'ms', 'ok', 'final', 'rssBeforeMb', 'rssAfterMb', 'availBeforeMb', 'availAfterMb'];
 
 const FILE_START_KEYS = ['session', 'run', 'ext', 'bytes', 'rssMb', 'availMb'];
 const FLUSH_START_KEYS = ['session', 'run', 'files', 'bytes', 'final', 'rssMb', 'availMb'];
@@ -244,6 +245,9 @@ describe('batch event logs', () => {
           galleries: [],
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
         };
       });
       const { startRun, postFile, sessions, session } = await harness.authorizedClient({
@@ -493,10 +497,11 @@ describe('batch event logs', () => {
 
       const [auto, last] = log.named('batch.flush') as [LoggedEvent, LoggedEvent];
       expect(log.named('batch.flush'), 'an auto-flush plus a final flush log two batch.flush events').toHaveLength(2);
-      expect(auto, 'auto-flush of 2 staged 1.5 MiB files logs files 2, bytes 3, ok true, final false').toMatchObject({
+      expect(auto, 'auto-flush of 2 staged 1.5 MiB files (none already uploaded) logs files 2, repeats 0, bytes 3, ok true, final false').toMatchObject({
         session: session.id.slice(0, 8),
         run: runId.slice(0, 8),
         files: 2,
+        repeats: 0,
         bytes: 3,
         ok: true,
         final: false,
@@ -545,8 +550,9 @@ describe('batch event logs', () => {
 
       const events = log.named('batch.flush');
       expect(events, 'the failed final flush logs one batch.flush').toHaveLength(1);
-      expect(events[0], 'the failed flush of 2 staged files logs files 2, bytes 3, ok false, final true').toMatchObject({
+      expect(events[0], 'the failed flush of 2 staged files logs files 2, repeats 0 (nothing was reused when the flush failed), bytes 3, ok false, final true').toMatchObject({
         files: 2,
+        repeats: 0,
         bytes: 3,
         ok: false,
         final: true,

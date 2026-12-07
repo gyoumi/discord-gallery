@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 import type { Destination, Ready } from '../bot/upload.js';
-import { placeKey, shortPlace } from '../bot/views/storage.js';
-import { formatSize, MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
+import { placeKey, shortPlace, type Place } from '../bot/views/storage.js';
+import { formatSize, MAX_FILES_PER_MESSAGE, type AlreadyIn } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import { cleanCaption, cleanName } from '../core/names.js';
 import type { GalleryAccess } from '../core/permissions.js';
@@ -47,21 +47,34 @@ export type StoredBatchItem = {
   mime: string;
 };
 
+/** A staged file the uploader had already stored, by its staged item id, filed under its existing name. */
+export type BatchRepeat = { id: string; name: string; addedTo: string[] };
+
 export type FlushedBatch = {
-  messageId: string;
+  /** Null when every file was already uploaded, so nothing was posted. */
+  messageId: string | null;
+  /** Newly stored files only. */
   images: StoredBatchItem[];
   galleries: string[];
   differs: { gallery: string; image: number; name: string }[];
   skipped: string[];
+  repeats: BatchRepeat[];
+  alreadyIn: AlreadyIn[];
 };
 
-export type StoreBatchResult = {
-  messageId: string;
-  images: { name: string; url: string; mime: string }[];
-  galleries: string[];
-  differs: { gallery: string; image: number; name: string }[];
-  skipped: string[];
-};
+/** What `storeReady` returns; `images` holds only newly stored files, in staged order. */
+export type StoreBatchResult =
+  | {
+      status: 'stored';
+      messageId: string;
+      images: { name: string; url: string; mime: string }[];
+      galleries: string[];
+      differs: { gallery: string; image: number; name: string }[];
+      repeats: (BatchRepeat & { filename?: string })[];
+      alreadyIn: AlreadyIn[];
+      skipped: string[];
+    }
+  | { status: 'allRepeats'; repeats: (BatchRepeat & { filename?: string })[]; alreadyIn: AlreadyIn[]; skipped: string[] };
 
 export type BatchDeps = {
   getDestination(userId: string): Promise<Destination>;
@@ -477,12 +490,13 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
     const items = [...run.staged];
     const started = performance.now();
     const before = memorySnapshot();
-    const logFlush = (error?: string) => {
+    const logFlush = (repeats: number, error?: string) => {
       const after = memorySnapshot();
       logEvent('batch.flush', {
         session: shortId(session.id),
         run: shortId(run.runId),
         files: items.length,
+        repeats,
         bytes: mb(items.reduce((sum, item) => sum + item.size, 0)),
         ms: roundMs(started),
         ok: error === undefined,
@@ -556,7 +570,7 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       });
     } catch (err) {
       if (err instanceof InvalidRunError || err instanceof StorageChangedError) throw err;
-      logFlush(describeError(err));
+      logFlush(0, describeError(err));
       for (const item of items) {
         await rm(item.tempPath, { force: true }).catch(() => {});
         run.seenHashes.delete(item.sha256);
@@ -577,29 +591,42 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
       );
     }
 
-    const batch: FlushedBatch = {
-      messageId: stored.messageId,
-      images: ready.map((r, i) => ({
-        id: r.id,
-        name: stored.images[i]!.name,
-        mime: stored.images[i]!.mime,
-      })),
-      galleries: stored.galleries,
-      differs: stored.differs,
-      skipped: stored.skipped,
-    };
-
+    const batch = flushedBatch(ready, stored);
     for (const item of items) {
       await rm(item.tempPath, { force: true }).catch(() => {});
     }
     run.staged = [];
     run.stagedBytes = 0;
-    run.savedCount += ready.length;
-    session.totals.uploaded += ready.length;
-    session.totals.batches += 1;
-    logFlush();
+    run.savedCount += batch.images.length;
+    session.totals.uploaded += batch.images.length;
+    if (batch.messageId !== null) session.totals.batches += 1;
+    logFlush(batch.repeats.length);
     return batch;
   });
+}
+
+/** The flush response. Repeats weren't posted, so `stored.images` lines up with the staged files that aren't repeats. */
+function flushedBatch(ready: Ready[], stored: StoreBatchResult): FlushedBatch {
+  const repeats = stored.repeats.map(({ id, name, addedTo }) => ({ id, name, addedTo }));
+  switch (stored.status) {
+    case 'stored': {
+      const repeatIds = new Set(repeats.map((r) => r.id));
+      const fresh = ready.filter((r) => !repeatIds.has(r.id));
+      return {
+        messageId: stored.messageId,
+        images: fresh.map((r, i) => ({ id: r.id, name: stored.images[i]!.name, mime: stored.images[i]!.mime })),
+        galleries: stored.galleries,
+        differs: stored.differs,
+        skipped: stored.skipped,
+        repeats,
+        alreadyIn: stored.alreadyIn,
+      };
+    }
+    case 'allRepeats':
+      return { messageId: null, images: [], galleries: [], differs: [], skipped: stored.skipped, repeats, alreadyIn: stored.alreadyIn };
+    default:
+      return stored satisfies never;
+  }
 }
 
 export async function startBatchRun(

@@ -29,6 +29,13 @@
       "when": 1794924482945,
       "tag": "0003_public_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796664454402,
+      "tag": "0004_dedup_indexes",
+      "breakpoints": true
     }
   ]
 }

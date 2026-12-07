@@ -1,3 +1,15 @@
+/*
+ * UploadSummary, the input of uploadResultView, is a discriminated union on `status` (the dedup spec left the
+ * "nothing new stored" shape open; this is the shape chosen):
+ *   | { status: 'stored'; messageId; place; images; galleries; differs;   // as before, fresh files only
+ *       repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped; rejected; splits }
+ *   | { status: 'allRepeats';                                           // every file was already uploaded: nothing posted
+ *       repeats: Repeat[]; alreadyIn: AlreadyIn[]; skipped; rejected; splits }
+ *   Repeat = { id: string; filename: string; name: string; addedTo: string[] }   // id is the Ready id; filename for display
+ *   AlreadyIn = { gallery: string; name: string; by: string; byYou: boolean }      // byYou: shown as "you"
+ * A repeat line ends "; already in every gallery you picked" when its addedTo is empty and alreadyIn has an entry with
+ * its name, and ends after the name when addedTo is empty and alreadyIn has none (no shared galleries were picked).
+ */
 import { ComponentType } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { namedView, namingForm, nothingUploadedView, uploadForm, uploadResultView, type UploadSummary } from '../../src/bot/views/upload.js';
@@ -44,7 +56,11 @@ describe('uploadForm', () => {
   });
 });
 
-const summary = (count: number, over: Partial<UploadSummary> = {}): UploadSummary => ({
+type StoredSummary = Extract<UploadSummary, { status: 'stored' }>;
+type AllRepeatsSummary = Extract<UploadSummary, { status: 'allRepeats' }>;
+
+const summary = (count: number, over: Partial<StoredSummary> = {}): StoredSummary => ({
+  status: 'stored',
   messageId: SNOWFLAKE,
   place: { kind: 'dm' },
   images: Array.from({ length: count }, (_, i) => ({ name: `photo ${i + 1}`, url: `https://cdn.example/${i}.jpg`, mime: 'image/jpeg' })),
@@ -53,6 +69,8 @@ const summary = (count: number, over: Partial<UploadSummary> = {}): UploadSummar
   rejected: [],
   skipped: [],
   splits: [],
+  repeats: [],
+  alreadyIn: [],
   ...over,
 });
 
@@ -198,5 +216,118 @@ describe('namedView', () => {
   it('calls a renamed video a video in clash notes', () => {
     const view = namedView([{ imageId: 'a', name: 'Clip', position: 0, mime: 'video/mp4', differs: [{ gallery: 'Kyoto', name: 'Clip-2' }] }]);
     expect(walk(view.components as Node[]).map((n) => n.content ?? '').join('\n')).toContain('In Kyoto, video 1 is called Clip\\-2');
+  });
+});
+
+const textOf = (v: { components: unknown[] }) => walk(v.components as Node[]).map((n) => n.content ?? '').join('\n');
+const linesOf = (v: { components: unknown[] }) => textOf(v).split('\n');
+const repeat = (filename: string, name: string, addedTo: string[] = []) => ({ id: `id-${filename}`, filename, name, addedTo });
+
+describe('files already uploaded', () => {
+  it('lists each repeat under Already uploaded with the galleries it was added to', () => {
+    const text = textOf(uploadResultView(summary(1, { repeats: [repeat('again.jpg', 'Temple', ['Kyoto', 'Osaka'])] })));
+    expect(text, 'a stored upload with one repeat shows an **Already uploaded** section').toContain('**Already uploaded**');
+    expect(text, "repeat again.jpg of 'Temple' added to Kyoto and Osaka").toContain('- again.jpg: already uploaded as **Temple**; added to Kyoto, Osaka');
+
+    const many = textOf(uploadResultView(summary(1, { repeats: [repeat('again.jpg', 'Temple', ['A', 'B', 'C', 'D', 'E'])] })));
+    expect(many, 'five galleries are shortened like other gallery lists (listed())').toContain('- again.jpg: already uploaded as **Temple**; added to A, B, C and 2 more');
+  });
+
+  it('says a repeat is already in every gallery picked, or stops after its name when no shared gallery was picked', () => {
+    const lines = linesOf(
+      uploadResultView(
+        summary(1, {
+          repeats: [repeat('again.jpg', 'Temple'), repeat('old.jpg', 'Pagoda')],
+          alreadyIn: [{ gallery: 'Kyoto', name: 'Temple', by: 'Max', byYou: false }],
+        }),
+      ),
+    );
+    expect(
+      lines,
+      "repeat 'Temple' with empty addedTo and an alreadyIn entry (Kyoto) should read '; already in every gallery you picked'",
+    ).toContain('- again.jpg: already uploaded as **Temple**; already in every gallery you picked');
+    expect(lines, "repeat 'Pagoda' with empty addedTo and no alreadyIn entry (no shared gallery picked) should be exactly this line, nothing after the name").toContain(
+      '- old.jpg: already uploaded as **Pagoda**',
+    );
+  });
+
+  it('lists Already in a gallery lines, saying "you" when the uploader added the existing entry', () => {
+    const text = textOf(
+      uploadResultView(
+        summary(1, {
+          alreadyIn: [
+            { gallery: 'Kyoto', name: 'photo 1', by: 'Max', byYou: false },
+            { gallery: 'Osaka', name: 'Temple', by: 'Olive', byYou: true },
+          ],
+        }),
+      ),
+    );
+    expect(text, 'a stored upload with alreadyIn entries shows an **Already in a gallery** section').toContain('**Already in a gallery**');
+    expect(text, "alreadyIn { Kyoto, 'photo 1', by Max, byYou false }").toContain("- photo 1 is already in Kyoto (added by Max), so it wasn't added again");
+    expect(text, "alreadyIn { Osaka, 'Temple', by Olive, byYou true } names the uploader as 'you'").toContain(
+      "- Temple is already in Osaka (added by you), so it wasn't added again",
+    );
+    expect(text, "byYou entries never show the uploader's own display name").not.toContain('added by Olive');
+  });
+
+  it('escapes markdown in filenames, names, galleries and who added them', () => {
+    const text = textOf(
+      uploadResultView(
+        summary(1, {
+          repeats: [repeat('IMG_1.jpg', 'Sun*set', ['Ky_oto'])],
+          alreadyIn: [{ gallery: 'Os*aka', name: 'Sun*set', by: 'M_ax', byYou: false }],
+        }),
+      ),
+    );
+    expect(text, "filename IMG_1.jpg, name Sun*set and gallery Ky_oto go through safe()").toContain('- IMG\\_1.jpg: already uploaded as **Sun\\*set**; added to Ky\\_oto');
+    expect(text, 'gallery Os*aka and adder M_ax go through safe()').toContain("- Sun\\*set is already in Os\\*aka (added by M\\_ax), so it wasn't added again");
+  });
+
+  it('leaves both sections out when nothing was a repeat', () => {
+    const text = textOf(uploadResultView(summary(2)));
+    expect(text, 'no repeats: no Already uploaded section').not.toContain('Already uploaded');
+    expect(text, 'no alreadyIn: no Already in a gallery section').not.toContain('Already in a gallery');
+  });
+
+  it('keeps the heading, preview and naming buttons for the stored files only', () => {
+    const nodes = walk(uploadResultView(summary(1, { repeats: [repeat('a.jpg', 'A'), repeat('b.jpg', 'B')] })).components as Node[]);
+    expect(nodes.find((n) => n.type === ComponentType.TextDisplay)!.content, 'one stored image plus two repeats is headed "Uploaded 1 image"').toContain('## Uploaded 1 image\n');
+    expect(nodes.find((n) => n.type === ComponentType.MediaGallery)!.items, 'the preview shows only the stored image').toHaveLength(1);
+    expect(nodes.filter((n) => n.type === ComponentType.Button).map((b) => b.label), 'naming buttons cover only the stored image').toEqual(['Name image 1']);
+  });
+});
+
+describe('uploadResultView when every file was already uploaded', () => {
+  const allRepeats = (over: Partial<AllRepeatsSummary> = {}): AllRepeatsSummary => ({
+    status: 'allRepeats',
+    repeats: [repeat('again.jpg', 'Temple', ['Kyoto'])],
+    alreadyIn: [{ gallery: 'Osaka', name: 'Temple', by: 'Olive', byYou: true }],
+    skipped: [],
+    rejected: [],
+    splits: [],
+    ...over,
+  });
+
+  it('is headed "Nothing new uploaded" with both sections, and has no naming buttons or media gallery', () => {
+    const view = uploadResultView(allRepeats());
+    const nodes = walk(view.components as Node[]);
+    const text = textOf(view);
+    expect(text, "status 'allRepeats' is headed '## Nothing new uploaded'").toContain('## Nothing new uploaded');
+    expect(text, "an all-repeat result never says 'Uploaded N' or where files were saved").not.toMatch(/## Uploaded|Saved to/);
+    expect(text, 'the Already uploaded line for again.jpg').toContain('- again.jpg: already uploaded as **Temple**; added to Kyoto');
+    expect(text, 'the Already in a gallery line, with "you"').toContain("- Temple is already in Osaka (added by you), so it wasn't added again");
+    expect(nodes.some((n) => n.type === ComponentType.MediaGallery), 'an all-repeat result has no media gallery').toBe(false);
+    expect(nodes.filter((n) => n.custom_id?.startsWith('nm:')).map((n) => n.label), 'an all-repeat result has no naming buttons').toEqual([]);
+  });
+
+  it('keeps the rejected lines, split rows and lost-access note', () => {
+    const big = { filename: 'walk.mp4', reason: '180 MB, over the 25 MB limit for your DMs' };
+    const view = uploadResultView(allRepeats({ rejected: [big], splits: [{ key: 'k1', filename: 'walk.mp4', parts: 8 }], skipped: ['Nara'] }));
+    const nodes = walk(view.components as Node[]);
+    const text = textOf(view);
+    expect(text, 'the rejected walk.mp4 line is shown').toContain('- walk.mp4: 180 MB, over the 25 MB limit for your DMs');
+    expect(text, 'the split explanation is shown').toContain('can be split into parts');
+    expect(nodes.filter((n) => n.custom_id?.startsWith('sp:')).map((n) => n.custom_id), 'the Split button is kept').toEqual(['sp:k1']);
+    expect(text, "a gallery the uploader lost access to is still noted").toContain("Not added to Nara: you're no longer a member.");
   });
 });
