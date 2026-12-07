@@ -118,6 +118,10 @@ describe('web upload page per-file cap (WEB_MAX_FILE_BYTES)', () => {
           galleries: [],
           differs: [],
           skipped: [],
+          status: 'stored' as const,
+          repeats: [],
+          alreadyIn: [],
+          gone: [],
         };
       }),
       refreshAvatar: vi.fn(async () => {}),

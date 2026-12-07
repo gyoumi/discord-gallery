@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 import type { Destination, Ready } from '../bot/upload.js';
-import { placeKey, shortPlace, type Place } from '../bot/views/storage.js';
+import { placeKey, shortPlace } from '../bot/views/storage.js';
 import { formatSize, GONE_REASON, MAX_FILES_PER_MESSAGE, type AlreadyIn, type Gone } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
 import { cleanCaption, cleanName } from '../core/names.js';
