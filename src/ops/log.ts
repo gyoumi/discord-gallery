@@ -42,11 +42,19 @@ export function describeError(err: unknown): string {
   }
 }
 
-/** The `at ...` lines of an error's stack, without the message lines (which can quote filenames). */
+/**
+ * The stack frames of an error, without its message (which can quote filenames, even ones with newlines that look like
+ * frames). The message is cut off by its exact text, so nothing is returned for a stack that doesn't start with it.
+ */
 export function stackFrames(err: unknown): string[] | undefined {
   try {
-    const stack = err instanceof Error ? err.stack : undefined;
-    return stack ? stack.split('\n').filter((line) => line.trimStart().startsWith('at ')).map((line) => line.trim()) : undefined;
+    if (!(err instanceof Error) || typeof err.stack !== 'string') return undefined;
+    // The header is `<name at construction>: <message>` (a subclass may set its name later), all on the first line.
+    const at = err.message ? err.stack.indexOf(err.message) : err.stack.indexOf('\n');
+    if (at < 0 || err.stack.lastIndexOf('\n', at - 1) !== -1) return undefined;
+    const rest = err.stack.slice(err.message ? at + err.message.length : at);
+    if (!rest.startsWith('\n')) return undefined;
+    return rest.slice(1).split('\n').map((line) => line.trim()).filter((line) => line.startsWith('at '));
   } catch {
     return undefined;
   }

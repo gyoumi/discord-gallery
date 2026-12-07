@@ -227,13 +227,70 @@ describe('stackFrames', () => {
     expect(frames, "the frames are exactly the stack's trimmed at-lines, in order").toEqual(expected);
   });
 
-  it('handles a hand-written stack', () => {
+  /** Frames from this test file, proving real `at` lines (not just an empty list) came back. */
+  const ownFrames = (frames: string[] | undefined) => (frames ?? []).filter((f) => f.includes('log.test.ts'));
+
+  it('returns the frames of a hand-written stack whose first line holds the message', () => {
+    const err = new Error('x');
+    err.stack = 'Error: x\n    at a (f.js:1:1)\n    at b (f.js:2:2)';
+    expect(stackFrames(err), "stack 'Error: x' plus two frames, for message 'x', gives exactly the two trimmed frames").toEqual([
+      'at a (f.js:1:1)',
+      'at b (f.js:2:2)',
+    ]);
+  });
+
+  it("returns undefined when the stack's header does not contain the error's message", () => {
     const err = new Error('x');
     err.stack = 'PostgresError: duplicate key (name)=(Beach.jpg)\n    at query (db.js:10:5)\n    at async storeBatch (batch.js:20:3)';
-    expect(stackFrames(err), 'a stack with a message line and two frames gives just the two trimmed frames').toEqual([
-      'at query (db.js:10:5)',
-      'at async storeBatch (batch.js:20:3)',
+    expect(stackFrames(err), "a stack whose header ('duplicate key ... Beach.jpg') is not the message 'x' gives undefined").toBeUndefined();
+
+    const later = new Error('needle');
+    later.stack = 'Error: something else\n    at a (f.js:1:1)\n    at needle (f.js:2:2)';
+    expect(stackFrames(later), "a message found only on a later line, not the first, gives undefined").toBeUndefined();
+  });
+
+  it('returns undefined when the text right after the message is not a newline', () => {
+    const err = new Error('x');
+    err.stack = 'Error: x-and-more\n    at a (f.js:1:1)';
+    expect(stackFrames(err), "message 'x' followed by '-and-more' on the header line gives undefined").toBeUndefined();
+  });
+
+  it('never returns message lines that look like frames (regression: a message with "\\n    at <filename>")', () => {
+    const err = new Error('insert failed params: a.jpg\n    at Holiday_Secret.jpg\nmore');
+    const frames = stackFrames(err);
+    expect(frames, 'an Error whose message embeds an "at Holiday_Secret.jpg" line still gives frames').toBeDefined();
+    expect(JSON.stringify(frames).includes('Holiday_Secret'), 'no returned frame contains the "at Holiday_Secret.jpg" line from the message').toBe(false);
+    expect(JSON.stringify(frames).includes('a.jpg'), 'no returned frame contains other message text').toBe(false);
+    expect(ownFrames(frames).length, 'the result contains real frames from this test file').toBeGreaterThan(0);
+  });
+
+  it('returns frames for a subclass that renames itself after construction (Denied)', () => {
+    const err = new Denied('Missing permissions');
+    expect(err.name, 'Denied renames itself after construction').toBe('Denied');
+    const frames = stackFrames(err);
+    expect(ownFrames(frames).length, 'a Denied error still gives real frames from this test file').toBeGreaterThan(0);
+    expect(frames!.every((f) => f.startsWith('at ')), 'every Denied frame starts with "at "').toBe(true);
+  });
+
+  it('handles hand-written headers for a renamed subclass and an empty message', () => {
+    const renamed = new Denied('Missing permissions');
+    renamed.stack = 'Error: Missing permissions\n    at check (perm.js:3:9)';
+    expect(stackFrames(renamed), "a Denied whose stack header says 'Error: Missing permissions' (name at construction) gives its frame").toEqual([
+      'at check (perm.js:3:9)',
     ]);
+    const empty = new Error();
+    empty.stack = 'Error\n    at a (f.js:1:1)\n    at b (f.js:2:2)';
+    expect(stackFrames(empty), "an empty-message Error with header 'Error' gives the frames after the first line").toEqual([
+      'at a (f.js:1:1)',
+      'at b (f.js:2:2)',
+    ]);
+  });
+
+  it('returns frames for an Error with an empty message', () => {
+    const err = new Error();
+    const frames = stackFrames(err);
+    expect(ownFrames(frames).length, 'new Error() still gives real frames from this test file').toBeGreaterThan(0);
+    expect(frames!.every((f) => f.startsWith('at ')), 'every frame of new Error() starts with "at "').toBe(true);
   });
 
   it('returns undefined for non-Errors and Errors without a stack', () => {
