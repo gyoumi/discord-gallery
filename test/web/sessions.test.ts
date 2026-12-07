@@ -335,4 +335,36 @@ describe('batch session store', () => {
     expect(await exists(join(unrelatedDir, 'inside.txt')), 'file inside unrelated directory preserved').toBe(true);
     expect(await exists(unrelatedFile), 'unrelated file preserved').toBe(true);
   });
+
+  it('stats() counts open sessions, sessions with an activeRun, and the sum of activeRun.stagedBytes', async () => {
+    const store = createSessionStore({ now: () => 1_000 });
+    expect(store.stats(), 'an empty store reports 0 sessions, 0 active runs and 0 staged bytes').toEqual({
+      sessions: 0,
+      activeRuns: 0,
+      stagedBytes: 0,
+    });
+
+    const idle = store.create({ userId: 'u1', displayName: 'Olive' });
+    const uploading = store.create({ userId: 'u2', displayName: 'Max' });
+    const starting = store.create({ userId: 'u3', displayName: 'Ada' });
+    const finished = store.create({ userId: 'u4', displayName: 'Lin' });
+    uploading.activeRun = { tempDir: join(baseDir, 'a'), runId: 'run-a', staged: [{}, {}], stagedBytes: 3 * 1024 * 1024 };
+    // A run whose staging has not set stagedBytes yet counts as active with 0 bytes.
+    attachTempDir(starting, join(baseDir, 'b'));
+    finished.activeRun = { tempDir: join(baseDir, 'c'), runId: 'run-c', staged: [{}], stagedBytes: 1024 };
+
+    expect(store.stats(), '4 sessions, 3 with an activeRun (3 MiB, unset and 1 KiB staged)').toEqual({
+      sessions: 4,
+      activeRuns: 3,
+      stagedBytes: 3 * 1024 * 1024 + 1024,
+    });
+    expect(idle.activeRun, 'the idle session has no activeRun').toBeNull();
+
+    await store.close(finished);
+    expect(store.stats(), 'closing the session with 1 KiB staged leaves 3 sessions, 2 active runs and 3 MiB staged').toEqual({
+      sessions: 3,
+      activeRuns: 2,
+      stagedBytes: 3 * 1024 * 1024,
+    });
+  });
 });

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deny } from '../core/errors.js';
 import { serial } from '../core/serial.js';
+import { logEvent } from '../ops/log.js';
 import type { FileOutcome, FinalFlushResult } from './batch.js';
 
 export const SESSION_IDLE_MS = 30 * 60_000;
@@ -65,6 +66,11 @@ export type SessionStoreOptions = {
   onCleanup?: (session: BatchSession) => void | Promise<void>;
 };
 
+/** Why a session ended, for the `batch.session.end` log. */
+export type SessionEndReason = 'closed' | 'idle' | 'expired' | 'replaced' | 'shutdown';
+
+export type BatchSessionStats = { sessions: number; activeRuns: number; stagedBytes: number };
+
 export type BatchSessionStore = {
   create(input: { userId: string; displayName: string; preselect?: string | null }): BatchSession;
   getByToken(token: string): BatchSession | null;
@@ -75,6 +81,7 @@ export type BatchSessionStore = {
   sweep(): Promise<number>;
   closeAll(): Promise<void>;
   size(): number;
+  stats(): BatchSessionStats;
 };
 
 const randomSecret = () => randomBytes(TOKEN_BYTES).toString('base64url');
@@ -97,19 +104,33 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
 
   const byId = new Map<string, BatchSession>();
   const cleanupPromises = new WeakMap<BatchSession, Promise<void>>();
+  const endReasons = new WeakMap<BatchSession, SessionEndReason>();
 
   const isExpired = (session: BatchSession, ts = now()) => ts >= session.expiresAt || ts >= session.hardExpiresAt;
+  // The hard limit wins when both have passed.
+  const expiryReason = (session: BatchSession, ts: number): SessionEndReason =>
+    ts >= session.hardExpiresAt ? 'expired' : 'idle';
 
-  function revoke(session: BatchSession): void {
+  function revoke(session: BatchSession, reason: SessionEndReason): void {
+    const wasOpen = !session.closed;
     session.closed = true;
     byId.delete(session.id);
     session.receiveAbort.abort();
+    if (wasOpen) endReasons.set(session, reason);
   }
 
   function scheduleCleanup(session: BatchSession): Promise<void> {
     const existing = cleanupPromises.get(session);
     if (existing) return existing;
     const promise = session.serial(async () => {
+      // Logged here, after work already queued on the session (such as a send to Discord) has finished, so the totals
+      // include it.
+      const reason = endReasons.get(session);
+      if (reason) {
+        endReasons.delete(session);
+        const { uploaded, rejected, batches } = session.totals;
+        logEvent('batch.session.end', { session: session.id.slice(0, 8), user: session.userId, reason, uploaded, rejected, batches });
+      }
       const tempDir = session.activeRun?.tempDir ?? null;
       session.activeRun = null;
       if (tempDir) {
@@ -143,7 +164,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
       const ts = now();
       for (const session of [...byId.values()]) {
         if (isExpired(session, ts)) {
-          revoke(session);
+          revoke(session, expiryReason(session, ts));
           void scheduleCleanup(session).catch(() => {});
         }
       }
@@ -153,7 +174,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         .sort((a, b) => a.createdAt - b.createdAt);
       while (userSessions.length >= maxPerUser) {
         const oldest = userSessions.shift()!;
-        revoke(oldest);
+        revoke(oldest, 'replaced');
         void scheduleCleanup(oldest).catch(() => {});
       }
 
@@ -181,6 +202,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         serial: serial(),
       };
       byId.set(session.id, session);
+      logEvent('batch.session.open', { session: session.id.slice(0, 8), user: userId });
       return session;
     },
 
@@ -203,7 +225,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
     },
 
     async close(session) {
-      revoke(session);
+      revoke(session, 'closed');
       await scheduleCleanup(session);
     },
 
@@ -211,7 +233,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
       const ts = now();
       const expired = [...byId.values()].filter((s) => isExpired(s, ts));
       for (const session of expired) {
-        revoke(session);
+        revoke(session, expiryReason(session, ts));
       }
       await Promise.all(expired.map((session) => scheduleCleanup(session)));
       return expired.length;
@@ -220,13 +242,24 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
     async closeAll() {
       const active = [...byId.values()];
       for (const session of active) {
-        revoke(session);
+        revoke(session, 'shutdown');
       }
       await Promise.all(active.map((session) => scheduleCleanup(session)));
     },
 
     size() {
       return byId.size;
+    },
+
+    stats() {
+      let activeRuns = 0;
+      let stagedBytes = 0;
+      for (const session of byId.values()) {
+        if (!session.activeRun) continue;
+        activeRuns += 1;
+        stagedBytes += session.activeRun.stagedBytes ?? 0;
+      }
+      return { sessions: byId.size, activeRuns, stagedBytes };
     },
   };
 }

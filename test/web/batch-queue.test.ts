@@ -12,7 +12,14 @@ import type { GalleryAccess } from '../../src/core/permissions.js';
 import { serial } from '../../src/core/serial.js';
 import type { Storage } from '../../src/core/storage.js';
 import { prepareMedia, type PreparedImage } from '../../src/media/prepare.js';
-import { flushBatchRun, processBatchFile, startBatchRun, type ActiveBatchRun, type BatchDeps } from '../../src/web/batch.js';
+import {
+  flushBatchRun,
+  processBatchFile,
+  startBatchRun,
+  WEB_FLUSH_BYTES,
+  type ActiveBatchRun,
+  type BatchDeps,
+} from '../../src/web/batch.js';
 import { createSessionStore, type BatchSession } from '../../src/web/sessions.js';
 
 vi.mock('../../src/media/prepare.js', async (importOriginal) => {
@@ -165,35 +172,66 @@ describe('batch upload receiving and byte thresholds', () => {
     };
   }
 
-  it('defaults the flush byte threshold to 100 MiB (not 250 MiB) when deps.maxUploadBytes is omitted', { timeout: 30_000 }, async () => {
-    const bigLimit: Destination = { ...CHANNEL_DEST, sizeLimit: 500 * MiB };
+  /** Runs files of the given prepared sizes through one run with default deps, then final-flushes; returns each message's file sizes. */
+  async function messagesFor(sizes: number[], sizeLimit = 500 * MiB) {
+    const bigLimit: Destination = { ...CHANNEL_DEST, sizeLimit };
     const { deps, storedCalls, setDestination } = makeDeps();
-    expect(deps.maxUploadBytes, 'deps leave maxUploadBytes unset').toBeUndefined();
+    expect(deps.maxUploadBytes, 'deps leave maxUploadBytes unset, so the WEB_FLUSH_BYTES default applies').toBeUndefined();
+    expect(deps.maxFilesPerMessage, 'deps leave maxFilesPerMessage unset, so the 10-file default applies').toBeUndefined();
     setDestination(bigLimit);
 
-    // Each prepared file is 51 MiB, so two staged files (102 MiB) cross 100 MiB but stay well under 250 MiB.
     let seq = 0;
-    vi.mocked(prepareMedia).mockImplementation(async () => fakePrepared(51 * MiB, `big-${++seq}`));
-
-    const { runId } = await startBatchRun(session, deps, {
-      galleryIds: [],
-      caption: '',
-      storagePlaceKey: placeKey(bigLimit.place),
+    vi.mocked(prepareMedia).mockImplementation(async () => {
+      const size = sizes[seq]!;
+      seq += 1;
+      return fakePrepared(size, `file-${seq}`);
     });
 
-    const first = await processBatchFile(session, deps, { runId, filename: 'big-1.mov', stream: toStream(Buffer.from('one')) });
-    expect(first.status, 'first 51 MiB file is staged').toBe('staged');
-    expect(storedCalls, 'nothing stored after the first 51 MiB file').toHaveLength(0);
-
-    const second = await processBatchFile(session, deps, { runId, filename: 'big-2.mov', stream: toStream(Buffer.from('two')) });
-    expect(second.status, 'second 51 MiB file is staged after flushing the first').toBe('staged');
-    if (second.status !== 'rejected') {
-      expect(second.flushedBatches, 'staging past 100 MiB flushes the earlier staged file first').toHaveLength(1);
+    const { runId } = await startBatchRun(session, deps, { galleryIds: [], caption: '', storagePlaceKey: placeKey(bigLimit.place) });
+    const results = [];
+    for (let i = 0; i < sizes.length; i++) {
+      results.push(await processBatchFile(session, deps, { runId, filename: `f${i + 1}.mov`, stream: toStream(Buffer.from(`body-${i}`)) }));
     }
-    expect(storedCalls, 'storeBatch ran once, before the 100 MiB threshold was crossed').toHaveLength(1);
-    expect(storedCalls[0]!.ready.map((r) => r.source.name), 'pre-flushed batch holds only the first file').toEqual(['big-1.mov']);
-
     await flushBatchRun(session, deps, runId);
+    return {
+      results,
+      messages: storedCalls.map((call) => call.ready.map((r) => r.prepared.data.length)),
+      names: storedCalls.map((call) => call.ready.map((r) => r.source.name)),
+    };
+  }
+
+  it('exports WEB_FLUSH_BYTES as 25 MiB', () => {
+    expect(WEB_FLUSH_BYTES, 'the default per-message byte threshold for web flushes is 25 MiB').toBe(25 * MiB);
+  });
+
+  it('with default deps, sends 10 small files as one message', async () => {
+    const { results, messages } = await messagesFor(Array.from({ length: 10 }, () => 100 * 1024));
+    expect(results.map((r) => r.status), 'ten 100 KiB files: nine staged, the tenth fills the message and is stored').toEqual([
+      ...Array.from({ length: 9 }, () => 'staged'),
+      'stored',
+    ]);
+    expect(messages.map((m) => m.length), 'ten 100 KiB files make exactly one 10-file message').toEqual([10]);
+  });
+
+  it('with default deps, splits files totalling more than 25 MiB into messages of at most 25 MiB', { timeout: 30_000 }, async () => {
+    const { messages } = await messagesFor(Array.from({ length: 6 }, () => 10 * MiB));
+    expect(messages.map((m) => m.length), 'six 10 MiB files (60 MiB) make three 2-file messages of 20 MiB').toEqual([2, 2, 2]);
+    for (const [i, m] of messages.entries()) {
+      const total = m.reduce((a, b) => a + b, 0);
+      expect(total, `message ${i + 1} holds ${total} bytes, at most 25 MiB`).toBeLessThanOrEqual(25 * MiB);
+    }
+  });
+
+  it('with default deps, sends a single file over 25 MiB (but under sizeLimit) alone in its message', { timeout: 30_000 }, async () => {
+    const { results, messages, names } = await messagesFor([30 * MiB, 1 * MiB, 30 * MiB, 1 * MiB]);
+    expect(results[0]!.status, 'a 30 MiB first file reaches the 25 MiB threshold on its own and is stored at once').toBe('stored');
+    expect(messages, '30, 1, 30 and 1 MiB files go out as four messages, each 30 MiB file alone').toEqual([
+      [30 * MiB],
+      [1 * MiB],
+      [30 * MiB],
+      [1 * MiB],
+    ]);
+    expect(names, 'messages keep upload order').toEqual([['f1.mov'], ['f2.mov'], ['f3.mov'], ['f4.mov']]);
   });
 
   it('rejects the pending file when a byte-limit pre-flush reports a lower sizeLimit it exceeds, still storing the pre-flushed batch', async () => {
