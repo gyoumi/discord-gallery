@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { describeError } from '../ops/log.js';
 import { detectFormat, extractMetadata, stripMetadata, type PhotoMetadata } from './strip.js';
 import { leftoverMetadata } from './verify.js';
 import { CutOff, detectVideo, NoVideoStream, stripVideo, UnsupportedCodec, VIDEO_TYPES } from './video.js';
@@ -69,7 +70,8 @@ export async function prepareImage(original: Buffer, { maxBytes = Infinity, onSt
   const leftovers = await leftoverMetadata(data);
   report('verify');
   if (leftovers.length) {
-    console.warn('Stripped file still has metadata:', leftovers.join(', '));
+    // A count only: findings can quote text from the file (XMP namespaces).
+    console.warn('Stripped file still has metadata:', leftovers.length, 'findings');
     throw new Rejected("still had private metadata after cleaning, so it wasn't uploaded");
   }
   const sha256 = createHash('sha256').update(data).digest('hex');
@@ -100,13 +102,14 @@ export async function prepareMedia(original: Buffer, { maxBytes = Infinity, onSt
     if (err instanceof NoVideoStream) throw new Rejected('has no video in it');
     if (err instanceof CutOff) throw new Rejected("seems to be cut off partway, so it wasn't uploaded");
     if (err instanceof UnsupportedCodec) throw new Rejected(`uses ${err.message}, which the bot can't clean safely`);
-    console.warn('Video cleaning failed:', err instanceof Error ? err.message.split('\n')[0] : err);
+    // Not the message: ffmpeg's output can quote the file's own metadata.
+    console.warn('Video cleaning failed:', describeError(err));
     throw new Rejected("couldn't be read safely, so it wasn't uploaded");
   }
   // stripVideo verifies too, so there's no separate verify step.
   reporter(onStep)('strip');
   if (stripped.leftovers.length) {
-    console.warn('Stripped video still has metadata:', stripped.leftovers.join(', '));
+    console.warn('Stripped video still has metadata:', stripped.leftovers.length, 'findings');
     throw new Rejected("still had private metadata after cleaning, so it wasn't uploaded");
   }
   return {

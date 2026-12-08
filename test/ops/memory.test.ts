@@ -12,6 +12,7 @@ import {
   readMemAvailable,
   readRssBreakdown,
   topProcesses,
+  rssSteps,
 } from '../../src/ops/memory.js';
 
 const MiB = 1024 * 1024;
@@ -341,5 +342,40 @@ describe('memorySnapshot', () => {
       expect(snapshot.rssAnonMb, 'without /proc/self/status (e.g. macOS), the default breakdown reader gives rssAnonMb null').toBeNull();
       expect(snapshot.rssFileMb, 'without /proc/self/status (e.g. macOS), the default breakdown reader gives rssFileMb null').toBeNull();
     }
+  });
+});
+
+describe('rssSteps', () => {
+  const MiB = 1024 * 1024;
+  const readings = (...values: (number | null | Error)[]) => {
+    let i = 0;
+    return () => {
+      const v = values[i++];
+      if (v instanceof Error) throw v;
+      return v ?? null;
+    };
+  };
+
+  it('records the RSS change in MiB since the previous mark, starting from the baseline taken at creation', () => {
+    const memory = rssSteps(readings(100 * MiB, 103 * MiB, 101.5 * MiB, 111.5 * MiB));
+    memory.mark('read');
+    memory.mark('strip');
+    memory.mark('verify');
+    expect(memory.steps, 'baseline 100, then 103 / 101.5 / 111.5 MiB gives read +3, strip -1.5, verify +10, in that order').toEqual({
+      read: 3,
+      strip: -1.5,
+      verify: 10,
+    });
+    expect(Object.keys(memory.steps), 'steps keep the order they were marked in').toEqual(['read', 'strip', 'verify']);
+  });
+
+  it('leaves out a step whose reading (or the one before it) failed, and never throws', () => {
+    const memory = rssSteps(readings(100 * MiB, new Error('no rss'), 105 * MiB, 106 * MiB));
+    expect(() => memory.mark('read'), 'mark must not throw when the RSS reader throws').not.toThrow();
+    memory.mark('strip');
+    memory.mark('verify');
+    expect(memory.steps, "a failed 'read' sample drops 'read' and 'strip' (no previous value) but 'verify' is measured from 'strip'").toEqual({
+      verify: 1,
+    });
   });
 });

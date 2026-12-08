@@ -884,6 +884,8 @@ async function processRunFile(
 
   // Timed from inside the queue, so waiting behind other sessions' work doesn't count as preparing.
   let prepareStarted: number | null = null;
+  // Kept for the JPEG summary, which is taken after the last checkpoint so it isn't counted in any step.
+  let readOriginal: Buffer | null = null;
   const outcome = await deps.queue<StageOutcome>(async () => {
     if (session.closed || session.activeRun !== run) {
       throw new InvalidRunError('Batch upload run is not active.');
@@ -908,7 +910,7 @@ async function processRunFile(
     const original = await readFile(receivedPath);
     memory.mark('read');
     timing.rssStepsMb = memory.steps;
-    timing.jpeg = describeJpegStructure(original) ?? undefined;
+    readOriginal = original;
 
     let prepared: PreparedImage;
     try {
@@ -962,6 +964,7 @@ async function processRunFile(
     };
   }).finally(() => {
     if (prepareStarted !== null) timing.prepareMs = roundMs(prepareStarted);
+    if (readOriginal) timing.jpeg = describeJpegStructure(readOriginal) ?? undefined;
     return rm(receivedPath, { force: true }).catch(() => {});
   });
 

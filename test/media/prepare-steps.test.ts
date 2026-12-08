@@ -147,3 +147,17 @@ describe('prepareImage / prepareMedia onStep', () => {
     );
   });
 });
+
+describe('prepare warnings stay private', () => {
+  it('reports only how many leftover findings there were, never their text', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await prepareImage(EMPTY_HEIC).catch(() => {});
+      const printed = warn.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+      expect(printed, `the leftovers warning names a count, not the findings; got: ${printed}`).toContain('1 findings');
+      expect(printed, `the leftovers warning must not quote a finding; got: ${printed}`).not.toContain('HEIF file with no image');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

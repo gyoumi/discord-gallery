@@ -26,7 +26,7 @@ import { download, downloadToFile } from '../media/download.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
 import { batches, estimateParts, MAX_SPLIT_BYTES, splitVideo } from '../media/split.js';
 import { describeJpegStructure } from '../media/strip.js';
-import { logEvent, logExt } from '../ops/log.js';
+import { describeError, logEvent, logExt } from '../ops/log.js';
 import { mb, memorySnapshot, rssSteps } from '../ops/memory.js';
 import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { storageMessageGone } from './integrity.js';
@@ -114,20 +114,26 @@ async function prepareLogged(source: Source, original: Buffer, maxBytes: number)
     outcome = 'ok';
     return prepared;
   } finally {
-    const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
-    logEvent('upload.prepare', {
-      ext: logExt(source.name),
-      bytes: mb(original.length),
-      outcome,
-      prepareMs: Math.round(performance.now() - started),
-      rssMb,
-      availMb,
-      heapTotalMb,
-      rssAnonMb,
-      rssFileMb,
-      rssStepsMb: memory.steps,
-      jpeg: describeJpegStructure(original) ?? undefined,
-    });
+    const prepareMs = Math.round(performance.now() - started);
+    // Diagnostics only: a failure here must never replace the result or the original error.
+    try {
+      const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
+      logEvent('upload.prepare', {
+        ext: logExt(source.name),
+        bytes: mb(original.length),
+        outcome,
+        prepareMs,
+        rssMb,
+        availMb,
+        heapTotalMb,
+        rssAnonMb,
+        rssFileMb,
+        rssStepsMb: memory.steps,
+        jpeg: describeJpegStructure(original) ?? undefined,
+      });
+    } catch {
+      // Ignored.
+    }
   }
 }
 
@@ -172,7 +178,8 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
         ready.push({ id: newImageId(), source, prepared });
       }
     } catch (error) {
-      if (!(error instanceof Rejected)) console.error('Preparing upload failed', source.name, error);
+      // Never the filename or raw error: both can carry the file's name or metadata.
+      if (!(error instanceof Rejected)) console.error('Preparing upload failed', logExt(source.name), describeError(error));
       rejected.push({ filename: source.name, reason: error instanceof Rejected ? error.message : "couldn't be processed" });
     }
   }

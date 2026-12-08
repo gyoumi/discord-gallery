@@ -119,18 +119,38 @@ export function memorySnapshot(
   };
 }
 
+/** Current RSS in bytes, or null if it can't be read. */
+function currentRss(): number | null {
+  try {
+    return process.memoryUsage().rss;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Tracks the RSS change across named steps of one piece of work, to show which step holds on to memory.
- * `steps` maps each step marked so far to the change in MiB since the previous one (or since creation).
+ * `steps` maps each step marked so far to the change in MiB since the previous one (or since creation). Best-effort:
+ * a step whose RSS can't be read is left out, and `mark` never throws.
  */
-export function rssSteps(): { steps: Record<string, number>; mark: (step: string) => void } {
+export function rssSteps(readRss: () => number | null = currentRss): {
+  steps: Record<string, number>;
+  mark: (step: string) => void;
+} {
   const steps: Record<string, number> = {};
-  let last = process.memoryUsage().rss;
+  const read = () => {
+    try {
+      return readRss();
+    } catch {
+      return null;
+    }
+  };
+  let last = read();
   return {
     steps,
     mark(step) {
-      const rss = process.memoryUsage().rss;
-      steps[step] = mb(rss - last);
+      const rss = read();
+      if (rss !== null && last !== null) steps[step] = mb(rss - last);
       last = rss;
     },
   };
