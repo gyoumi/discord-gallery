@@ -163,6 +163,8 @@ export function describeJpegStructure(buf: Buffer): JpegStructure | null {
   try {
     if (detectFormat(buf) !== 'jpeg') return null;
     const { parts, end } = walkJpeg(buf, 0);
+    // A file cut off before its EOI has no real end, so its trailer size would be meaningless.
+    if (end < 4 || buf[end - 2] !== 0xff || buf[end - 1] !== EOI) return null;
     const sos = parts.findIndex((p) => p.marker === SOS);
     const header = sos === -1 ? parts : parts.slice(0, sos);
     const startsWith = (p: JpegPart, prefix: string) => p.payload!.toString('latin1', 0, prefix.length) === prefix;

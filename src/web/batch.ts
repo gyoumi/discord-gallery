@@ -965,6 +965,8 @@ async function processRunFile(
   }).finally(() => {
     if (prepareStarted !== null) timing.prepareMs = roundMs(prepareStarted);
     if (readOriginal) timing.jpeg = describeJpegStructure(readOriginal) ?? undefined;
+    // Released before the async cleanup below, so the next upload doesn't overlap with this file's buffer.
+    readOriginal = null;
     return rm(receivedPath, { force: true }).catch(() => {});
   });
 

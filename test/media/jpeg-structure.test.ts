@@ -113,6 +113,11 @@ describe('describeJpegStructure', () => {
     });
   });
 
+  it('returns null for a JPEG that ends without its EOI marker, instead of reporting a 0 KiB trailer', () => {
+    const noEoi = base.subarray(0, base.length - 2);
+    expect(describeJpegStructure(noEoi), 'the sharp-made JPEG with its final FF D9 removed has no primary EOI, so no summary').toBeNull();
+  });
+
   it('counts the secondary images listed in an MPF index (entries after the first), and counts the MPF segment as APP2', () => {
     const entries = [
       { attr: 0x20030000, size: 1000, offset: 0 },
