@@ -1,5 +1,5 @@
 import exifr from 'exifr';
-import sharp from 'sharp';
+import sharp from './sharp.js';
 import { crc32 } from 'node:zlib';
 import { heifExifTiff, heifHasGainMap, isHeifImage, stripHeif } from './heif.js';
 import { sanitizeXmp } from './xmp.js';
