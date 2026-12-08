@@ -163,8 +163,10 @@ export function describeJpegStructure(buf: Buffer): JpegStructure | null {
   try {
     if (detectFormat(buf) !== 'jpeg') return null;
     const { parts, end } = walkJpeg(buf, 0);
-    // A file cut off before its EOI has no real end, so its trailer size would be meaningless.
-    if (end < 4 || buf[end - 2] !== 0xff || buf[end - 1] !== EOI) return null;
+    // A file cut off before its EOI has no real end, so its trailer size would be meaningless. The walker records a
+    // reached EOI as a bare two-byte part; a segment whose payload happens to end in FF D9 has a marker instead.
+    const last = parts.at(-1);
+    if (!last || last.marker !== undefined || last.raw.length !== 2 || last.raw[1] !== EOI) return null;
     const sos = parts.findIndex((p) => p.marker === SOS);
     const header = sos === -1 ? parts : parts.slice(0, sos);
     const startsWith = (p: JpegPart, prefix: string) => p.payload!.toString('latin1', 0, prefix.length) === prefix;

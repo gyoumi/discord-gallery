@@ -118,6 +118,12 @@ describe('describeJpegStructure', () => {
     expect(describeJpegStructure(noEoi), 'the sharp-made JPEG with its final FF D9 removed has no primary EOI, so no summary').toBeNull();
   });
 
+  it('returns null for a cut-off JPEG whose last segment payload happens to end in FF D9', () => {
+    const appEndingInEoiBytes = jpegSegment(0xe1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.alloc(16), Buffer.from([0xff, 0xd9])]));
+    const cutOff = Buffer.concat([Buffer.from([0xff, 0xd8]), appEndingInEoiBytes]);
+    expect(describeJpegStructure(cutOff), 'SOI + one APP1 whose payload ends FF D9, and nothing else, has no primary EOI').toBeNull();
+  });
+
   it('counts the secondary images listed in an MPF index (entries after the first), and counts the MPF segment as APP2', () => {
     const entries = [
       { attr: 0x20030000, size: 1000, offset: 0 },
