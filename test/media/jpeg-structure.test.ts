@@ -124,6 +124,12 @@ describe('describeJpegStructure', () => {
     expect(describeJpegStructure(cutOff), 'SOI + one APP1 whose payload ends FF D9, and nothing else, has no primary EOI').toBeNull();
   });
 
+  it('returns null for a cut-off JPEG whose final scan data is exactly 12 D9 (no FF D9 marker)', () => {
+    const sos = jpegSegment(0xda, Buffer.from([1, 1, 0, 0, 0x3f, 0]));
+    const cutOff = Buffer.concat([Buffer.from([0xff, 0xd8]), sos, Buffer.from([0x12, 0xd9])]);
+    expect(describeJpegStructure(cutOff), 'SOI + SOS + scan bytes 12 D9, then end of file, has no primary EOI').toBeNull();
+  });
+
   it('counts the secondary images listed in an MPF index (entries after the first), and counts the MPF segment as APP2', () => {
     const entries = [
       { attr: 0x20030000, size: 1000, offset: 0 },
