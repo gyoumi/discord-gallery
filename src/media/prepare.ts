@@ -12,6 +12,22 @@ export type PreparedImage = {
   meta: PhotoMetadata;
 };
 
+/** Preparation steps reported to `onStep` as each one finishes, so callers can log memory per step. */
+export type PrepareStep = 'strip' | 'verify' | 'extract';
+
+export type PrepareOptions = { maxBytes?: number; onStep?: (step: PrepareStep) => void };
+
+/** Calls `onStep`, ignoring anything it throws: logging must never change what preparing returns. */
+function reporter(onStep: PrepareOptions['onStep']): (step: PrepareStep) => void {
+  return (step) => {
+    try {
+      onStep?.(step);
+    } catch {
+      // Ignored.
+    }
+  };
+}
+
 /** A file we won't post. The message is shown to the uploader. */
 export class Rejected extends Error {}
 
@@ -39,7 +55,8 @@ function heifType(buf: Buffer) {
  * Throws `Rejected` rather than ever returning a file that still holds identifying metadata.
  * `maxBytes` is the storage limit; see `stripMetadata`.
  */
-export async function prepareImage(original: Buffer, { maxBytes = Infinity } = {}): Promise<PreparedImage> {
+export async function prepareImage(original: Buffer, { maxBytes = Infinity, onStep }: PrepareOptions = {}): Promise<PreparedImage> {
+  const report = reporter(onStep);
   const format = detectFormat(original);
   if (format === 'unknown') throw new Rejected(UNSUPPORTED_IMAGE);
   let data: Buffer;
@@ -48,24 +65,29 @@ export async function prepareImage(original: Buffer, { maxBytes = Infinity } = {
   } catch {
     throw new Rejected("couldn't be read safely, so it wasn't uploaded");
   }
+  report('strip');
   const leftovers = await leftoverMetadata(data);
+  report('verify');
   if (leftovers.length) {
     console.warn('Stripped file still has metadata:', leftovers.join(', '));
     throw new Rejected("still had private metadata after cleaning, so it wasn't uploaded");
   }
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const meta = await extractMetadata(original);
+  report('extract');
   return {
     data,
     ...(format === 'heif' ? heifType(original) : SIMPLE_TYPES[format]),
-    sha256: createHash('sha256').update(data).digest('hex'),
-    meta: await extractMetadata(original),
+    sha256,
+    meta,
   };
 }
 
 /** Like `prepareImage`, for videos too. Videos are rewritten without metadata but never re-encoded. */
-export async function prepareMedia(original: Buffer, { maxBytes = Infinity } = {}): Promise<PreparedImage> {
+export async function prepareMedia(original: Buffer, { maxBytes = Infinity, onStep }: PrepareOptions = {}): Promise<PreparedImage> {
   const video = detectFormat(original) === 'unknown' ? detectVideo(original) : null;
   if (!video) {
-    return prepareImage(original, { maxBytes }).catch((err) => {
+    return prepareImage(original, { maxBytes, onStep }).catch((err) => {
       throw err instanceof Rejected && err.message === UNSUPPORTED_IMAGE
         ? new Rejected('not a supported photo or video type (JPEG, PNG, WebP, GIF, HEIC, AVIF, MP4, MOV or WebM)')
         : err;
@@ -81,6 +103,8 @@ export async function prepareMedia(original: Buffer, { maxBytes = Infinity } = {
     console.warn('Video cleaning failed:', err instanceof Error ? err.message.split('\n')[0] : err);
     throw new Rejected("couldn't be read safely, so it wasn't uploaded");
   }
+  // stripVideo verifies too, so there's no separate verify step.
+  reporter(onStep)('strip');
   if (stripped.leftovers.length) {
     console.warn('Stripped video still has metadata:', stripped.leftovers.join(', '));
     throw new Rejected("still had private metadata after cleaning, so it wasn't uploaded");

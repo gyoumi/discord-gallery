@@ -77,6 +77,28 @@ describe('startMemoryTelemetry', () => {
     expect(readAvail, 'the sample reads available memory through the injected readAvail').toHaveBeenCalled();
   });
 
+  it('includes heapTotalMb and the anonymous/file-backed RSS split in mem and mem.low lines, after the original snapshot fields', () => {
+    stats = { sessions: 1, activeRuns: 1, stagedBytes: 0 };
+    avail = 50 * MiB;
+    start();
+    advanceTo(5_000);
+    for (const evt of ['mem', 'mem.low']) {
+      const line = log.named(evt)[0];
+      expect(line, `a ${evt} line is logged by 5 s (avail 50 MiB)`).toBeDefined();
+      expect(typeof line!.heapTotalMb, `the ${evt} line has a numeric heapTotalMb (got ${String(line!.heapTotalMb)})`).toBe('number');
+      for (const key of ['rssAnonMb', 'rssFileMb']) {
+        expect(key in line!, `the ${evt} line has a ${key} key (null where /proc/self/status can't be read)`).toBe(true);
+        expect(line![key] === null || typeof line![key] === 'number', `the ${evt} line's ${key} is a number or null (got ${String(line![key])})`).toBe(true);
+      }
+      expect(line!.availMb, `the ${evt} line still reports availMb 50 from the injected readAvail`).toBe(50);
+      const keys = Object.keys(line!);
+      expect(
+        keys.slice(0, 9),
+        `the ${evt} line starts with evt, the five original snapshot fields, then heapTotalMb, rssAnonMb, rssFileMb`,
+      ).toEqual(['evt', 'rssMb', 'heapUsedMb', 'externalMb', 'arrayBuffersMb', 'availMb', 'heapTotalMb', 'rssAnonMb', 'rssFileMb']);
+    }
+  });
+
   it('logs the first sample even when idle with no sessions', () => {
     start();
     advanceTo(5_000);

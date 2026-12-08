@@ -1,3 +1,5 @@
+import { extname } from 'node:path';
+
 function serializeError(err: Error): Record<string, unknown> {
   const code = (err as { code?: unknown }).code;
   return { name: err.name, message: err.message, stack: err.stack, ...(code !== undefined ? { code } : {}) };
@@ -40,4 +42,12 @@ export function describeError(err: unknown): string {
   } catch {
     return 'Error';
   }
+}
+
+const LOGGED_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif', 'mp4', 'mov', 'm4v', 'webm']);
+
+/** A known extension, 'other', or '' for none: the filename itself never goes in a log. */
+export function logExt(filename: string): string {
+  const ext = extname(filename).slice(1).toLowerCase();
+  return !ext ? '' : LOGGED_EXTS.has(ext) ? ext : 'other';
 }

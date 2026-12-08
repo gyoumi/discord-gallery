@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,9 @@ import {
   memorySnapshot,
   parseMemAvailable,
   parseProcStatus,
+  parseRssBreakdown,
   readMemAvailable,
+  readRssBreakdown,
   topProcesses,
 } from '../../src/ops/memory.js';
 
@@ -122,6 +125,46 @@ describe('parseProcStatus', () => {
   });
 });
 
+/** NODE_STATUS with one line replaced (or removed when `replacement` is null). */
+function withLine(prefix: string, replacement: string | null): string {
+  return NODE_STATUS.split('\n')
+    .flatMap((l) => (l.startsWith(prefix) ? (replacement === null ? [] : [replacement]) : [l]))
+    .join('\n');
+}
+
+describe('parseRssBreakdown', () => {
+  it('reads RssAnon and RssFile (kB) from a realistic /proc/self/status, in bytes', () => {
+    expect(
+      parseRssBreakdown(NODE_STATUS),
+      'status with "RssAnon: 398000 kB" and "RssFile: 14345 kB" gives rssAnonBytes 398000 * 1024 and rssFileBytes 14345 * 1024',
+    ).toEqual({ rssAnonBytes: 398000 * 1024, rssFileBytes: 14345 * 1024 });
+  });
+
+  it('ignores the other Rss lines a real kernel writes (RssShmem) and their position', () => {
+    const status = `${withLine('RssFile:', 'RssFile:\t     512 kB\nRssShmem:\t    9999 kB')}`;
+    expect(parseRssBreakdown(status), 'status with RssAnon 398000 kB, RssFile 512 kB and an extra RssShmem 9999 kB line gives only anon and file').toEqual({
+      rssAnonBytes: 398000 * 1024,
+      rssFileBytes: 512 * 1024,
+    });
+  });
+
+  it('returns null unless both lines are present', () => {
+    expect(parseRssBreakdown(withLine('RssAnon:', null)), 'status without a RssAnon line (RssFile present) gives null').toBeNull();
+    expect(parseRssBreakdown(withLine('RssFile:', null)), 'status without a RssFile line (RssAnon present) gives null').toBeNull();
+    expect(parseRssBreakdown(KTHREAD_STATUS), 'a kernel thread status with neither line gives null').toBeNull();
+    expect(parseRssBreakdown(''), 'an empty string gives null').toBeNull();
+    expect(parseRssBreakdown('not a status file at all'), 'garbage text gives null').toBeNull();
+  });
+
+  it('returns null when either value is malformed', () => {
+    expect(parseRssBreakdown(withLine('RssAnon:', 'RssAnon:\t lots kB')), '"RssAnon: lots kB" (not a number) gives null').toBeNull();
+    expect(parseRssBreakdown(withLine('RssFile:', 'RssFile:')), '"RssFile:" with no value gives null').toBeNull();
+    expect(parseRssBreakdown(withLine('RssAnon:', 'RssAnon:\t  398000 MB')), '"RssAnon: 398000 MB" (unit is not kB) gives null').toBeNull();
+    expect(parseRssBreakdown(withLine('RssFile:', 'RssFile:\t  -14345 kB')), '"RssFile: -14345 kB" (not plain digits) gives null').toBeNull();
+    expect(parseRssBreakdown(withLine('RssAnon:', 'RssAnon:\t  398000 kB trailing')), '"RssAnon: 398000 kB trailing" (text after kB) gives null').toBeNull();
+  });
+});
+
 describe('readers against the filesystem', () => {
   let dir = '';
 
@@ -138,6 +181,20 @@ describe('readers against the filesystem', () => {
     const path = join(dir, 'meminfo');
     await writeFile(path, MEMINFO);
     expect(readMemAvailable(path), 'readMemAvailable on a meminfo file with MemAvailable 9216 kB returns 9216 * 1024').toBe(9216 * 1024);
+  });
+
+  it('readRssBreakdown returns null for a missing path and the parsed value for a real file', async () => {
+    expect(readRssBreakdown(join(dir, 'no-such-status')), 'readRssBreakdown on a missing path returns null instead of throwing').toBeNull();
+    const path = join(dir, 'status');
+    await writeFile(path, NODE_STATUS);
+    expect(readRssBreakdown(path), 'readRssBreakdown on a status file with RssAnon 398000 kB and RssFile 14345 kB returns both in bytes').toEqual({
+      rssAnonBytes: 398000 * 1024,
+      rssFileBytes: 14345 * 1024,
+    });
+    const noLines = join(dir, 'kthread-status');
+    await writeFile(noLines, KTHREAD_STATUS);
+    expect(readRssBreakdown(noLines), 'readRssBreakdown on a status file without RssAnon/RssFile returns null').toBeNull();
+    expect(readRssBreakdown(dir), 'readRssBreakdown on a directory (read error) returns null instead of throwing').toBeNull();
   });
 
   /** Builds a fake /proc: numeric pid dirs with status files, plus entries topProcesses must skip. */
@@ -219,20 +276,70 @@ describe('memorySnapshot', () => {
   it('reports process.memoryUsage() in MiB plus availMb from the injected reader', () => {
     fakeMemoryUsage();
     const reader = vi.fn(() => 327 * MiB);
-    expect(memorySnapshot(reader), 'with rss 210 MiB, heapUsed 61.5, external 12.25, arrayBuffers 7 and 327 MiB available').toEqual({
+    expect(
+      memorySnapshot(reader, () => null),
+      'with rss 210 MiB, heapUsed 61.5, external 12.25, arrayBuffers 7, heapTotal 80, 327 MiB available and no RSS breakdown',
+    ).toEqual({
       rssMb: 210,
       heapUsedMb: 61.5,
       externalMb: 12.3,
       arrayBuffersMb: 7,
       availMb: 327,
+      heapTotalMb: 80,
+      rssAnonMb: null,
+      rssFileMb: null,
     });
     expect(reader, 'memorySnapshot calls the injected reader').toHaveBeenCalled();
   });
 
   it('reports availMb null when the reader returns null', () => {
     fakeMemoryUsage();
-    const snapshot = memorySnapshot(() => null);
+    const snapshot = memorySnapshot(() => null, () => null);
     expect(snapshot.availMb, 'a reader returning null (no /proc/meminfo) gives availMb null').toBeNull();
     expect(snapshot.rssMb, 'rssMb is still reported when avail is unknown').toBe(210);
+  });
+
+  it('reports heapTotalMb and the anonymous/file-backed RSS split from the injected breakdown reader, in MiB', () => {
+    fakeMemoryUsage();
+    const breakdown = vi.fn(() => ({ rssAnonBytes: 198.25 * MiB, rssFileBytes: 11.75 * MiB }));
+    const snapshot = memorySnapshot(() => 327 * MiB, breakdown);
+    expect(breakdown, 'memorySnapshot calls the injected second (breakdown) reader').toHaveBeenCalled();
+    expect(
+      snapshot,
+      'heapTotal 80 MiB gives heapTotalMb 80; a breakdown of 198.25 MiB anon / 11.75 MiB file gives rssAnonMb 198.3 and rssFileMb 11.8 (mb() rounding); the first five fields are unchanged',
+    ).toEqual({
+      rssMb: 210,
+      heapUsedMb: 61.5,
+      externalMb: 12.3,
+      arrayBuffersMb: 7,
+      availMb: 327,
+      heapTotalMb: 80,
+      rssAnonMb: 198.3,
+      rssFileMb: 11.8,
+    });
+    expect(
+      Object.keys(snapshot),
+      'memorySnapshot keeps the first five fields in their order and appends heapTotalMb, rssAnonMb, rssFileMb in that order',
+    ).toEqual(['rssMb', 'heapUsedMb', 'externalMb', 'arrayBuffersMb', 'availMb', 'heapTotalMb', 'rssAnonMb', 'rssFileMb']);
+  });
+
+  it('reports rssAnonMb and rssFileMb null (keys still present) when the breakdown reader returns null', () => {
+    fakeMemoryUsage();
+    const snapshot = memorySnapshot(() => 327 * MiB, () => null);
+    expect(snapshot.heapTotalMb, 'heapTotalMb (80 MiB) is reported even without a breakdown').toBe(80);
+    expect('rssAnonMb' in snapshot && snapshot.rssAnonMb === null, `a breakdown reader returning null gives rssAnonMb null (got ${String(snapshot.rssAnonMb)})`).toBe(true);
+    expect('rssFileMb' in snapshot && snapshot.rssFileMb === null, `a breakdown reader returning null gives rssFileMb null (got ${String(snapshot.rssFileMb)})`).toBe(true);
+  });
+
+  it('defaults the breakdown to this process\'s /proc/self/status: numbers on Linux, null where it does not exist', () => {
+    const snapshot = memorySnapshot(() => null);
+    expect(typeof snapshot.heapTotalMb, 'memorySnapshot() reports heapTotalMb as a number from the real process.memoryUsage()').toBe('number');
+    if (existsSync('/proc/self/status')) {
+      expect(typeof snapshot.rssAnonMb, 'on Linux, the default breakdown reader gives a numeric rssAnonMb').toBe('number');
+      expect(typeof snapshot.rssFileMb, 'on Linux, the default breakdown reader gives a numeric rssFileMb').toBe('number');
+    } else {
+      expect(snapshot.rssAnonMb, 'without /proc/self/status (e.g. macOS), the default breakdown reader gives rssAnonMb null').toBeNull();
+      expect(snapshot.rssFileMb, 'without /proc/self/status (e.g. macOS), the default breakdown reader gives rssFileMb null').toBeNull();
+    }
   });
 });

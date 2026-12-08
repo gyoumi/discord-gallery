@@ -25,6 +25,9 @@ import { db } from '../db/client.js';
 import { download, downloadToFile } from '../media/download.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
 import { batches, estimateParts, MAX_SPLIT_BYTES, splitVideo } from '../media/split.js';
+import { describeJpegStructure } from '../media/strip.js';
+import { logEvent, logExt } from '../ops/log.js';
+import { mb, memorySnapshot, rssSteps } from '../ops/memory.js';
 import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { storageMessageGone } from './integrity.js';
 import { refreshPostsShowing } from './posts.js';
@@ -101,6 +104,33 @@ export type Source = { name: string; url: string; size?: number; contentType?: s
 /** `name` replaces the one made from the filename, for the parts of a split video. */
 export type Ready = { id: string; source: Source; prepared: PreparedImage; name?: string };
 
+/** `prepareMedia`, logging `upload.prepare` with the RSS change after each step. Sizes only: never the filename. */
+async function prepareLogged(source: Source, original: Buffer, maxBytes: number): Promise<PreparedImage> {
+  const memory = rssSteps();
+  const started = performance.now();
+  let outcome: 'ok' | 'rejected' = 'rejected';
+  try {
+    const prepared = await prepareMedia(original, { maxBytes, onStep: memory.mark });
+    outcome = 'ok';
+    return prepared;
+  } finally {
+    const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
+    logEvent('upload.prepare', {
+      ext: logExt(source.name),
+      bytes: mb(original.length),
+      outcome,
+      prepareMs: Math.round(performance.now() - started),
+      rssMb,
+      availMb,
+      heapTotalMb,
+      rssAnonMb,
+      rssFileMb,
+      rssStepsMb: memory.steps,
+      jpeg: describeJpegStructure(original) ?? undefined,
+    });
+  }
+}
+
 async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
   const ready: Ready[] = [];
   const rejected: UploadSummary['rejected'] = [];
@@ -126,7 +156,7 @@ async function prepareAll(files: Source[], { place, sizeLimit }: Destination) {
     }
     try {
       const original = await download(source.url, room, room < sizeLimit ? overTotal : `over the ${formatSize(sizeLimit)} limit for ${shortPlace(place)}`);
-      const prepared = await prepareMedia(original, { maxBytes: sizeLimit });
+      const prepared = await prepareLogged(source, original, sizeLimit);
       // Some phone pickers (Google Photos collections on Android) send one photo several times when several were picked.
       const first = ready.findIndex((r) => r.prepared.sha256 === prepared.sha256);
       if (first >= 0) {
