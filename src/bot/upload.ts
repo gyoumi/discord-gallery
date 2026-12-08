@@ -3,7 +3,7 @@ import {
   type ChatInputCommandInteraction, type Client, type Message, type MessageComponentInteraction,
   type MessageContextMenuCommandInteraction, type ModalSubmitInteraction, type PartialMessage, type User,
 } from 'discord.js';
-import sharp from 'sharp';
+import sharp from '../media/sharp.js';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

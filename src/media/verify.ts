@@ -1,6 +1,6 @@
 import exifr from 'exifr';
 import { XMLParser } from 'fast-xml-parser';
-import sharp from 'sharp';
+import sharp from './sharp.js';
 import {
   heifFreeformRanges, heifHasImageData, heifItemBytes, isBlank, isOtherMetadataItem, readHeifItems, type HeifItem,
 } from './heif.js';
