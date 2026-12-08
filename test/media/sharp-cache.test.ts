@@ -70,7 +70,14 @@ describe("sharp's operation cache is off", () => {
 
   it('leftoverMetadata on distinct Ultra HDR gain-map JPEGs leaves nothing in the cache', async () => {
     const { leftoverMetadata } = await import('../../src/media/verify.js');
-    for (let round = 0; round < 2; round++) for (const jpeg of gainMapJpegs) await leftoverMetadata(jpeg);
+    for (let round = 0; round < 2; round++) {
+      for (const jpeg of gainMapJpegs) {
+        const findings = await leftoverMetadata(jpeg);
+        expect(findings, 'sharp must read each gain-map JPEG (otherwise an empty cache would prove nothing)').not.toContain(
+          'a file the image library could not read',
+        );
+      }
+    }
     const { current } = sharp.cache().items;
     expect(
       current,
