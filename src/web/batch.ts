@@ -3,7 +3,7 @@ import type { WriteStream } from 'node:fs';
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 import type { Destination, Ready } from '../bot/upload.js';
 import { placeKey, shortPlace } from '../bot/views/storage.js';
@@ -13,8 +13,9 @@ import { cleanCaption, cleanName } from '../core/names.js';
 import type { GalleryAccess } from '../core/permissions.js';
 import { newImageId } from '../core/uploads.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
-import { describeError, logEvent } from '../ops/log.js';
-import { mb, memorySnapshot } from '../ops/memory.js';
+import { describeJpegStructure, type JpegStructure } from '../media/strip.js';
+import { describeError, logEvent, logExt } from '../ops/log.js';
+import { mb, memorySnapshot, rssSteps } from '../ops/memory.js';
 import { TEMP_DIR_PREFIX, type BatchSession, type BatchTotals } from './sessions.js';
 
 /**
@@ -491,14 +492,6 @@ const shortId = (id: string) => id.slice(0, 8);
 
 const roundMs = (since: number) => Math.round(performance.now() - since);
 
-const LOGGED_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif', 'mp4', 'mov', 'm4v', 'webm']);
-
-/** A known extension, 'other', or '' for none: the filename itself never goes in a log. */
-function logExt(filename: string): string {
-  const ext = extname(filename).slice(1).toLowerCase();
-  return !ext ? '' : LOGGED_EXTS.has(ext) ? ext : 'other';
-}
-
 /** `final` marks the end-of-run flush, for the `batch.flush` log. */
 async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBatchRun, final: boolean): Promise<FlushedBatch> {
   return deps.queue(async () => {
@@ -743,8 +736,17 @@ function rememberFileOutcome(session: BatchSession, key: string, runId: string, 
   }
 }
 
-/** What one POST /file did, for the `batch.file` log; bytes is the received size (or Content-Length if refused early). */
-type FileTiming = { bytes: number; receiveMs: number; prepareMs: number };
+/**
+ * What one POST /file did, for the `batch.file` log; bytes is the received size (or Content-Length if refused early).
+ * `rssStepsMb` (RSS change per preparation step) and `jpeg` are set once the received file has been read.
+ */
+type FileTiming = {
+  bytes: number;
+  receiveMs: number;
+  prepareMs: number;
+  rssStepsMb?: Record<string, number>;
+  jpeg?: JpegStructure;
+};
 
 function logFile(
   session: BatchSession,
@@ -754,7 +756,7 @@ function logFile(
   outcome: FileResult['status'] | 'replayed',
   reason?: string,
 ): void {
-  const { rssMb, availMb } = memorySnapshot();
+  const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
   logEvent('batch.file', {
     session: shortId(session.id),
     run: shortId(runId),
@@ -765,6 +767,11 @@ function logFile(
     prepareMs: timing.prepareMs,
     rssMb,
     availMb,
+    heapTotalMb,
+    rssAnonMb,
+    rssFileMb,
+    rssStepsMb: timing.rssStepsMb,
+    jpeg: timing.jpeg,
     reason,
   });
 }
@@ -877,20 +884,37 @@ async function processRunFile(
 
   // Timed from inside the queue, so waiting behind other sessions' work doesn't count as preparing.
   let prepareStarted: number | null = null;
+  // Kept for the JPEG summary, which is taken after the last checkpoint so it isn't counted in any step.
+  let readOriginal: Buffer | null = null;
   const outcome = await deps.queue<StageOutcome>(async () => {
     if (session.closed || session.activeRun !== run) {
       throw new InvalidRunError('Batch upload run is not active.');
     }
     prepareStarted = performance.now();
     // Logged before preparing, so a crash mid-prepare still shows which step was running.
-    const { rssMb, availMb } = memorySnapshot();
-    logEvent('batch.file.start', { session: shortId(session.id), run: shortId(run.runId), ext: logExt(input.filename), bytes: mb(timing.bytes), rssMb, availMb });
+    const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
+    logEvent('batch.file.start', {
+      session: shortId(session.id),
+      run: shortId(run.runId),
+      ext: logExt(input.filename),
+      bytes: mb(timing.bytes),
+      rssMb,
+      availMb,
+      heapTotalMb,
+      rssAnonMb,
+      rssFileMb,
+    });
 
+    // RSS per step shows which one holds on to memory.
+    const memory = rssSteps();
     const original = await readFile(receivedPath);
+    memory.mark('read');
+    timing.rssStepsMb = memory.steps;
+    readOriginal = original;
 
     let prepared: PreparedImage;
     try {
-      prepared = await prepareMedia(original, { maxBytes: run.sizeLimit });
+      prepared = await prepareMedia(original, { maxBytes: run.sizeLimit, onStep: memory.mark });
     } catch (error) {
       // Not the raw error: ffmpeg's output can quote the file's own metadata.
       if (!(error instanceof Rejected)) console.error('Preparing batch upload failed', logExt(input.filename), describeError(error));
@@ -917,6 +941,7 @@ async function processRunFile(
     const id = newImageId();
     const tempPath = join(run.tempDir, `${id}.${prepared.ext}`);
     await writeFile(tempPath, prepared.data);
+    memory.mark('write');
 
     if (session.closed || session.activeRun !== run) {
       await rm(tempPath, { force: true }).catch(() => {});
@@ -939,6 +964,9 @@ async function processRunFile(
     };
   }).finally(() => {
     if (prepareStarted !== null) timing.prepareMs = roundMs(prepareStarted);
+    if (readOriginal) timing.jpeg = describeJpegStructure(readOriginal) ?? undefined;
+    // Released before the async cleanup below, so the next upload doesn't overlap with this file's buffer.
+    readOriginal = null;
     return rm(receivedPath, { force: true }).catch(() => {});
   });
 

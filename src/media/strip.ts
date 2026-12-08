@@ -152,6 +152,37 @@ export function readAppleHdr(buf: Buffer): Record<number, string> | null {
 
 export const jpegPrimaryLength = (buf: Buffer) => walkJpeg(buf, 0).end;
 
+/** Sizes (KiB) of a JPEG's metadata blocks, and how many secondary images it carries. Sizes only, for logs. */
+export type JpegStructure = { exifKb: number; xmpKb: number; app2Kb: number; mpfImages: number; trailerKb: number };
+
+const XMP_EXTENSION_HEADER = 'http://ns.adobe.com/xmp/extension/\0';
+const kib = (bytes: number) => Math.round((bytes / 1024) * 10) / 10;
+
+/** What a JPEG's primary image header holds, or null for other formats or a JPEG that can't be walked. Never throws. */
+export function describeJpegStructure(buf: Buffer): JpegStructure | null {
+  try {
+    if (detectFormat(buf) !== 'jpeg') return null;
+    const { parts, end } = walkJpeg(buf, 0);
+    // A file cut off before its EOI has no real end, so its trailer size would be meaningless. The walker records a
+    // reached EOI as a bare `FF D9` part; segments carry a marker, and scan data never starts with FF D9.
+    const last = parts.at(-1);
+    if (!last || last.marker !== undefined || last.raw.length !== 2 || last.raw[0] !== 0xff || last.raw[1] !== EOI) return null;
+    const sos = parts.findIndex((p) => p.marker === SOS);
+    const header = sos === -1 ? parts : parts.slice(0, sos);
+    const startsWith = (p: JpegPart, prefix: string) => p.payload!.toString('latin1', 0, prefix.length) === prefix;
+    const total = (match: (p: JpegPart) => boolean) => kib(header.reduce((sum, p) => sum + (match(p) ? p.raw.length : 0), 0));
+    return {
+      exifKb: total((p) => p.marker === 0xe1 && startsWith(p, 'Exif\0\0')),
+      xmpKb: total((p) => p.marker === 0xe1 && (startsWith(p, XMP_HEADER) || startsWith(p, XMP_EXTENSION_HEADER))),
+      app2Kb: total((p) => p.marker === 0xe2),
+      mpfImages: Math.max(0, (readMpf(header)?.entries.length ?? 0) - 1),
+      trailerKb: kib(buf.length - end),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- TIFF (EXIF) ----------
 
 const TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 };

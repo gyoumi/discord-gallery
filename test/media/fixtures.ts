@@ -225,7 +225,7 @@ export function appleMakerNote(): Buffer {
   return Buffer.concat([Buffer.from('Apple iOS\0\0\x01MM', 'latin1'), ifd, ...values]);
 }
 
-function mpfSegmentLE(entries: { attr: number; size: number; offset: number }[]): Buffer {
+export function mpfSegmentLE(entries: { attr: number; size: number; offset: number }[]): Buffer {
   const t = Buffer.alloc(50 + entries.length * 16);
   t.write('II*\0', 0, 'latin1');
   t.writeUInt32LE(8, 4);

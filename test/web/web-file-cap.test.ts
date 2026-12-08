@@ -230,8 +230,8 @@ describe('web upload page per-file cap (WEB_MAX_FILE_BYTES)', () => {
     });
     expect(
       vi.mocked(prepareMedia).mock.calls[0]?.[1],
-      `prepareMedia is called with the run's capped sizeLimit as maxBytes on a 100 MiB destination: expected { maxBytes: ${50 * MiB} }`,
-    ).toEqual({ maxBytes: 50 * MiB });
+      `prepareMedia is called with the run's capped sizeLimit as maxBytes on a 100 MiB destination: expected maxBytes ${50 * MiB}`,
+    ).toMatchObject({ maxBytes: 50 * MiB });
     expect(
       result,
       `a 64 KiB upload whose cleaned output is 51 MiB, on a 100 MiB destination, must be rejected with reason ${JSON.stringify(capReason(preparedSize))}; got ${show(result)}`,

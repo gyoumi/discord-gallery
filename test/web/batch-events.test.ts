@@ -37,11 +37,12 @@ function fakePrepared(tag: string): PreparedImage {
   };
 }
 
-const FILE_KEYS = ['session', 'run', 'ext', 'bytes', 'outcome', 'receiveMs', 'prepareMs', 'rssMb', 'availMb'];
+// heapTotalMb, rssAnonMb, rssFileMb: the memory split, on every batch.file; rssStepsMb only once preparation read the file.
+const FILE_KEYS = ['session', 'run', 'ext', 'bytes', 'outcome', 'receiveMs', 'prepareMs', 'rssMb', 'availMb', 'heapTotalMb', 'rssAnonMb', 'rssFileMb'];
 // `repeats`: how many staged files were already uploaded and reused instead of posted (0 when the flush failed).
 const FLUSH_KEYS = ['session', 'run', 'files', 'repeats', 'bytes', 'ms', 'ok', 'final', 'rssBeforeMb', 'rssAfterMb', 'availBeforeMb', 'availAfterMb'];
 
-const FILE_START_KEYS = ['session', 'run', 'ext', 'bytes', 'rssMb', 'availMb'];
+const FILE_START_KEYS = ['session', 'run', 'ext', 'bytes', 'rssMb', 'availMb', 'heapTotalMb', 'rssAnonMb', 'rssFileMb'];
 const FLUSH_START_KEYS = ['session', 'run', 'files', 'bytes', 'final', 'rssMb', 'availMb'];
 
 /** Checks the exact key set and the memory fields of a batch.file.start or batch.flush.start event. */
@@ -74,11 +75,27 @@ function stderrLines(spy: { mock: { calls: unknown[][] } }): string[] {
 const stepOrder = (all: LoggedEvent[]) =>
   all.map((e) => e.evt).filter((evt) => ['batch.file.start', 'batch.file', 'batch.flush.start', 'batch.flush'].includes(evt));
 
-/** Checks the exact key set and the types of the measured fields of a batch.file event. */
-function expectFileShape(e: LoggedEvent, label: string, withReason: boolean) {
-  expect(Object.keys(e).filter((k) => k !== 'evt').sort(), `${label}: batch.file has exactly the spec's fields${withReason ? ' plus reason' : ' and no reason'}`).toEqual(
-    [...FILE_KEYS, ...(withReason ? ['reason'] : [])].sort(),
-  );
+/**
+ * Checks the exact key set and the types of the measured fields of a batch.file event. `steps` is the expected
+ * rssStepsMb keys in order, or null when preparation never read the file (no rssStepsMb). The mocked prepareMedia here
+ * never calls onStep, so a prepared file has only the 'read' and 'write' checkpoints. No body here is a JPEG, so no `jpeg`.
+ */
+function expectFileShape(e: LoggedEvent, label: string, withReason: boolean, steps: string[] | null) {
+  expect(
+    Object.keys(e).filter((k) => k !== 'evt').sort(),
+    `${label}: batch.file has exactly the spec's fields${steps ? ' plus rssStepsMb' : ' (no rssStepsMb)'}${withReason ? ' plus reason' : ' and no reason'}, never jpeg`,
+  ).toEqual([...FILE_KEYS, ...(steps ? ['rssStepsMb'] : []), ...(withReason ? ['reason'] : [])].sort());
+  if (steps) {
+    const value = (e.rssStepsMb ?? {}) as Record<string, unknown>;
+    expect(Object.keys(value), `${label}: rssStepsMb lists the checkpoints reached, in order: ${steps.join(', ')}`).toEqual(steps);
+    for (const [step, v] of Object.entries(value)) {
+      expect(typeof v === 'number' && Number.isFinite(v), `${label}: rssStepsMb.${step} is a finite number (got ${String(v)})`).toBe(true);
+    }
+  }
+  expect(typeof e.heapTotalMb, `${label}: heapTotalMb is a number from memorySnapshot()`).toBe('number');
+  for (const key of ['rssAnonMb', 'rssFileMb']) {
+    expect(e[key] === null || typeof e[key] === 'number', `${label}: ${key} is a number or null (got ${String(e[key])})`).toBe(true);
+  }
   expect(Number.isInteger(e.receiveMs) && (e.receiveMs as number) >= 0, `${label}: receiveMs is a non-negative integer (got ${String(e.receiveMs)})`).toBe(true);
   expect(Number.isInteger(e.prepareMs) && (e.prepareMs as number) >= 0, `${label}: prepareMs is a non-negative integer (got ${String(e.prepareMs)})`).toBe(true);
   expect(typeof e.rssMb, `${label}: rssMb is a number from memorySnapshot()`).toBe('number');
@@ -335,7 +352,7 @@ describe('batch event logs', () => {
         bytes: expectedMb(700 * KiB),
         outcome: 'staged',
       });
-      expectFileShape(staged, 'staged file', false);
+      expectFileShape(staged, 'staged file', false, ['read', 'write']);
 
       expect(stored, 'stored file: ext jpeg, outcome stored').toMatchObject({
         session: session.id.slice(0, 8),
@@ -344,7 +361,7 @@ describe('batch event logs', () => {
         bytes: expectedMb(2 * KiB),
         outcome: 'stored',
       });
-      expectFileShape(stored, 'stored file', false);
+      expectFileShape(stored, 'stored file', false, ['read', 'write']);
 
       expect(rej, 'rejected file: ext png, bytes = received 1.5 MiB, outcome rejected with the reason shown to the user').toMatchObject({
         session: session.id.slice(0, 8),
@@ -355,7 +372,7 @@ describe('batch event logs', () => {
         reason: rejected.reason,
       });
       expect(rej.reason, 'the rejected file logs the prepareMedia rejection text').toBe(REJECT_REASON);
-      expectFileShape(rej, 'rejected file', true);
+      expectFileShape(rej, 'rejected file (prepareMedia threw after the read)', true, ['read']);
 
       expect(stepOrder(log.all()), 'each received file logs batch.file.start before its batch.file; the auto-flush (start, then result) runs inside the 2nd file').toEqual([
         'batch.file.start',
@@ -462,7 +479,7 @@ describe('batch event logs', () => {
         receiveMs: 0,
         prepareMs: 0,
       });
-      expectFileShape(events[0]!, 'early rejection', true);
+      expectFileShape(events[0]!, 'early rejection', true, null);
       expect(log.named('batch.file.start'), 'an early Content-Length rejection never starts preparation, so logs no batch.file.start').toEqual([]);
     });
 
@@ -482,7 +499,7 @@ describe('batch event logs', () => {
         receiveMs: 0,
         prepareMs: 0,
       });
-      expectFileShape(events[1]!, 'replayed file', false);
+      expectFileShape(events[1]!, 'replayed file', false, null);
       expect(log.named('batch.file.start'), 'only the first attempt logs batch.file.start; the replay does not').toHaveLength(1);
     });
 
