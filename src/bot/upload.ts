@@ -524,7 +524,7 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
         const missed = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !stored.includes(n));
         const content =
           `Stored ${partList(stored)} of ${total} of ${safe(request.source.name, 40)}; ` +
-          `${partList(missed)} weren't stored. ${why}`;
+          `${partList(missed)} ${missed.length === 1 ? "wasn't" : "weren't"} stored. ${why}`;
         // After the interaction's 15 minutes a follow-up fails, so say it in a DM instead.
         await interaction
           .followUp({ content, flags: MessageFlags.Ephemeral })

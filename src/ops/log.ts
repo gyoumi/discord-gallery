@@ -27,12 +27,11 @@ export function logEvent(evt: string, fields?: Record<string, unknown>): void {
 
 /**
  * An error's type, HTTP status and code, without its message: database errors quote query parameters (which can
- * include filenames), so messages stay out of batch logs. A Denied message is our own text and is kept.
+ * include filenames), so messages stay out of logs. That includes Denied: its user-facing text can name a file.
  */
 export function describeError(err: unknown): string {
   try {
     if (!(err instanceof Error)) return typeof err;
-    if (err.name === 'Denied') return `Denied: ${err.message}`;
     const { status, code } = err as { status?: unknown; code?: unknown };
     const parts = [String(err.name)];
     if (typeof status === 'number') parts.push(String(status));

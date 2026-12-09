@@ -186,10 +186,9 @@ describe('describeError', () => {
     ).toBe('Error');
   });
 
-  it("keeps the message only for Denied, as 'Denied: <message>'", () => {
-    expect(describeError(new Denied('Missing permissions')), "new Denied('Missing permissions') is 'Denied: Missing permissions'").toBe(
-      'Denied: Missing permissions',
-    );
+  it("logs only 'Denied' for a Denied error, never its user-facing text, which can name a file", () => {
+    const denied = new Denied('Lakeside Secret 2026.mp4 seems to be cut off partway.');
+    expect(describeError(denied), "a Denied whose message names a file is described as just 'Denied'").toBe('Denied');
   });
 
   it('gives typeof for a non-Error value', () => {
