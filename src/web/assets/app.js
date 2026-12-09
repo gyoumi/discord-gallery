@@ -291,10 +291,11 @@
     setItemState(item, { status: 'split', parts: item.state.parts.map((p) => (p.id === next.id ? next : p)) });
   }
 
-  function rejectPart(item, part, reason, runStats) {
+  // A staged part that won't be saved: 'rejected' when it was refused, 'failed' when its send failed.
+  function unsavedPart(item, part, status, reason, runStats) {
     switch (part.status) {
       case 'staged':
-        replacePart(item, { id: part.id, n: part.n, status: 'rejected', reason });
+        replacePart(item, { id: part.id, n: part.n, status, reason });
         runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason });
         return;
       case 'stored':
@@ -845,7 +846,7 @@
       if (!item) continue;
       const part = findPart(item, g.id);
       if (part) {
-        if (!isPartDone(part)) rejectPart(item, part, GONE_REASON, runStats);
+        unsavedPart(item, part, 'rejected', GONE_REASON, runStats);
       } else if (item.state.status !== 'skipped' && !isDone(item)) {
         skipItem(item, GONE_REASON, runStats);
       }
@@ -858,7 +859,8 @@
       const item = itemForServerId(id);
       const part = item ? findPart(item, id) : null;
       if (part) {
-        if (!isPartDone(part)) rejectPart(item, part, reason, runStats);
+        // In the failed send: the row shows it as failed ("Partly saved" if other parts were).
+        unsavedPart(item, part, 'failed', reason, runStats);
       } else if (item && item.state.status !== 'skipped' && !isDone(item)) {
         skipItem(item, reason, runStats);
       }

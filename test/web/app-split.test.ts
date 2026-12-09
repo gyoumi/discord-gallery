@@ -717,6 +717,55 @@ describe('app.js: oversized videos on the page', () => {
     }
   });
 
+  it("turns an earlier split's staged parts listed in a failed final flush's failedIds into failed parts: row 'Partly saved', not is-done", async () => {
+    const error = 'Could not save batch to Discord.';
+    const part = (n: number, status: string) => ({ id: `f${n}`, name: `clip (part ${n} of 4)`, size: 900_000, mime: 'video/mp4', status });
+    const page = await loadPage({
+      onFile: () => ({
+        data: {
+          status: 'split',
+          parts: [part(1, 'stored'), part(2, 'stored'), part(3, 'staged'), part(4, 'staged')],
+          flushedBatches: [
+            {
+              messageId: 'm1',
+              images: [
+                { id: 'f1', name: 'clip (part 1 of 4)', mime: 'video/mp4' },
+                { id: 'f2', name: 'clip (part 2 of 4)', mime: 'video/mp4' },
+              ],
+              ...emptyBatch,
+            },
+          ],
+          totals: totals(2, 0, 1),
+        },
+      }),
+      onFlush: () => ({ status: 502, data: { code: 'BATCH_FLUSH_FAILED', error, failedIds: ['f3', 'f4'], savedCount: 2 } }),
+    });
+    page.addFiles([file('clip.mp4', 3.5 * MiB, 'video/mp4')]);
+    await page.startUpload();
+
+    const what = 'a 4-part split whose parts 1-2 were stored during POST /file and parts 3-4 stayed staged, then the final POST /flush answered 502 with failedIds [part 3, part 4]';
+    const li = page.row('clip.mp4');
+    expect(li.classList.contains('is-done'), `${what}: the row must not be marked done (class is-done); classes: ${li.className}`).toBe(false);
+    expect(li.classList.contains('is-error'), `${what}: the row shows a failure state (class is-error); classes: ${li.className}`).toBe(true);
+    const badges = li.querySelectorAll('.badge').map((b) => b.textContent);
+    expect(
+      badges.some((t) => t.includes('Partly saved')),
+      `${what}: parts 1-2 were saved, so the row's badge says "Partly saved"; badge texts: ${JSON.stringify(badges)}`,
+    ).toBe(true);
+    for (const n of [3, 4]) {
+      expect(li.textContent, `${what}: part ${n} failed in the final flush and is listed as "Part ${n}: ${error}"; row text: ${li.textContent}`).toContain(
+        `Part ${n}: ${error}`,
+      );
+    }
+    for (const n of [1, 2]) {
+      expect(li.textContent, `${what}: part ${n} was saved and is not listed as a failure; row text: ${li.textContent}`).not.toContain(`Part ${n}:`);
+    }
+    const headline = page.el('summary-headline').textContent;
+    expect(headline, `${what}: the summary counts the 2 saved parts ("2 files stored in 1 batch"); got ${JSON.stringify(headline)}`).toMatch(
+      /2 files stored in 1 batch/,
+    );
+  });
+
   it('offers a split only to MP4, MOV, M4V and WebM: an .avi video over the limit is warned as skipped and never sent, while a .mov is sent with X-File-Kind: video', async () => {
     const page = await loadPage({
       onFile: (f) => {

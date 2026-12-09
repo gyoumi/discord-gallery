@@ -6,7 +6,8 @@
  *     processBatchFile as `BatchFileInput.video: true` (absent/false otherwise). With it, the receive limit (and the
  *     Content-Length check) is MAX_SPLIT_BYTES instead of run.sizeLimit; without it nothing changes.
  *   - Over run.sizeLimit, a body that sniffs as a video is cut with `splitVideo` imported from src/media/split.ts,
- *     called inside deps.queue as splitVideo(<received file inside run.tempDir>, <dir inside run.tempDir>, run.sizeLimit).
+ *     called inside deps.queue as splitVideo(<received file inside run.tempDir>, <dir inside run.tempDir>, run.sizeLimit,
+ *     Math.min(run.sizeLimit, 25 MiB)): parts may be up to the run's limit, but cuts aim at 25 MiB (webSplitPartBytes).
  *     A body that doesn't sniff as a video is rejected with a reason ending in run.overLimit (never split).
  *   - A video declared (Content-Length) over MAX_SPLIT_BYTES is rejected before receiving, with a reason holding its
  *     size and "over the 500 MB the bot can split".
@@ -51,6 +52,7 @@ import { placeKey, shortPlace } from '../../src/bot/views/storage.js';
 import { formatSize } from '../../src/bot/views/upload.js';
 import { defaultName } from '../../src/core/names.js';
 import { serial } from '../../src/core/serial.js';
+import { Rejected } from '../../src/media/prepare.js';
 import { MAX_SPLIT_BYTES, splitVideo } from '../../src/media/split.js';
 import {
   BatchFlushError,
@@ -197,9 +199,9 @@ describe('POST /file splits an oversized video into parts', () => {
     expect(json.flushedBatches, `${what}: nothing was flushed while staging ${parts.length} small parts`).toEqual([]);
     expect(json.totals, `${what}: nothing is stored or rejected yet, so totals stay at zero`).toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 0 });
     expect(
-      vi.mocked(splitVideo).mock.calls.map(([input, dir, max]) => ({ inRun: input.startsWith(c.tempDir) && dir.startsWith(c.tempDir), max })),
-      `${what}: splitVideo is called once, on the received file and a directory both inside the run's temp dir ${c.tempDir}, with maxPartBytes = the run's limit ${LIMIT}`,
-    ).toEqual([{ inRun: true, max: LIMIT }]);
+      vi.mocked(splitVideo).mock.calls.map(([input, dir, max, target]) => ({ inRun: input.startsWith(c.tempDir) && dir.startsWith(c.tempDir), max, target })),
+      `${what}: splitVideo is called once, on the received file and a directory both inside the run's temp dir ${c.tempDir}, with maxPartBytes = the run's limit ${LIMIT} and targetBytes = min(limit, 25 MiB) = ${Math.min(LIMIT, 25 * MiB)}`,
+    ).toEqual([{ inRun: true, max: LIMIT, target: Math.min(LIMIT, 25 * MiB) }]);
 
     const left = await listing(c.tempDir);
     expect(
@@ -596,6 +598,37 @@ describe('processBatchFile with video: true', () => {
     });
     expect(result.status, `a ${VIDEO.length}-byte video with video: true over the ${LIMIT}-byte limit is split; got ${show(result)}`).toBe('split');
     expect(depthAtSplit, 'splitVideo runs inside deps.queue (one heavy job at a time)').toEqual([1]);
+  });
+
+  it('on a 100 MiB destination calls splitVideo with maxPartBytes 50 MiB (the run limit) and targetBytes 25 MiB', { timeout: 60_000 }, async () => {
+    const BIG: Destination = { storage: { kind: 'dm' }, place: { kind: 'dm' }, sizeLimit: 100 * MiB };
+    const { deps, runId } = await start({ getDestination: vi.fn(async () => BIG) });
+    const runLimit = (session.activeRun as ActiveBatchRun).sizeLimit;
+    expect(runLimit, 'setup: the web page caps a 100 MiB destination at 50 MiB').toBe(50 * MiB);
+    const seen: { max: number; target: number | undefined }[] = [];
+    vi.mocked(splitVideo).mockImplementationOnce(async (_input, _dir, max, target) => {
+      seen.push({ max, target });
+      throw new Rejected('stopped by the test after recording the arguments');
+    });
+    const total = 51 * MiB;
+    async function* bigVideo(): AsyncIterable<Uint8Array> {
+      yield VIDEO;
+      const pad = new Uint8Array(MiB);
+      for (let sent = VIDEO.length; sent < total; sent += pad.length) yield pad.subarray(0, Math.min(pad.length, total - sent));
+    }
+    const result = await processBatchFile(session, deps, {
+      runId,
+      filename: 'big.mp4',
+      contentType: 'video/mp4',
+      contentLength: total,
+      video: true,
+      stream: bigVideo(),
+    });
+    expect(result.status, `setup: a 51 MiB body that starts like an MP4 reaches splitVideo; got ${show(result)}`).toBe('rejected');
+    expect(
+      seen,
+      'splitVideo gets maxPartBytes = run.sizeLimit (50 MiB) and targetBytes = min(run.sizeLimit, 25 MiB) = 25 MiB: parts aim at 25 MiB but may be up to 50 MiB',
+    ).toEqual([{ max: 50 * MiB, target: 25 * MiB }]);
   });
 
   it("rejects with \"couldn't be split\" when splitting fails unexpectedly, logs no raw error, and leaves no temp files", { timeout: 60_000 }, async () => {

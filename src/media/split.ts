@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { prepareMedia, Rejected } from './prepare.js';
+// Its own exports, so MAX_SPLIT_PACKETS is read as exported at call time (a test can lower it through a module mock).
 import { detectFormat, type PhotoMetadata } from './strip.js';
 import { cutOff, detectVideo, isPicture, leftovers, probe, VIDEO_TYPES, videoMetadata, type Probe, type VideoFormat } from './video.js';
 
@@ -12,6 +13,12 @@ const run = promisify(execFile);
 
 /** The largest video the bot splits: it's downloaded to disk, and cut and cleaned there. */
 export const MAX_SPLIT_BYTES = 500 * 1024 * 1024;
+/**
+ * The most packets a video may have for the bot to split it: each is held in memory while planning the cuts (29 bytes,
+ * so about 90 MB at this limit). A long video at a low bitrate can have millions.
+ */
+export const MAX_SPLIT_PACKETS = 3_000_000;
+const TOO_MANY_PACKETS = 'has too many frames to split safely';
 /** Parts aim below the limit, since cuts land on keyframes rather than at exact sizes. */
 const MARGIN = 0.9;
 /** Cutting copies frames, so even 500 MB takes seconds; this only stops a stuck ffmpeg. */
@@ -68,6 +75,9 @@ class Packets {
   /** 1 for a keyframe. */
   key = new Uint8Array(1024);
 
+  /** At most `maxLength` packets are ever pushed, so the arrays never grow past it. */
+  constructor(private readonly maxLength: number) {}
+
   push(stream: number, start: number, end: number, size: number, key: boolean): void {
     if (this.length === this.start.length) this.grow();
     const i = this.length++;
@@ -79,7 +89,7 @@ class Packets {
   }
 
   private grow(): void {
-    const capacity = this.start.length * 2;
+    const capacity = Math.max(this.length + 1, Math.min(this.start.length * 2, this.maxLength));
     const grown = <T extends Uint32Array | Float64Array | Uint8Array>(old: T, make: (n: number) => T): T => {
       const next = make(capacity);
       next.set(old);
@@ -150,7 +160,8 @@ async function packets(input: string, streams: number[]): Promise<Packets> {
     { stdio: ['ignore', 'pipe', 'ignore'], timeout: SEGMENT_TIMEOUT_MS },
   );
   const exited = once(ffprobe, 'close');
-  const list = new Packets();
+  const maxPackets = MAX_SPLIT_PACKETS;
+  const list = new Packets(maxPackets);
   const f: PacketFields = {
     stream_index: undefined,
     pts_time: undefined,
@@ -165,6 +176,13 @@ async function packets(input: string, streams: number[]): Promise<Packets> {
     const pts = Number(f.pts_time);
     const start = Number.isFinite(pts) ? pts : Number(f.dts_time);
     if (!streams.includes(stream) || !Number.isFinite(start)) continue;
+    if (list.length >= maxPackets) {
+      // Stop reading rather than hold more. Its output is dropped too, or ffprobe's 'close' would wait for it.
+      ffprobe.stdout.destroy();
+      ffprobe.kill();
+      await exited;
+      throw new Rejected(TOO_MANY_PACKETS);
+    }
     const duration = Number(f.duration_time);
     list.push(stream, start, start + (Number.isFinite(duration) ? duration : 0), Number(f.size), f.flags?.startsWith('K') ?? false);
   }
@@ -213,13 +231,20 @@ function keyframeBytes(list: Packets, video: number): { keys: Float64Array; byte
 }
 
 /**
- * Times to cut at so each part holds at most `target` bytes of packets, and there are at least two parts: dropping
- * other tracks can leave less than `target`. Parts can only start at keyframes, so each cut is between two of them,
- * where it can only land on the later one. `offset` is the file's start, which ffmpeg takes off every timestamp.
+ * Times to cut at so each part holds about `targetBytes × margin` bytes of packets, and there are at least two parts:
+ * dropping other tracks can leave less than that. Parts can only start at keyframes, so each cut is between two of
+ * them, where it can only land on the later one; a run between keyframes may pass the target, but never
+ * `maxPartBytes`. `offset` is the file's start, which ffmpeg takes off every timestamp.
  */
-function plan(frames: ReturnType<typeof keyframeBytes>, offset: number, margin: number, maxPartBytes: number): number[] {
+function plan(
+  frames: ReturnType<typeof keyframeBytes>,
+  offset: number,
+  margin: number,
+  maxPartBytes: number,
+  targetBytes: number,
+): number[] {
   const { keys, bytes, total } = frames;
-  const target = Math.min(maxPartBytes * margin, total / 2);
+  const target = Math.min(targetBytes * margin, total / 2);
   const cuts: number[] = [];
   let sum = 0;
   for (let i = 0; i < bytes.length; i++) {
@@ -289,8 +314,8 @@ async function readKeyframes(
   audio: Probe['streams'][number] | undefined,
 ): Promise<ReturnType<typeof keyframeBytes>> {
   const kept = [video, ...(audio ? [audio] : [])];
-  const list = await packets(input, kept.map((s) => s.index!)).catch(() => {
-    throw new Rejected(UNREADABLE);
+  const list = await packets(input, kept.map((s) => s.index!)).catch((error) => {
+    throw error instanceof Rejected ? error : new Rejected(UNREADABLE);
   });
   if (!list.hasKey()) throw new Rejected(UNREADABLE);
 
@@ -306,10 +331,12 @@ async function readKeyframes(
 }
 
 /**
- * Cuts the video in `input` into cleaned parts of at most `maxPartBytes`, written to `dir`. Frames are copied, never
- * re-encoded, so parts can only start at keyframes. The date taken and location come from the original.
+ * Cuts the video in `input` into cleaned parts of at most `maxPartBytes`, written to `dir`, aiming each at
+ * `targetBytes` (smaller parts, when the caller wants to bound memory per part; a part can still reach
+ * `maxPartBytes` where keyframes are far apart). Frames are copied, never re-encoded, so parts can only start at
+ * keyframes. The date taken and location come from the original.
  */
-export async function splitVideo(input: string, dir: string, maxPartBytes: number): Promise<Split> {
+export async function splitVideo(input: string, dir: string, maxPartBytes: number, targetBytes = maxPartBytes): Promise<Split> {
   const head = await readHead(input);
   const format = detectFormat(head) === 'unknown' ? detectVideo(head) : null;
   if (!format) throw new Rejected("isn't a video the bot can split (MP4, MOV or WebM)");
@@ -324,7 +351,7 @@ export async function splitVideo(input: string, dir: string, maxPartBytes: numbe
   const offset = Number(original.format.start_time ?? 0);
   // Packets are sorted into parts by timestamp, not by where ffmpeg interleaves them, so leave more room on a retry.
   for (const margin of [MARGIN, 0.8, 0.7]) {
-    const raw = await segment(input, dir, format, plan(frames, offset, margin, maxPartBytes));
+    const raw = await segment(input, dir, format, plan(frames, offset, margin, maxPartBytes, targetBytes));
     const largest = Math.max(...(await Promise.all(raw.map(async (f) => (await stat(f)).size))));
     // Cleaning can shrink a part below the limit, but one far over it means a bad cut, and cleaning loads it into memory.
     const parts = largest <= 2 * maxPartBytes ? await cleanParts(raw, dir, original, maxPartBytes) : null;
