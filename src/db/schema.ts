@@ -120,7 +120,7 @@ export const galleryImages = pgTable(
 
 export const postKind = pgEnum('post_kind', ['gallery', 'image']);
 
-// "Post here" messages. No foreign keys to the gallery or image: a post outlives them, so its poster can still close it.
+// "View together" messages. No foreign keys to the gallery or image: a post outlives them, so its poster can still close it.
 export const publicPosts = pgTable(
   'public_posts',
   {

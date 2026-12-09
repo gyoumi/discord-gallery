@@ -54,7 +54,34 @@ describe('helpView', () => {
       expect(all, `help mentions ${name}`).toContain(name);
     }
     expect(all, 'help mentions the Add to gallery Apps menu command').toContain('Add to gallery');
-    expect(all, 'help mentions Post here').toContain('Post here');
+    expect(all, 'help mentions View together').toContain('View together');
+  });
+
+  it('names the public post button "View together" in the intro, as the way to make a reply visible to others', () => {
+    const intro = textOf(helpView('start'));
+    expect(
+      intro,
+      `/help Getting started intro should say "Only you can see the bot's replies unless you choose **View together**."; got:\n${intro}`,
+    ).toContain("Only you can see the bot's replies unless you choose **View together**.");
+  });
+
+  it('explains on Viewing and posting that View together is public: everyone in the channel sees the same copy', () => {
+    const body = textOf(helpView('viewing'));
+    const line = body.split('\n').find((l) => l.includes('**View together**'));
+    expect(line, `/help Viewing and posting should have a bullet naming **View together**; got:\n${body}`).toBeDefined();
+    expect(line!, `the View together bullet should say it posts in the channel; got: ${line}`).toMatch(/channel/);
+    expect(line!, `the View together bullet should say everyone there sees it (it's public); got: ${line}`).toMatch(/everyone/);
+    expect(line!, `the View together bullet should say everyone sees the same copy; got: ${line}`).toContain('same copy');
+    expect(line!, `the View together bullet should still warn that some servers block public posts; got: ${line}`).toContain(
+      "Some servers don't let apps post publicly; in those servers, only you can see it.",
+    );
+  });
+
+  it('never says "Post here" (any case) on any help page', () => {
+    for (const topic of topics) {
+      const json = JSON.stringify(helpView(topic));
+      expect(json, `/help ${topic}: must not mention "Post here" (renamed to "View together")`).not.toMatch(/post here/i);
+    }
   });
 
   it('shows Getting started for a topic it does not know', () => {

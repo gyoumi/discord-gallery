@@ -7,7 +7,7 @@ Status: Phase 1 done and deployed, 20 Nov 2026. UI mockups: [gallery-mockups.htm
 - Images are stored only on Discord, in each uploader's own storage location (one per person). The bot organises them: the database holds metadata and pointers, never image bytes.
 - Galleries are lists of references. One image file can appear in many galleries.
 - Original quality: files are never compressed, resized or converted. Only identifying metadata is removed. The one re-encode is lossless: PNG and WebP files with an orientation tag are rotated in pixels (§3.2).
-- Replies are ephemeral (only the person who ran the command sees them), except when someone chooses **Post here** to show a gallery or image to the channel (§6). Every button, menu and form submission re-checks permissions on the server.
+- Replies are ephemeral (only the person who ran the command sees them), except when someone chooses **View together** to show a gallery or image to the channel (§6). Every button, menu and form submission re-checks permissions on the server.
 - Minimal visual clutter: the gallery view is a plain 3×3 grid with no labels.
 
 ## 2. Stack and environment
@@ -111,7 +111,7 @@ jobs             id, kind, payload, run_at, attempts, locked_at, last_error, cre
 | Add an existing image (from your own uploads) | ✓ (own images only) | | |
 | Remove any image from the gallery | ✓ | | |
 | `/share` (invite) | ✓ | | |
-| **Post here** (gallery page or image) | ✓ | | |
+| **View together** (gallery page or image) | ✓ | | |
 | Rename / edit caption of an entry | | ✓ (must currently be a member) | |
 | Delete everywhere (file + all entries) | | ✓ | |
 | `/leave` | ✓ | | ✗ — use `/remove gallery` |
@@ -121,11 +121,11 @@ jobs             id, kind, payload, run_at, attempts, locked_at, last_error, cre
 - An uploader who leaves or is removed: their entries stay but are frozen until they're added back.
 - My uploads: only its owner sees it. It can't be shared, left or removed. "Remove" there means Delete everywhere.
 - Viewing an image requires being its uploader, or a member of a gallery containing it.
-- Exception: anyone who can see a posted gallery or image in a channel can browse it read-only through that message, without becoming a member (§6, Post here).
+- Exception: anyone who can see a posted gallery or image in a channel can browse it read-only through that message, without becoming a member (§6, View together).
 
 ## 6. Commands and interactions
 
-All replies use Components V2 (`IS_COMPONENTS_V2`) and are ephemeral, except Post here.
+All replies use Components V2 (`IS_COMPONENTS_V2`) and are ephemeral, except View together.
 
 ### `/create name:`
 Creates a shared gallery and makes you its owner.
@@ -201,11 +201,11 @@ Owner only (autocomplete lists only galleries you own). `member:` autocompletes 
 ### `/remove gallery gallery:`
 Owner only. A form asks you to type the gallery name to confirm (case and outer spaces don't matter). Deletes the gallery and its entries. Files are untouched: they belong to their uploaders and stay in their My uploads.
 
-### Post here
-A **Post here** button on the gallery view and on `/image`, available to any member, posts a public copy to the current channel so people can browse together.
+### View together
+A **View together** button on the gallery view and on `/image`, available to any member, posts a public copy to the current channel so people can browse together.
 
-- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu, starting on the page the poster was on, with "Posted by …" in the header. Anyone who can see the message can page and sort, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. The page indicator is disabled (no jump form). "Image details…" opens the details privately for whoever picked it: the full image view for gallery members, otherwise read-only (name, caption, uploader, date). A **Close** button takes the place of Post here. A posted My uploads is titled "*poster*'s uploads".
-- **Image post:** the image with its entry name, caption, uploader, the gallery it's from and who posted it, plus **Close**. **Post here** sits after the image view's other actions (on a second row when there are already five).
+- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu, starting on the page the poster was on, with "Posted by …" in the header. Anyone who can see the message can page and sort, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. The page indicator is disabled (no jump form). "Image details…" opens the details privately for whoever picked it: the full image view for gallery members, otherwise read-only (name, caption, uploader, date). A **Close** button takes the place of View together. A posted My uploads is titled "*poster*'s uploads".
+- **Image post:** the image with its entry name, caption, uploader, the gallery it's from and who posted it, plus **Close**. **View together** sits after the image view's other actions (on a second row when there are already five).
 - **Close** works for the poster or any current gallery member. It deletes the message first, then the record, so a failed delete leaves the post closable. The poster can close a post even after it's no longer available.
 - Each post is recorded in `public_posts`, with no foreign keys to the gallery or image so a record outlives them. Every press on a posted message looks it up and checks that the gallery (and for image posts, the entry) still exists and that the poster still has access; otherwise it replies "This post is no longer available." So removing a gallery, removing an image or removing the poster ends their posts without the bot needing to delete messages.
 - Flagged images are always spoilered in posts, including posted My uploads. If Discord flags an image after it was posted, the bot re-renders the posts showing it (image posts of it, and posts of galleries holding it). It can only edit a post through the interaction token from the post's latest press, which lasts 15 minutes, so later flags show up on the next page or sort. Scanning normally finishes seconds after upload, well within that window. Original filenames and the other galleries holding an image never appear.
@@ -275,7 +275,7 @@ Each step ends with something to try in Discord.
 | 5 | `/image` and image actions: rename and edit caption (uploader only), remove from gallery, Delete everywhere with the background queue | [PR #5](https://github.com/gyoumi/discord-gallery/pull/5) |
 | 6 | `/add`: pick from My uploads with per-gallery naming | [PR #6](https://github.com/gyoumi/discord-gallery/pull/6) |
 | 7 | Sharing: `/share` invites with Accept/Decline, `/leave` (optionally removing your images), `/remove member`, `/remove gallery` with confirmation | [PR #7](https://github.com/gyoumi/discord-gallery/pull/7) |
-| 8 | Post here: public gallery and image posts that anyone in the channel can browse | [PR #8](https://github.com/gyoumi/discord-gallery/pull/8) |
+| 8 | View together (formerly Post here): public gallery and image posts that anyone in the channel can browse | [PR #8](https://github.com/gyoumi/discord-gallery/pull/8) |
 | 9 | Deploy: host off the corporate network, move the database to Supabase, keep the bot running | [PR #9](https://github.com/gyoumi/discord-gallery/pull/9) |
 
 ### Phase 2: Storage options and integrity
@@ -313,7 +313,7 @@ Not started. Open questions, each with the recommendation first:
 1. **Production app:** the separate apps exist (§2). Still open is whether to turn on Public Bot so anyone can add it, or keep installs to people the owner adds; recommended to keep them restricted until the rest of this list is done. Public or not, the terms and privacy links go in the Developer Portal.
 2. **Order:** "delete my data" first, then the terms and privacy pages, so the policy can describe deletion as built. Alternative: draft the pages first and finish them once deletion is built.
 3. **What "delete my data" removes:** all of the user's database records, and the files the bot still tracks. Their images leave every gallery, other people's included, and their storage messages still in the database are deleted through the job queue (§7). Galleries they own are deleted, while members keep their own images in My uploads. Their memberships, invites, post records and avatar emoji go too. Alternative: forget the user in the database only, which leaves bot-posted files in DMs the user can't clear.
-   - Not covered: files in servers the bot has left were already forgotten (§3.4), so they stay on Discord, and server admins can still delete them. A storage message the bot can no longer reach is forgotten without being deleted. Post here messages are deleted only where the bot can still reach them; the rest stay, as do other people's posts that showed the user's images, and they may keep showing those images until their links expire. Invite DMs aren't tracked, so they stay; their buttons say the invite is gone (§6 `/share`).
+   - Not covered: files in servers the bot has left were already forgotten (§3.4), so they stay on Discord, and server admins can still delete them. A storage message the bot can no longer reach is forgotten without being deleted. View together messages are deleted only where the bot can still reach them; the rest stay, as do other people's posts that showed the user's images, and they may keep showing those images until their links expire. Invite DMs aren't tracked, so they stay; their buttons say the invite is gone (§6 `/share`).
    - Channels the bot created for storage (at most one per user per server): recommended to leave them in place, as switching storage does, since they may hold other messages. Alternative: delete them too.
 4. **Confirmation:** a danger button under a count, such as "132 images, 3 galleries (1 shared with 4 people)". Alternative: a form where the user types "delete".
 5. **Command name:** `/delete-my-data`. Alternative: `/data delete`, leaving room for an export.
