@@ -166,6 +166,11 @@
     return item.canSplit && item.file.size <= maxSplitBytes() ? 'split' : 'skip';
   }
 
+  // What the server cuts parts at (capped below the per-file limit to bound memory); the per-file limit if it doesn't say.
+  function splitPartBytes() {
+    return typeof state.storage.splitPartBytes === 'number' ? state.storage.splitPartBytes : state.storage.sizeLimit;
+  }
+
   function overSplitLimit() {
     return `over the ${formatSize(maxSplitBytes())} the bot can split`;
   }
@@ -480,7 +485,7 @@
       case 'fits':
         break;
       case 'split':
-        return `${over} — will be split into about ${estimateParts(item.file.size, state.storage.sizeLimit)} parts.`;
+        return `${over} — will be split into about ${estimateParts(item.file.size, splitPartBytes())} parts.`;
       case 'skip':
         return item.canSplit ? `${over} — will be skipped: ${overSplitLimit()}.` : `${over} — will be skipped.`;
       default:

@@ -17,6 +17,7 @@ import {
   StorageChangedError,
   WEB_FLUSH_BYTES,
   webLimit,
+  webSplitPartBytes,
   type BatchDeps,
 } from './batch.js';
 import { SESSION_MAX_MS, type BatchSession, type BatchSessionStore } from './sessions.js';
@@ -135,13 +136,16 @@ function getCookies(req: IncomingMessage, name: string): string[] {
 }
 
 function formatStorage(dest: Destination) {
+  const { sizeLimit } = webLimit(dest);
   return {
     placeKey: placeKey(dest.place),
     description: describePlace(dest.place),
     shortPlace: shortPlace(dest.place),
-    sizeLimit: webLimit(dest).sizeLimit,
-    /** The largest video the page sends to be split into parts of at most sizeLimit. */
+    sizeLimit,
+    /** The largest video the page sends to be split into parts. */
     maxSplitBytes: MAX_SPLIT_BYTES,
+    /** What split parts are cut at (at most 25 MiB, see webSplitPartBytes); the page's "about N parts" uses it. */
+    splitPartBytes: webSplitPartBytes(sizeLimit),
   };
 }
 

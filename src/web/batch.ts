@@ -33,6 +33,13 @@ export const WEB_FLUSH_BYTES = 25 * 1024 * 1024;
  */
 export const WEB_MAX_FILE_BYTES = 50 * 1024 * 1024;
 
+/**
+ * The size the web page cuts a split video's parts at, for the page's per-file limit `sizeLimit`. Cleaning a part holds
+ * the raw and cleaned part in memory with copies (about 3x its size), and a send of a part costs several times its size
+ * too, so parts stay within the 25 MiB send budget the page already uses (WEB_FLUSH_BYTES) on the 512 MB VM.
+ */
+export const webSplitPartBytes = (sizeLimit: number) => Math.min(sizeLimit, WEB_FLUSH_BYTES);
+
 /** The web page's per-file limit for `dest`, and the "over ..." text that names whichever limit binds. */
 export function webLimit(dest: Destination): { sizeLimit: number; overLimit: string } {
   if (dest.sizeLimit > WEB_MAX_FILE_BYTES) {
@@ -1197,7 +1204,7 @@ async function splitRunFile(
         await mkdir(splitDir);
         let result: Split;
         try {
-          result = await splitVideo(receivedPath, splitDir, run.sizeLimit);
+          result = await splitVideo(receivedPath, splitDir, webSplitPartBytes(run.sizeLimit));
         } catch (error) {
           assertActive();
           if (error instanceof Rejected) return { ok: false, result: reject(error.message) };
