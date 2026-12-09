@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Destination } from '../bot/upload.js';
 import { describePlace, placeKey, shortPlace } from '../bot/views/storage.js';
 import { MAX_FILES_PER_MESSAGE } from '../bot/views/upload.js';
+import { MAX_SPLIT_BYTES } from '../media/split.js';
 import { Denied } from '../core/errors.js';
 import { describeError, logEvent } from '../ops/log.js';
 import { mb, readMemAvailable } from '../ops/memory.js';
@@ -139,6 +140,8 @@ function formatStorage(dest: Destination) {
     description: describePlace(dest.place),
     shortPlace: shortPlace(dest.place),
     sizeLimit: webLimit(dest).sizeLimit,
+    /** The largest video the page sends to be split into parts of at most sizeLimit. */
+    maxSplitBytes: MAX_SPLIT_BYTES,
   };
 }
 
@@ -190,7 +193,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
-function mapBatchError(res: ServerResponse, err: unknown, session: BatchSession): boolean {
+/** `route` 'file' adds the batches a failed POST /file stored before its failed flush (`flushedBatches`). */
+function mapBatchError(res: ServerResponse, err: unknown, session: BatchSession, route: 'start' | 'file' | 'flush'): boolean {
   if (err instanceof StorageChangedError) {
     sendJson(res, 409, {
       code: 'STORAGE_CHANGED',
@@ -206,6 +210,7 @@ function mapBatchError(res: ServerResponse, err: unknown, session: BatchSession)
       error: err.message,
       failedIds: err.failedIds,
       savedCount: err.savedCount,
+      ...(route === 'file' ? { flushedBatches: err.flushedBatches } : {}),
     });
     return true;
   }
@@ -468,7 +473,7 @@ export function createBatchWebServer({
           });
           sendJson(res, 200, { runId, storage: formatStorage(destination) });
         } catch (err) {
-          if (!mapBatchError(res, err, session)) throw err;
+          if (!mapBatchError(res, err, session, 'start')) throw err;
         }
         return;
       }
@@ -516,6 +521,8 @@ export function createBatchWebServer({
           return;
         }
 
+        // The page marks videos, which may be sent over the per-file limit to be split.
+        const video = header(req, 'x-file-kind') === 'video';
         const contentType = header(req, 'content-type') ?? null;
         const rawLen = header(req, 'content-length');
         const parsedLen = rawLen !== undefined && rawLen.trim() !== '' ? Number(rawLen) : null;
@@ -528,13 +535,14 @@ export function createBatchWebServer({
             customName,
             contentType,
             contentLength,
+            video,
             fileKey,
             stream: req,
             onProgress: () => sessions.touch(session),
           });
           sendJson(res, 200, result);
         } catch (err) {
-          if (!mapBatchError(res, err, session)) throw err;
+          if (!mapBatchError(res, err, session, 'file')) throw err;
         }
         return;
       }
@@ -557,7 +565,7 @@ export function createBatchWebServer({
           const result = await flushBatchRun(session, deps, runId);
           sendJson(res, 200, result);
         } catch (err) {
-          if (!mapBatchError(res, err, session)) throw err;
+          if (!mapBatchError(res, err, session, 'flush')) throw err;
         }
         return;
       }

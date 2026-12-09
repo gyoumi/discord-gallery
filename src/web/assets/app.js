@@ -143,6 +143,27 @@
     return /\.(mp4|mov|m4v|webm)$/i.test(file.name);
   }
 
+  // Mirrors estimateParts in src/media/split.ts: parts aim at 90% of the limit, and there are at least two.
+  const SPLIT_MARGIN = 0.9;
+  function estimateParts(size, maxPartBytes) {
+    return Math.max(2, Math.ceil(size / (maxPartBytes * SPLIT_MARGIN)));
+  }
+
+  // The largest video the server splits into parts that fit the per-file limit (0 if it doesn't say).
+  function maxSplitBytes() {
+    return state && typeof state.storage.maxSplitBytes === 'number' ? state.storage.maxSplitBytes : 0;
+  }
+
+  // How a file's size fits the limit: 'fits', 'split' (a video the server cuts into parts) or 'skip'.
+  function sizeFit(item) {
+    if (!state || item.file.size <= state.storage.sizeLimit) return 'fits';
+    return item.isVideo && item.file.size <= maxSplitBytes() ? 'split' : 'skip';
+  }
+
+  function overSplitLimit() {
+    return `over the ${formatSize(maxSplitBytes())} the bot can split`;
+  }
+
   function isImageFile(file) {
     if (file.type && file.type.startsWith('image/')) return true;
     return /\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(file.name);
@@ -158,15 +179,37 @@
 
   function resetUnstoredToQueued() {
     for (const item of queue) {
-      if (item.status === 'cleaned' || item.status === 'uploading' || item.status === 'waiting') {
-        if (item.serverId) {
-          itemByServerId.delete(item.serverId);
-        }
+      // A split video with parts still waiting to be sent goes back whole; parts already stored come back as repeats.
+      const unsentSplit = item.status === 'split' && item.parts.some((p) => p.status === 'staged');
+      if (item.status === 'cleaned' || item.status === 'uploading' || item.status === 'waiting' || unsentSplit) {
+        forgetServerIds(item);
         item.status = 'queued';
         item.serverId = null;
+        item.parts = [];
         updateRow(item);
       }
     }
+  }
+
+  function forgetServerIds(item) {
+    if (item.serverId) itemByServerId.delete(item.serverId);
+    for (const part of item.parts) itemByServerId.delete(part.id);
+  }
+
+  // The queue item a server id belongs to: a file's own id, or one of a split video's parts.
+  function itemForServerId(id) {
+    return itemByServerId.get(id) || queue.find((q) => q.serverId === id || q.parts.some((p) => p.id === id)) || null;
+  }
+
+  function findPart(item, id) {
+    return item.status === 'split' ? item.parts.find((p) => p.id === id) || null : null;
+  }
+
+  function rejectPart(item, part, reason, runStats) {
+    if (part.status === 'rejected') return;
+    part.status = 'rejected';
+    part.reason = reason;
+    runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason });
   }
 
   function showError(message) {
@@ -290,6 +333,8 @@
         statusDetail: '',
         serverId: null,
         storedName: null,
+        // Set when the server split the video: { id, n, status: 'staged'|'stored'|'repeat'|'rejected', reason, storedName }.
+        parts: [],
       };
       queue.push(item);
       const refs = createRow(item);
@@ -306,9 +351,7 @@
     if (idx === -1) return;
     const [removed] = queue.splice(idx, 1);
     revokeItemUrl(removed);
-    if (removed.serverId) {
-      itemByServerId.delete(removed.serverId);
-    }
+    forgetServerIds(removed);
     const refs = rowRefs.get(localId);
     if (refs) {
       refs.li.remove();
@@ -321,8 +364,16 @@
   function itemWarning(item) {
     if (!state) return null;
     if (item.file.size === 0) return 'File is empty and will be skipped.';
-    if (item.file.size > state.storage.sizeLimit) {
-      return `Over the ${formatSize(state.storage.sizeLimit)} per-file limit (${formatSize(item.file.size)}) — will be skipped.`;
+    const over = `Over the ${formatSize(state.storage.sizeLimit)} per-file limit (${formatSize(item.file.size)})`;
+    switch (sizeFit(item)) {
+      case 'fits':
+        break;
+      case 'split':
+        return `${over} — will be split into about ${estimateParts(item.file.size, state.storage.sizeLimit)} parts.`;
+      case 'skip':
+        return item.isVideo ? `${over} — will be skipped: ${overSplitLimit()}.` : `${over} — will be skipped.`;
+      default:
+        return unreachable(sizeFit(item));
     }
     if (!item.isImage && !item.isVideo) {
       return 'Unsupported file type — may be skipped.';
@@ -330,9 +381,30 @@
     return null;
   }
 
-  /** Stored now, or already uploaded before (a repeat, filed under its existing name instead of stored again). */
+  function isPartDone(part) {
+    return part.status === 'stored' || part.status === 'repeat';
+  }
+
+  /**
+   * Stored now, or already uploaded before (a repeat, filed under its existing name instead of stored again); a split
+   * video once every part that wasn't rejected is.
+   */
   function isDone(item) {
-    return item.status === 'stored' || item.status === 'repeat';
+    switch (item.status) {
+      case 'stored':
+      case 'repeat':
+        return true;
+      case 'split': {
+        const live = item.parts.filter((p) => p.status !== 'rejected');
+        return live.length > 0 && live.every(isPartDone);
+      }
+      default:
+        return false;
+    }
+  }
+
+  function isFailed(item) {
+    return item.status === 'skipped' || (item.status === 'split' && item.parts.every((p) => p.status === 'rejected'));
   }
 
   const GONE_REASON = 'its earlier copy was deleted during this upload; upload it again';
@@ -340,7 +412,7 @@
   function badgeInfo(item) {
     switch (item.status) {
       case 'uploading':
-        return { text: 'Uploading…', cls: 'badge-uploading' };
+        return { text: sizeFit(item) === 'split' ? 'Splitting…' : 'Uploading…', cls: 'badge-uploading' };
       case 'waiting':
         return { text: 'Waiting to resume', cls: 'badge-uploading' };
       case 'cleaned':
@@ -351,6 +423,10 @@
         return { text: `Already uploaded as ${item.storedName}`, cls: 'badge-stored' };
       case 'skipped':
         return { text: `Skipped: ${item.statusDetail}`, cls: 'badge-skipped' };
+      case 'split': {
+        const cls = isDone(item) ? 'badge-stored' : isFailed(item) ? 'badge-skipped' : 'badge-cleaned';
+        return { text: `Split into ${item.parts.length} parts`, cls };
+      }
       default:
         return { text: 'Queued', cls: '' };
     }
@@ -364,7 +440,7 @@
     }
 
     const totalBytes = queue.reduce((sum, i) => sum + i.file.size, 0);
-    const overCount = state ? queue.filter((i) => i.file.size > state.storage.sizeLimit).length : 0;
+    const overCount = queue.filter((i) => sizeFit(i) === 'skip').length;
     const parts = [`${queue.length} ${queue.length === 1 ? 'file' : 'files'} (${formatSize(totalBytes)})`];
     if (overCount > 0) parts.push(`${overCount} over size limit`);
     els.queueSummary.textContent = parts.join(' · ');
@@ -430,6 +506,11 @@
     body.appendChild(warnEl);
     body.appendChild(statusRow);
 
+    // A split video's rejected or already uploaded parts.
+    const partsEl = document.createElement('ul');
+    partsEl.className = 'split-parts hidden';
+    body.appendChild(partsEl);
+
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
     removeBtn.className = 'remove-btn';
@@ -441,7 +522,7 @@
     li.appendChild(body);
     li.appendChild(removeBtn);
 
-    const refs = { li, nameInput, warnEl, statusBadge, removeBtn };
+    const refs = { li, nameInput, warnEl, statusBadge, partsEl, removeBtn };
     rowRefs.set(item.localId, refs);
     updateRow(item);
     return refs;
@@ -453,8 +534,8 @@
 
     const warning = itemWarning(item);
     refs.li.classList.toggle('is-done', isDone(item));
-    refs.li.classList.toggle('is-error', item.status === 'skipped');
-    refs.li.classList.toggle('is-warning', !isDone(item) && item.status !== 'skipped' && Boolean(warning));
+    refs.li.classList.toggle('is-error', isFailed(item));
+    refs.li.classList.toggle('is-warning', !isDone(item) && !isFailed(item) && Boolean(warning));
 
     refs.nameInput.disabled = isLocked() || item.status !== 'queued';
     refs.removeBtn.disabled = isLocked();
@@ -470,6 +551,29 @@
     const info = badgeInfo(item);
     refs.statusBadge.className = info.cls ? `badge ${info.cls}` : 'badge';
     refs.statusBadge.textContent = info.text;
+
+    refs.partsEl.textContent = '';
+    const notes = item.status === 'split' ? item.parts.map(partNote).filter((note) => note !== null) : [];
+    for (const note of notes) {
+      const li = document.createElement('li');
+      li.textContent = note;
+      refs.partsEl.appendChild(li);
+    }
+    refs.partsEl.classList.toggle('hidden', notes.length === 0);
+  }
+
+  function partNote(part) {
+    switch (part.status) {
+      case 'staged':
+      case 'stored':
+        return null;
+      case 'repeat':
+        return `Part ${part.n}: already uploaded as ${part.storedName}`;
+      case 'rejected':
+        return `Part ${part.n}: ${part.reason}`;
+      default:
+        return unreachable(part);
+    }
   }
 
   function updateAllRows() {
@@ -557,33 +661,46 @@
       runStats.differs.push(`In ${d.gallery}, "${shownName}" was stored as "${d.name}" (name taken).`);
     }
     for (const img of batch.images) {
-      const item = itemByServerId.get(img.id) || queue.find((q) => q.serverId === img.id);
-      if (item) {
-        item.status = 'stored';
-        item.storedName = img.name;
-        updateRow(item);
-      }
+      const item = itemForServerId(img.id);
+      if (!item) continue;
+      const part = findPart(item, img.id);
+      const target = part || item;
+      target.status = 'stored';
+      target.storedName = img.name;
+      updateRow(item);
     }
     for (const r of batch.repeats) {
-      const item = itemByServerId.get(r.id) || queue.find((q) => q.serverId === r.id);
-      if (item) {
-        item.status = 'repeat';
-        item.storedName = r.name;
-        updateRow(item);
-      }
+      const item = itemForServerId(r.id);
+      if (!item) continue;
+      const part = findPart(item, r.id);
+      const target = part || item;
+      target.status = 'repeat';
+      target.storedName = r.name;
+      updateRow(item);
     }
     // Repeats whose earlier copy was deleted during the upload weren't uploaded.
     for (const g of batch.gone) {
-      const item = itemByServerId.get(g.id) || queue.find((q) => q.serverId === g.id);
-      if (item && item.status !== 'skipped' && !isDone(item)) skipItem(item, GONE_REASON, runStats);
+      const item = itemForServerId(g.id);
+      if (!item) continue;
+      const part = findPart(item, g.id);
+      if (part) {
+        if (!isPartDone(part)) rejectPart(item, part, GONE_REASON, runStats);
+        updateRow(item);
+      } else if (item.status !== 'skipped' && !isDone(item)) {
+        skipItem(item, GONE_REASON, runStats);
+      }
     }
   }
 
   function reconcileFailedIds(failedIds, reason, runStats, currentItem = null) {
     const idSet = new Set(Array.isArray(failedIds) ? failedIds : []);
     for (const id of idSet) {
-      const item = itemByServerId.get(id) || queue.find((q) => q.serverId === id);
-      if (item && item.status !== 'skipped' && !isDone(item)) {
+      const item = itemForServerId(id);
+      const part = item ? findPart(item, id) : null;
+      if (part) {
+        if (!isPartDone(part)) rejectPart(item, part, reason, runStats);
+        updateRow(item);
+      } else if (item && item.status !== 'skipped' && !isDone(item)) {
         item.status = 'skipped';
         item.statusDetail = reason;
         runStats.rejected.push({ filename: item.file.name, reason });
@@ -877,6 +994,8 @@
       'X-Filename': encodeURIComponent(item.file.name),
       'Content-Type': item.file.type || 'application/octet-stream',
     };
+    // A video may be sent over the per-file limit: the server splits it into parts that fit.
+    if (item.isVideo) headers['X-File-Kind'] = 'video';
     const trimmedName = item.customName.trim();
     if (trimmedName) {
       headers['X-Custom-Name'] = encodeURIComponent(trimmedName);
@@ -904,12 +1023,14 @@
         return 'flush';
       }
 
-      if (item.file.size === 0 || item.file.size > state.storage.sizeLimit) {
+      if (item.file.size === 0 || sizeFit(item) === 'skip') {
         skipItem(
           item,
           item.file.size === 0
             ? 'file is empty'
-            : `${formatSize(item.file.size)}, over the ${formatSize(state.storage.sizeLimit)} limit`,
+            : item.isVideo && maxSplitBytes() > 0
+              ? `${formatSize(item.file.size)}, ${overSplitLimit()}`
+              : `${formatSize(item.file.size)}, over the ${formatSize(state.storage.sizeLimit)} limit`,
           runStats,
         );
         showRunProgress(ctx);
@@ -955,6 +1076,10 @@
       }
       if (fileRes.data && fileRes.data.code === 'BATCH_FLUSH_FAILED') {
         const reason = fileRes.data.error || `Failed to save batch (${fileRes.res.status})`;
+        // Batches the same request stored before the failed one (a split video's earlier parts) were saved.
+        if (Array.isArray(fileRes.data.flushedBatches)) {
+          for (const batch of fileRes.data.flushedBatches) applyFlushedBatch(batch, runStats);
+        }
         reconcileFailedIds(fileRes.data.failedIds, reason, runStats, item);
         showError(reason);
         showRunProgress(ctx);
@@ -982,6 +1107,24 @@
           itemByServerId.set(result.id, item);
           item.status = result.status === 'staged' ? 'cleaned' : result.status;
           if (result.status === 'repeat') item.storedName = result.name;
+          updateRow(item);
+          break;
+        case 'split':
+          item.status = 'split';
+          item.parts = result.parts.map((p, i) => ({
+            id: p.id,
+            n: i + 1,
+            status: p.status,
+            reason: p.reason || '',
+            storedName: p.status === 'repeat' ? p.name : null,
+          }));
+          for (const part of item.parts) {
+            if (part.status === 'rejected') {
+              runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason: part.reason || 'Rejected' });
+            } else {
+              itemByServerId.set(part.id, item);
+            }
+          }
           updateRow(item);
           break;
         default:

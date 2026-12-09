@@ -79,7 +79,18 @@ function runSizeLimit(session: BatchSession): number | undefined {
 
 /** Describes a FileResult for assertion messages: its status plus the reason if rejected. */
 function show(result: FileResult): string {
-  return result.status === 'rejected' ? `rejected with reason ${JSON.stringify(result.reason)}` : `${result.status} (size ${result.size})`;
+  switch (result.status) {
+    case 'rejected':
+      return `rejected with reason ${JSON.stringify(result.reason)}`;
+    case 'split':
+      return `split into ${result.parts.length} parts`;
+    case 'staged':
+    case 'stored':
+    case 'repeat':
+      return `${result.status} (size ${result.size})`;
+    default:
+      return result satisfies never;
+  }
 }
 
 describe('web upload page per-file cap (WEB_MAX_FILE_BYTES)', () => {

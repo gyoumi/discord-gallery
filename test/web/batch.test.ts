@@ -208,7 +208,7 @@ describe('batch upload pipeline', () => {
 
       if (i < 9) {
         expect(result.status, `file ${i + 1} of 12 is staged before hitting 10`).toBe('staged');
-        if (result.status !== 'rejected') {
+        if (result.status !== 'rejected' && result.status !== 'split') {
           expect(result.id, `file ${i + 1} returns an image id`).toBeTruthy();
           expect(result.size, `file ${i + 1} reports positive stripped size`).toBeGreaterThan(0);
           expect(result.mime, `file ${i + 1} reports image/jpeg`).toBe('image/jpeg');
@@ -734,7 +734,7 @@ describe('batch upload pipeline', () => {
     // Batch 2 (files 3 and 4): file 3 stages, then file 4's auto-flush throws.
     const res3 = await processBatchFile(session, deps, { runId, filename: 'f3.jpg', stream: toStream(distinctPhotos[3]!) });
     expect(res3.status, 'file 3 staged').toBe('staged');
-    const file3Id = res3.status !== 'rejected' ? res3.id : '';
+    const file3Id = res3.status !== 'rejected' && res3.status !== 'split' ? res3.id : '';
 
     failNextStore = true;
     const flushErr = await processBatchFile(session, deps, { runId, filename: 'f4.jpg', stream: toStream(distinctPhotos[4]!) }).then(
@@ -967,7 +967,7 @@ describe('batch upload pipeline', () => {
       stream: toStream(mediumPhoto),
     });
     expect(staged.status, 'file staged cleanly while channel has boosted sizeLimit').toBe('staged');
-    if (staged.status !== 'rejected') {
+    if (staged.status !== 'rejected' && staged.status !== 'split') {
       expect(staged.size, 'stripped staged file exceeds downgraded channel sizeLimit').toBeGreaterThan(downgradedChannel.sizeLimit);
     }
 
@@ -1007,7 +1007,7 @@ describe('batch upload pipeline', () => {
     // Auto-flush path: file 2 fills the batch, and looking up the destination fails.
     const res1 = await processBatchFile(session, deps, { runId, filename: 'f1.jpg', stream: toStream(distinctPhotos[1]!) });
     expect(res1.status, 'file 1 staged').toBe('staged');
-    const file1Id = res1.status !== 'rejected' ? res1.id : '';
+    const file1Id = res1.status !== 'rejected' && res1.status !== 'split' ? res1.id : '';
 
     destinationFails = true;
     const autoErr = await processBatchFile(session, deps, { runId, filename: 'f2.jpg', stream: toStream(distinctPhotos[2]!) }).then(
@@ -1028,7 +1028,7 @@ describe('batch upload pipeline', () => {
     destinationFails = false;
     const retry = await processBatchFile(session, deps, { runId, filename: 'f1-retry.jpg', stream: toStream(distinctPhotos[1]!) });
     expect(retry.status, 're-upload of a file from the failed flush is staged, not rejected as a repeat').toBe('staged');
-    const retryId = retry.status !== 'rejected' ? retry.id : '';
+    const retryId = retry.status !== 'rejected' && retry.status !== 'split' ? retry.id : '';
 
     // Final flush path.
     destinationFails = true;
