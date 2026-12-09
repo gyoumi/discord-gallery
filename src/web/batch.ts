@@ -156,14 +156,14 @@ export type FileOutcome =
       flushedBatches: FlushedBatch[];
       parts?: SplitPartAtFailure[];
     }
-  // A split whose storage changed after some parts were stored.
+  // A split whose storage changed after this request stored something (`parts` when some were its own parts).
   | {
       kind: 'storageChanged';
       message: string;
       current: Destination;
       savedCount: number;
       flushedBatches: FlushedBatch[];
-      parts: SplitPartAtFailure[];
+      parts?: SplitPartAtFailure[];
     };
 
 export type FileResult =
@@ -222,9 +222,12 @@ export class StorageChangedError extends Error {
   override name = 'StorageChangedError';
   readonly current: Destination;
   readonly savedCount: number;
-  /** Set when a split had stored some parts in this request before the storage changed: the batches stored. */
+  /** Set when a split's request had stored something before the storage changed: the batches it stored. */
   readonly flushedBatches: FlushedBatch[] | undefined;
-  /** Set with flushedBatches: every part's status, 'failed' for the ones not stored, so the page doesn't resend the video. */
+  /**
+   * Set when some of the split video's own parts were among them: every part's status ('failed' for the ones not
+   * stored), so the page keeps the row partly saved instead of resending the video.
+   */
   readonly parts: SplitPartAtFailure[] | undefined;
 
   constructor(
@@ -881,7 +884,7 @@ function replayFileOutcome(outcome: FileOutcome): FileResult {
     case 'storageChanged':
       throw new StorageChangedError(outcome.message, structuredClone(outcome.current), outcome.savedCount, {
         flushedBatches: structuredClone(outcome.flushedBatches),
-        parts: structuredClone(outcome.parts),
+        ...(outcome.parts ? { parts: structuredClone(outcome.parts) } : {}),
       });
     default:
       return outcome satisfies never;
@@ -956,7 +959,7 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
           flushedBatches: structuredClone(err.flushedBatches),
           ...(err.parts ? { parts: structuredClone(err.parts) } : {}),
         });
-      } else if (err instanceof StorageChangedError && err.flushedBatches && err.parts) {
+      } else if (err instanceof StorageChangedError && err.flushedBatches) {
         // Remembered so a retry reports the same parts instead of splitting the video again.
         rememberFileOutcome(session, key, run.runId, {
           kind: 'storageChanged',
@@ -964,7 +967,7 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
           current: structuredClone(err.current),
           savedCount: err.savedCount,
           flushedBatches: structuredClone(err.flushedBatches),
-          parts: structuredClone(err.parts),
+          ...(err.parts ? { parts: structuredClone(err.parts) } : {}),
         });
       }
       throw err;
@@ -1323,10 +1326,14 @@ async function splitRunFile(
       flushedBatches.push(await flushStaged(session, deps, run, false));
     } catch (err) {
       if (err instanceof StorageChangedError && flushedBatches.length > 0) {
-        // Some parts are already stored: report them, so the page doesn't requeue (and re-cut) the whole video.
+        // Report what this request stored. With some of this video's parts among it, also each part's status, so the
+        // page keeps the row partly saved rather than requeueing (and re-cutting) the whole video; otherwise the
+        // batches held only earlier files, and the video is requeued.
+        const now = partsAtFailure(STORAGE_CHANGED_PART);
+        const someSaved = now.some((p) => p.status === 'stored' || p.status === 'repeat');
         throw new StorageChangedError(err.message, err.current, err.savedCount, {
           flushedBatches: [...flushedBatches],
-          parts: partsAtFailure(STORAGE_CHANGED_PART),
+          ...(someSaved ? { parts: now } : {}),
         });
       }
       if (!(err instanceof BatchFlushError)) throw err;

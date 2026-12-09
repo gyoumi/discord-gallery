@@ -277,6 +277,25 @@
     }
   }
 
+  const STORAGE_CHANGED_PART = 'storage changed; upload the rest again';
+
+  // After a storage change ended the run. A split video with parts already saved isn't requeued (resent, it would be
+  // cut differently and could store parts twice): its unsent parts fail instead. Everything else unsaved is requeued.
+  function resetAfterStorageChange(runStats) {
+    for (const item of queue) {
+      const s = item.state;
+      if (s.status === 'split' && s.parts.some(isPartDone)) {
+        for (const part of s.parts) {
+          if (part.status === 'staged') {
+            const current = findPart(item, part.id);
+            if (current) unsavedPart(item, current, 'failed', STORAGE_CHANGED_PART, runStats);
+          }
+        }
+      }
+    }
+    resetUnstoredToQueued();
+  }
+
   // The queue item a server id belongs to: a file's own id, or one of a split video's parts.
   function itemForServerId(id) {
     return itemByServerId.get(id) || queue.find((q) => serverIdsOf(q.state).includes(id)) || null;
@@ -1213,16 +1232,16 @@
         return 'halt';
       }
       if (fileRes.res.status === 409 && fileRes.data && fileRes.data.code === 'STORAGE_CHANGED') {
-        // A split that had stored some parts first: count those and keep the row partly saved, so the video isn't
-        // sent (and cut differently) again.
-        if (Array.isArray(fileRes.data.parts)) {
-          if (Array.isArray(fileRes.data.flushedBatches)) {
-            for (const batch of fileRes.data.flushedBatches) applyFlushedBatch(batch, runStats);
-          }
-          const reason = fileRes.data.error || 'Your storage destination changed during upload.';
-          setItemState(item, { status: 'split', parts: partsFromServer(item, fileRes.data.parts, runStats, reason) });
+        // Batches this request stored before the change (earlier files, or this video's first parts) were saved.
+        if (Array.isArray(fileRes.data.flushedBatches)) {
+          for (const batch of fileRes.data.flushedBatches) applyFlushedBatch(batch, runStats);
         }
-        resetUnstoredToQueued();
+        // With `parts`, some of this video's parts were saved: keep the row partly saved, so the video isn't sent (and
+        // cut differently) again. Without them it's requeued like any unsaved file.
+        if (Array.isArray(fileRes.data.parts)) {
+          setItemState(item, { status: 'split', parts: partsFromServer(item, fileRes.data.parts, runStats, STORAGE_CHANGED_PART) });
+        }
+        resetAfterStorageChange(runStats);
         dispatch({ type: 'FINISH' });
         if (fileRes.data.storage) {
           state.storage = fileRes.data.storage;
@@ -1315,7 +1334,7 @@
       return;
     }
     if (flushRes.res.status === 409 && flushRes.data && flushRes.data.code === 'STORAGE_CHANGED') {
-      resetUnstoredToQueued();
+      resetAfterStorageChange(runStats);
       dispatch({ type: 'FINISH' });
       if (flushRes.data.storage) {
         state.storage = flushRes.data.storage;

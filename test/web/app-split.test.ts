@@ -26,6 +26,11 @@
  *   - A 409 STORAGE_CHANGED for the current file that carries `parts`: the page applies its flushedBatches, marks the
  *     row "Partly saved: k of N parts" with "Part n: storage changed; upload the rest again" for the unsaved parts, and
  *     does not requeue that video (it is not sent again on the next Start); other unsaved files are requeued as today.
+ *   - The same holds when the storage changes later (409 STORAGE_CHANGED from the final POST /flush or a later file's
+ *     auto-flush) for a split row that already has stored/repeat parts: its staged parts become failed with "storage
+ *     changed; upload the rest again", the row says "Partly saved: k of N parts", and it is not sent again. A split row
+ *     with no stored/repeat part, and ordinary staged files, are requeued as before. A 409 with flushedBatches but no
+ *     parts applies those batches and requeues the current file.
  *   - Only MP4, MOV, M4V and WebM (by type or extension) are offered a split: any other video over the limit (e.g. an
  *     .avi of type video/x-msvideo) keeps the "will be skipped" warning, is never sent and never gets X-File-Kind.
  *
@@ -845,6 +850,143 @@ describe('app.js: oversized videos on the page', () => {
       badgesAfter.some((t) => t.includes('Partly saved: 2 of 4 parts')),
       `${what}: after the next run the clip row still says "Partly saved: 2 of 4 parts"; badge texts: ${JSON.stringify(badgesAfter)}`,
     ).toBe(true);
+  });
+
+  /** A fake /file for the storage-change cases: scripted first answers by name, 'staged' afterwards; records what was sent. */
+  function scriptedFiles(first: Record<string, Reply>, never: string[] = []) {
+    const sent: string[] = [];
+    let seq = 0;
+    const onFile = (f: { name: string }): Reply => {
+      const times = sent.filter((n) => n === f.name).length;
+      sent.push(f.name);
+      if (never.includes(f.name) && times > 0) return { status: 500, data: { error: `${f.name} must not be sent again` } };
+      if (times === 0 && first[f.name]) return first[f.name]!;
+      seq += 1;
+      return { data: { status: 'staged', id: `again-${seq}`, size: 1000, mime: 'image/jpeg', flushedBatches: [], totals: totals(0) } };
+    };
+    return { sent, onFile };
+  }
+
+  const STORAGE_REASON = 'storage changed; upload the rest again';
+  const splitPart = (prefix: string, n: number, status: string) => ({ id: `${prefix}${n}`, name: `${prefix} (part ${n} of 4)`, size: 900_000, mime: 'video/mp4', status });
+  const stagedPhoto = (id: string): Reply => ({ data: { status: 'staged', id, size: 1000, mime: 'image/jpeg', flushedBatches: [], totals: totals(0) } });
+  const partlyStoredSplit = (prefix: string): Reply => ({
+    data: {
+      status: 'split',
+      parts: [splitPart(prefix, 1, 'stored'), splitPart(prefix, 2, 'stored'), splitPart(prefix, 3, 'staged'), splitPart(prefix, 4, 'staged')],
+      flushedBatches: [
+        {
+          messageId: `${prefix}-m1`,
+          images: [
+            { id: `${prefix}1`, name: `${prefix} (part 1 of 4)`, mime: 'video/mp4' },
+            { id: `${prefix}2`, name: `${prefix} (part 2 of 4)`, mime: 'video/mp4' },
+          ],
+          ...emptyBatch,
+        },
+      ],
+      totals: totals(2, 0, 1),
+    },
+  });
+  const storageChanged = (extra: Record<string, unknown> = {}): Reply => ({
+    status: 409,
+    data: { code: 'STORAGE_CHANGED', error: 'Your storage changed during this upload.', storage: STORAGE, savedCount: 2, ...extra },
+  });
+
+  /** The clip row is partly saved: badge "Partly saved: 2 of 4 parts", parts 3-4 listed as storage changed, not queued or done. */
+  function expectPartlySaved(page: Awaited<ReturnType<typeof loadPage>>, name: string, what: string) {
+    const li = page.row(name);
+    const badges = li.querySelectorAll('.badge').map((b) => b.textContent);
+    expect(
+      badges.some((t) => t.includes('Partly saved: 2 of 4 parts')),
+      `${what}: ${name}'s badge says "Partly saved: 2 of 4 parts"; badge texts: ${JSON.stringify(badges)}`,
+    ).toBe(true);
+    for (const n of [3, 4]) {
+      expect(li.textContent, `${what}: ${name}'s staged part ${n} is now failed and listed as "Part ${n}: ${STORAGE_REASON}"; row text: ${li.textContent}`).toContain(
+        `Part ${n}: ${STORAGE_REASON}`,
+      );
+    }
+    expect(li.textContent, `${what}: ${name} is not requeued ("Queued"); row text: ${li.textContent}`).not.toContain('Queued');
+    expect(li.classList.contains('is-done'), `${what}: ${name} is not done; classes: ${li.className}`).toBe(false);
+  }
+
+  it('on a 409 STORAGE_CHANGED from the final /flush keeps a partly stored split as "Partly saved" and does not resend it, but requeues an all-staged split and a staged photo', async () => {
+    const files = scriptedFiles(
+      {
+        'photo.jpg': stagedPhoto('ph1'),
+        'clip.mp4': partlyStoredSplit('clip'),
+        'whole.mp4': {
+          data: {
+            status: 'split',
+            parts: [1, 2, 3, 4].map((n) => splitPart('whole', n, 'staged')),
+            flushedBatches: [],
+            totals: totals(2, 0, 1),
+          },
+        },
+      },
+      ['clip.mp4'],
+    );
+    let flushes = 0;
+    const page = await loadPage({
+      onFile: files.onFile,
+      onFlush: () => (++flushes === 1 ? storageChanged() : { data: { flushedBatch: null, totals: totals(2, 0, 1) } }),
+    });
+    page.addFiles([file('photo.jpg', 200_000, 'image/jpeg'), file('clip.mp4', 3.5 * MiB, 'video/mp4'), file('whole.mp4', 3.5 * MiB, 'video/mp4')]);
+    await page.startUpload();
+
+    const what = 'photo.jpg staged, clip.mp4 split with parts 1-2 stored and 3-4 staged, whole.mp4 split with all 4 parts staged, then the final /flush answered 409 STORAGE_CHANGED';
+    expect(files.sent, `${what}: setup: all three were sent once`).toEqual(['photo.jpg', 'clip.mp4', 'whole.mp4']);
+    expect(page.el('banner-storage').classList.contains('hidden'), `${what}: the usual storage-changed banner is shown`).toBe(false);
+    expectPartlySaved(page, 'clip.mp4', what);
+    for (const name of ['photo.jpg', 'whole.mp4']) {
+      const text = page.row(name).textContent;
+      expect(text, `${what}: ${name} had nothing stored, so it is requeued ("Queued") as before; row text: ${text}`).toContain('Queued');
+    }
+
+    await page.startUpload();
+    expect(files.sent.slice(3), `${what}: the next Start resends photo.jpg and whole.mp4, never clip.mp4`).toEqual(['photo.jpg', 'whole.mp4']);
+    expectPartlySaved(page, 'clip.mp4', `${what}, after the next run`);
+  });
+
+  it("on a 409 STORAGE_CHANGED from a later file's auto-flush keeps the earlier partly stored split as \"Partly saved\" and requeues the later files", async () => {
+    const files = scriptedFiles({ 'clip.mp4': partlyStoredSplit('clip'), 'later.jpg': storageChanged() }, ['clip.mp4']);
+    const page = await loadPage({ onFile: files.onFile, onFlush: () => ({ data: { flushedBatch: null, totals: totals(2, 0, 1) } }) });
+    page.addFiles([file('clip.mp4', 3.5 * MiB, 'video/mp4'), file('later.jpg', 200_000, 'image/jpeg'), file('other.jpg', 200_000, 'image/jpeg')]);
+    await page.startUpload();
+
+    const what = "clip.mp4 split with parts 1-2 stored and 3-4 staged, then later.jpg's auto-flush answered 409 STORAGE_CHANGED";
+    expect(files.sent, `${what}: setup: the run stopped at later.jpg, before other.jpg`).toEqual(['clip.mp4', 'later.jpg']);
+    expectPartlySaved(page, 'clip.mp4', what);
+    for (const name of ['later.jpg', 'other.jpg']) {
+      const text = page.row(name).textContent;
+      expect(text, `${what}: ${name} is requeued ("Queued") as today; row text: ${text}`).toContain('Queued');
+    }
+
+    await page.startUpload();
+    expect(files.sent.slice(2), `${what}: the next Start sends later.jpg and other.jpg, never clip.mp4`).toEqual(['later.jpg', 'other.jpg']);
+  });
+
+  it('on a 409 STORAGE_CHANGED with flushedBatches but no parts shows the earlier file stored and requeues the whole video', async () => {
+    const files = scriptedFiles({
+      'earlier.jpg': stagedPhoto('e1'),
+      'clip.mp4': storageChanged({
+        savedCount: 1,
+        flushedBatches: [{ messageId: 'm1', images: [{ id: 'e1', name: 'Earlier', mime: 'image/jpeg' }], ...emptyBatch }],
+      }),
+    });
+    const page = await loadPage({ onFile: files.onFile, onFlush: () => ({ data: { flushedBatch: null, totals: totals(1, 0, 1) } }) });
+    page.addFiles([file('earlier.jpg', 200_000, 'image/jpeg'), file('clip.mp4', 3.5 * MiB, 'video/mp4')]);
+    await page.startUpload();
+
+    const what = "earlier.jpg staged, then clip.mp4 answered 409 STORAGE_CHANGED whose flushedBatches stored earlier.jpg (as 'Earlier') and which has no parts";
+    const earlier = page.row('earlier.jpg');
+    expect(earlier.textContent, `${what}: earlier.jpg is shown stored ("Stored as Earlier"); row text: ${earlier.textContent}`).toContain('Stored as Earlier');
+    expect(earlier.classList.contains('is-done'), `${what}: earlier.jpg's row is done; classes: ${earlier.className}`).toBe(true);
+    const clip = page.row('clip.mp4').textContent;
+    expect(clip, `${what}: none of clip.mp4 was stored, so it goes back to the queue ("Queued"); row text: ${clip}`).toContain('Queued');
+    expect(clip, `${what}: clip.mp4 is not shown as partly saved; row text: ${clip}`).not.toContain('Partly saved');
+
+    await page.startUpload();
+    expect(files.sent.slice(2), `${what}: the next Start resends clip.mp4 only (earlier.jpg is already stored)`).toEqual(['clip.mp4']);
   });
 
   it('offers a split only to MP4, MOV, M4V and WebM: an .avi video over the limit is warned as skipped and never sent, while a .mov is sent with X-File-Kind: video', async () => {

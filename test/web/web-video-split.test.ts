@@ -48,11 +48,15 @@
  *     "storage changed; upload the rest again"), and the 409 body adds both. A keyed replay returns the same 409 body
  *     without splitting or storing again. When nothing was stored yet, the 409 body is unchanged (no flushedBatches or
  *     parts), so the page requeues the whole video.
+ *   - `parts` is attached only when at least one of this video's parts was stored (or a repeat). If the request's flushes
+ *     stored only earlier files before the storage changed, the 409 carries those batches as `flushedBatches` but no
+ *     `parts`, so the page applies them and requeues the whole video.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { placeKey, shortPlace } from '../../src/bot/views/storage.js';
 import { formatSize } from '../../src/bot/views/upload.js';
@@ -1220,6 +1224,39 @@ describe('the storage changing partway through a split', () => {
       'with nothing stored the 409 body keeps its old fields only (code, error, storage, savedCount), so the page requeues the whole video',
     ).toEqual(['code', 'error', 'savedCount', 'storage']);
     expect(body.savedCount, 'savedCount is 0').toBe(0);
+  });
+
+  it("carries flushedBatches but no parts when the split's pre-flush stored only an earlier file before the storage changed", { timeout: 60_000 }, async () => {
+    // A noisy JPEG big enough that it plus part 1 passes the byte threshold, so staging part 1 pre-flushes it alone.
+    const noise = { type: 'gaussian', mean: 128, sigma: 50 } as const;
+    const photo = await sharp({ create: { width: 160, height: 160, channels: 3, background: '#808080', noise } }).jpeg({ quality: 85 }).toBuffer();
+    const maxBytes = LIMIT;
+    let setDestination: (d: Destination) => void = () => {};
+    const { storeBatch, calls } = changingAfterFirstStore((d) => setDestination(d), dropped());
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { storeBatch, maxFilesPerMessage: 10, maxUploadBytes: maxBytes } });
+    setDestination = c.setDestination;
+    const runId = await c.startRun(['G1']);
+
+    const first = (await (await c.postFile(runId, 'earlier.jpg', photo)).json()) as FileJson & { size?: number };
+    expect(first.status, `setup: earlier.jpg (${photo.length} bytes) is staged`).toBe('staged');
+    const smallestPart = EXPECTED.part1.length;
+    expect(
+      (first.size ?? 0) + smallestPart > maxBytes && (first.size ?? 0) < maxBytes,
+      `setup: earlier.jpg (${first.size} bytes cleaned) plus a ~${smallestPart}-byte part is over the ${maxBytes}-byte flush threshold, so part 1 pre-flushes it alone`,
+    ).toBe(true);
+
+    const res = await c.postFile(runId, 'Kyoto trip.mp4', VIDEO, VIDEO_HEADERS);
+    const body = (await res.json()) as StorageChangedJson;
+    const what = "earlier.jpg staged; the split's part 1 pre-flushed it (stored), then the limit dropped before any part of the video was stored";
+    expect(res.status, `${what}: POST /file answers 409 (body ${JSON.stringify(body).slice(0, 300)})`).toBe(409);
+    expect(body.code, `${what}: code STORAGE_CHANGED`).toBe('STORAGE_CHANGED');
+    expect(calls.map((call) => call.ids), `${what}: setup: storeBatch stored only earlier.jpg`).toEqual([[first.id]]);
+    expect(
+      body.flushedBatches?.map((b) => ({ messageId: b.messageId, ids: b.images.map((i) => i.id) })),
+      `${what}: the 409 body carries flushedBatches with earlier.jpg's batch, so the page shows it stored`,
+    ).toEqual([{ messageId: 'msg-1', ids: [first.id] }]);
+    expect('parts' in body, `${what}: no part of the video was stored, so the 409 body has no parts (the page requeues the whole video); got ${JSON.stringify(body.parts)}`).toBe(false);
+    expect(body.savedCount, `${what}: savedCount counts earlier.jpg`).toBe(1);
   });
 
   it('throws a StorageChangedError carrying flushedBatches and parts from processBatchFile, and the keyed replay throws the same', { timeout: 60_000 }, async () => {
