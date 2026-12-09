@@ -461,7 +461,7 @@ function partList(numbers: number[]): string {
 /**
  * Downloads an oversized video to disk, cuts it into parts that fit the storage, and stores them like an upload. Parts
  * are posted at most ten and `MAX_UPLOAD_BYTES` at a time, so the bot never holds more in memory than an upload does;
- * each batch gets its own result. `onPosted` runs once the first batch is stored.
+ * each batch gets its own result. `onPosted` runs once a batch stores or files at least one part.
  */
 async function storeSplit(interaction: MessageComponentInteraction, request: SplitRequest, onPosted: () => void) {
   const { user } = interaction;
@@ -500,12 +500,17 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
           }
           const done = await storeReady(interaction.client, user, dest, accesses, ready, request.caption);
           const gone = new Set(done.gone.map((g) => g.id));
+          const storedBefore = stored.length;
           for (const [j, p] of group.entries()) if (!gone.has(ready[j]!.id)) stored.push(p + 1);
           // A gone part is named as the part, not as the video it was cut from.
-          const partNames = new Map(ready.map((r) => [r.id, r.name!]));
-          const named = { ...done, gone: done.gone.map((g) => ({ ...g, filename: partNames.get(g.id) ?? g.filename })) };
+          const partOf = new Map(group.map((p, j) => [ready[j]!.id, p + 1]));
+          const named = {
+            ...done,
+            gone: done.gone.map((g) => ({ ...g, filename: base, part: { n: partOf.get(g.id)!, of: split.parts.length } })),
+          };
           const result = uploadResultView({ ...named, rejected: [], splits: [] });
-          onPosted();
+          // A group whose parts all came back gone stored nothing, so the Split button stays usable.
+          if (stored.length > storedBefore) onPosted();
           // A reply can fail once the interaction's 15 minutes are up; the rest of the parts still need storing.
           await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result))).catch((error) =>
             console.warn('Split result reply failed', user.id, describeError(error)),
@@ -548,10 +553,10 @@ const splitOversized: ComponentHandler = {
       await storeSplit(interaction, request, () => {
         posted = true;
       });
-    } catch (error) {
-      // Put back for another try until the offer's hour is up; the timer set when it was made still removes it.
+    } finally {
+      // Nothing stored (it failed, or every part's earlier copy was deleted meanwhile): put back for another try until
+      // the offer's hour is up; the timer set when it was made still removes it.
       if (!posted && Date.now() < request.expires) splitRequests.set(key, request);
-      throw error;
     }
   },
 };

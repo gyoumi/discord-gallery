@@ -101,8 +101,11 @@ export type Repeat = {
 /** A file not added to a gallery that already held the same content. `byYou`: the uploader added that entry. */
 export type AlreadyIn = { gallery: string; name: string; by: string; byYou: boolean };
 
-/** A repeat whose earlier copy was deleted before it could be filed: not uploaded, and not posted again this time. */
-export type Gone = { id: string; filename: string };
+/**
+ * A repeat whose earlier copy was deleted before it could be filed: not uploaded, and not posted again this time.
+ * A split video's part has `part`, and `filename` is then the parts' base name.
+ */
+export type Gone = { id: string; filename: string; part?: { n: number; of: number } };
 
 export const GONE_REASON = 'its earlier copy was deleted during this upload; upload it again';
 
@@ -149,9 +152,11 @@ function clashNotes(clashes: { gallery: string; image: number; name: string; mim
 
 function rejectedLines(rejected: UploadSummary['rejected'], splits: SplitOffer[] = [], gone: Gone[] = []): string | null {
   if (!rejected.length && !gone.length) return null;
-  const lines = [...rejected, ...gone.map((g) => ({ filename: g.filename, reason: GONE_REASON }))].map(
-    (r) => `- ${safe(r.filename, 40)}: ${r.reason}`,
-  );
+  const lines = [
+    ...rejected.map((r) => `- ${safe(r.filename, 40)}: ${r.reason}`),
+    // Only a part's base name is shortened, so which part it was always shows.
+    ...gone.map((g) => `- ${safe(g.filename, 40)}${g.part ? ` ${safe(`(part ${g.part.n} of ${g.part.of})`)}` : ''}: ${GONE_REASON}`),
+  ];
   if (splits.length) lines.push('-# A video over the limit can be split into parts that each fit, at full quality.');
   if (rejected.some((r) => r.repeat)) {
     lines.push(

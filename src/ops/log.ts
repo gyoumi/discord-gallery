@@ -1,13 +1,12 @@
 import { extname } from 'node:path';
 
-function serializeError(err: Error): Record<string, unknown> {
-  const code = (err as { code?: unknown }).code;
-  return { name: err.name, message: err.message, stack: err.stack, ...(code !== undefined ? { code } : {}) };
-}
+// Errors become their category only: messages and stacks can quote filenames, query parameters or request payloads.
+const replacer = (_key: string, value: unknown) => (value instanceof Error ? describeError(value) : value);
 
-const replacer = (_key: string, value: unknown) => (value instanceof Error ? serializeError(value) : value);
-
-/** The JSON line for an event; undefined fields are dropped, and fields that can't be serialised become a marker. */
+/**
+ * The JSON line for an event; undefined fields are dropped, errors become `describeError` text, and fields that can't
+ * be serialised become a marker.
+ */
 export function formatEvent(evt: string, fields?: Record<string, unknown>): string {
   try {
     return JSON.stringify({ evt, ...fields }, replacer);

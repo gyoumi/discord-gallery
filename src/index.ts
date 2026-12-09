@@ -20,7 +20,7 @@ for (const kind of ['uncaughtException', 'unhandledRejection'] as const) {
   process.on(kind, (error: unknown) => {
     try {
       // Written synchronously: process.exit doesn't wait for an asynchronous stdout.
-      writeSync(1, `${formatEvent('crash', { kind, error, ...memorySnapshot(), top: topProcesses() })}\n`);
+      writeSync(1, `${formatEvent('crash', { kind, error: describeError(error), ...memorySnapshot(), top: topProcesses() })}\n`);
     } finally {
       process.exit(1);
     }
@@ -47,7 +47,7 @@ client.once(Events.ClientReady, (c) => {
 });
 client.on(Events.InteractionCreate, handleInteraction);
 // ShardError, not Error: an Error listener would also swallow listener rejections (captureRejections) that should crash.
-client.on(Events.ShardError, (error) => logEvent('gateway.error', { error, ...memorySnapshot() }));
+client.on(Events.ShardError, (error) => logEvent('gateway.error', { error: describeError(error), ...memorySnapshot() }));
 client.on(Events.Warn, (message) => logEvent('gateway.warn', { message, ...memorySnapshot() }));
 client.on(Events.ShardDisconnect, (event) => logEvent('gateway.disconnect', { code: event.code, ...memorySnapshot() }));
 client.on(Events.ShardReconnecting, () => logEvent('gateway.reconnecting', memorySnapshot()));

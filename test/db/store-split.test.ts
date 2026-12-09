@@ -74,7 +74,26 @@ vi.mock('../../src/core/users.js', async (importOriginal) => {
   return { ...actual, needsAvatarEmoji: vi.fn(async () => false) };
 });
 
+/**
+ * `beforeReuse`, when set, runs just before storeReady files repeats (reuseImages), after it looked them up: the moment
+ * an earlier copy can be deleted so its repeat comes back gone, even in a group where nothing new is posted.
+ */
+const reuse = vi.hoisted(() => ({ beforeReuse: null as null | (() => Promise<unknown>) }));
+vi.mock('../../src/core/uploads.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/core/uploads.js')>();
+  return {
+    ...actual,
+    reuseImages: async (...args: Parameters<typeof actual.reuseImages>) => {
+      const hook = reuse.beforeReuse;
+      reuse.beforeReuse = null;
+      if (hook) await hook();
+      return actual.reuseImages(...args);
+    },
+  };
+});
+
 const { storeUpload, uploadComponents } = await import('../../src/bot/upload.js');
+const { splitVideo } = await import('../../src/media/split.js');
 const client = await import('../../src/db/client.js');
 afterAll(() => client.sql.end());
 
@@ -132,7 +151,7 @@ function fakeDmUser(id: string, onPost: Record<number, () => Promise<unknown>> =
 const discordClient = { guilds: { cache: new Collection() } };
 
 /** Submits /upload's form with only `FILENAME`, a 30 MB video (over the 20 MB DM limit), and returns its Split button's key. */
-async function offerSplit(discordUser: User): Promise<string> {
+async function offerSplit(discordUser: User, filename = FILENAME): Promise<string> {
   const editReply = vi.fn(async (_view: unknown) => {});
   const interaction = {
     user: discordUser,
@@ -142,7 +161,7 @@ async function offerSplit(discordUser: User): Promise<string> {
     editReply,
   } as unknown as ModalSubmitInteraction;
   await storeUpload(interaction, {
-    files: [{ name: FILENAME, url: 'https://cdn.example/attachments/video', size: 30 * MB, contentType: 'video/mp4' }],
+    files: [{ name: filename, url: 'https://cdn.example/attachments/video', size: 30 * MB, contentType: 'video/mp4' }],
     galleryIds: [],
     caption: '',
     shown: 'dm',
@@ -223,6 +242,11 @@ function texts(payload: unknown): string[] {
   if (!payload || typeof payload !== 'object') return [];
   return Object.entries(payload).flatMap(([k, v]) => (k === 'content' && typeof v === 'string' ? [v] : texts(v)));
 }
+
+beforeEach(() => {
+  reuse.beforeReuse = null;
+  vi.mocked(splitVideo).mockClear();
+});
 
 const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 let spies: MockInstance[] = [];
@@ -366,5 +390,66 @@ describe('storing a split video', () => {
       `the failed second post is logged as 'Split stopped partway' and the undeliverable report as 'Partial split report failed'; console calls: ${JSON.stringify(lines)}`,
     ).toEqual([true, true]);
     expectNoFilenameInLogs('the second post, the follow-up and the DM all failed with Errors whose messages quote the filename');
+  });
+
+  it('keeps the full "(part n of N)" suffix on a gone part of a long-named video, shortening only the name', async () => {
+    const olive = await user(db, 'Olive');
+    const longName = 'Lakeside Secret Summer Holiday Video From The Family Cabin Trip 2026.mp4';
+    const earlierPart4 = await earlierUpload(olive.id, 'long part 4');
+    const dm = fakeDmUser(olive.id, { 2: () => startDelete(db, olive.id, earlierPart4) });
+    split.parts = sizesForGroups([3, 2, 4]).map((size, i) => ({ tag: `long part ${i + 1}`, size }));
+
+    const key = await offerSplit(dm.user, longName);
+    const { followUp } = await pressSplit(dm.user, key);
+
+    const secondGroup = texts(followUp.mock.calls[0]?.[0] ?? null).join('\n');
+    const goneLine = secondGroup.split('\n').find((l) => l.includes(GONE_REASON));
+    const shape = /^- (.+) \\\(part 4 of 9\\\): (.+)$/.exec(goneLine ?? '');
+    expect(
+      shape,
+      `the video "${longName}" (${longName.length} characters) was split into 9 parts and part 4 came back gone. Its line in ` +
+        `the parts 4–5 result should be "- <name, shortened to at most 40 characters> \\(part 4 of 9\\): ${GONE_REASON}": ` +
+        'only the name is shortened (as safe(name, 40) does today) and the markdown-escaped "(part 4 of 9)" suffix is kept in ' +
+        `full, not cut off. Got line: ${JSON.stringify(goneLine)}; result text:\n${secondGroup}`,
+    ).not.toBeNull();
+    const [, name, reason] = shape!;
+    expect(reason, 'the gone line ends with the gone reason').toBe(GONE_REASON);
+    expect(name!.length, `the shortened name before the suffix ("${name}") is at most 40 characters`).toBeLessThanOrEqual(40);
+    expect(name!.startsWith('Lakeside Secret Summer'), `the shortened name ("${name}") is the start of the video's name`).toBe(true);
+  });
+
+  it('lets the Split button be pressed again when its first group came back all gone and the next post failed', async () => {
+    const olive = await user(db, 'Olive');
+    // Part 1 repeats an earlier upload that's deleted just before it's filed, so the first group (part 1 alone) stores
+    // nothing; the post of the second group (part 2) then fails. Nothing at all was stored.
+    const earlierPart1 = await earlierUpload(olive.id, 'retry part 1');
+    reuse.beforeReuse = () => startDelete(db, olive.id, earlierPart1);
+    const dm = fakeDmUser(olive.id, {
+      1: async () => {
+        throw new Error('Discord is down');
+      },
+    });
+    split.parts = sizesForGroups([1, 1]).map((size, i) => ({ tag: `retry part ${i + 1}`, size }));
+
+    const key = await offerSplit(dm.user);
+    await expect(
+      pressSplit(dm.user, key),
+      "first press: part 1 is gone and part 2's post fails, so nothing was stored and the error reaches the user (the handler rethrows it)",
+    ).rejects.toThrow('Discord is down');
+    expect(vi.mocked(splitVideo), 'setup: the first press split the video once').toHaveBeenCalledTimes(1);
+    expect(await storedNames(olive.uploadsGalleryId), 'setup: no part of the video was stored by the first press').toEqual([]);
+
+    // Discord is back. Pressing the same button again should redo the split, not say the button has expired.
+    const second = pressSplit(dm.user, key);
+    await expect(
+      second,
+      'second press of the same Split button: a group whose parts all came back gone stored nothing, so it must not mark the ' +
+        'offer as used; with nothing stored, the button should still work and run the split again (not deny with "This button has expired")',
+    ).resolves.toBeDefined();
+    expect(vi.mocked(splitVideo), 'the second press runs the split again').toHaveBeenCalledTimes(2);
+    expect(
+      await storedNames(olive.uploadsGalleryId),
+      "after the second press both parts are stored (part 1's earlier copy is deleted, so it's stored afresh)",
+    ).toEqual(['Lakeside Secret 2026 (part 1 of 2)', 'Lakeside Secret 2026 (part 2 of 2)']);
   });
 });
