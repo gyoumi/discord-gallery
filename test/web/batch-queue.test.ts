@@ -280,7 +280,7 @@ describe('batch upload receiving and byte thresholds', () => {
     expect(session.activeRun?.staged, 'rejected pending file is not staged').toEqual([]);
     expect(session.activeRun?.stagedBytes, 'stagedBytes stays 0').toBe(0);
     expect(await readdir(tempDir), "rejected pending file's temp file removed").toEqual([]);
-    expect(session.totals, 'totals: 1 uploaded in 1 batch, 1 rejected').toEqual({ uploaded: 1, rejected: 1, batches: 1 });
+    expect(session.totals, 'totals: 1 uploaded in 1 batch, 1 rejected').toEqual({ uploaded: 1, rejected: 1, batches: 1, repeats: 0 });
 
     const final = await flushBatchRun(session, deps, runId);
     expect(final.flushedBatch, 'nothing left to flush at the end of the run').toBeNull();
@@ -311,7 +311,7 @@ describe('batch upload receiving and byte thresholds', () => {
 
     const pending = await processBatchFile(session, deps, { runId, filename: 'pending.mov', stream: toStream(Buffer.from('b')) });
     expect(pending.status, 'pending file stays staged after the pre-flush').toBe('staged');
-    if (pending.status !== 'rejected') {
+    if (pending.status !== 'rejected' && pending.status !== 'split') {
       expect(pending.flushedBatches, 'exactly one batch flushed in this request (the pre-flush)').toHaveLength(1);
       expect((session.activeRun as ActiveBatchRun | null)?.staged.map((s) => s.id), 'run.staged holds only the pending file').toEqual([pending.id]);
     }
@@ -378,7 +378,7 @@ describe('batch upload receiving and byte thresholds', () => {
     expect(result.status, 'file stages once the queue opens').toBe('staged');
     expect(prepareDepths, 'prepareMedia ran inside deps.queue').toEqual([1]);
 
-    const stagedId = result.status !== 'rejected' ? result.id : '';
+    const stagedId = result.status !== 'rejected' && result.status !== 'split' ? result.id : '';
     expect(await readdir(tempDir), 'only the staged prepared file remains in the run tempDir').toEqual([`${stagedId}.jpg`]);
     expect(await readdir(tempBaseDir), 'no received temp files left beside the run tempDir').toEqual([basename(tempDir)]);
 

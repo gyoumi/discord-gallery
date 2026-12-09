@@ -642,3 +642,10 @@ progress::-moz-progress-bar {
     height: 48px;
   }
 }
+
+.split-parts {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.8rem;
+  color: var(--warn);
+}

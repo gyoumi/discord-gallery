@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { WriteStream } from 'node:fs';
-import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +9,13 @@ import type { Destination, Ready } from '../bot/upload.js';
 import { placeKey, shortPlace } from '../bot/views/storage.js';
 import { formatSize, GONE_REASON, MAX_FILES_PER_MESSAGE, type AlreadyIn, type Gone } from '../bot/views/upload.js';
 import { Denied } from '../core/errors.js';
-import { cleanCaption, cleanName } from '../core/names.js';
+import { cleanCaption, cleanName, defaultName, partName } from '../core/names.js';
 import type { GalleryAccess } from '../core/permissions.js';
 import { newImageId } from '../core/uploads.js';
 import { prepareMedia, Rejected, type PreparedImage } from '../media/prepare.js';
-import { describeJpegStructure, type JpegStructure } from '../media/strip.js';
+import { MAX_SPLIT_BYTES, splitVideo, type Split } from '../media/split.js';
+import { describeJpegStructure, detectFormat, type JpegStructure } from '../media/strip.js';
+import { detectVideo } from '../media/video.js';
 import { describeError, logEvent, logExt } from '../ops/log.js';
 import { mb, memorySnapshot, rssSteps } from '../ops/memory.js';
 import { TEMP_DIR_PREFIX, type BatchSession, type BatchTotals } from './sessions.js';
@@ -30,6 +32,14 @@ export const WEB_FLUSH_BYTES = 25 * 1024 * 1024;
  * in memory on the 512 MB VM. /upload keeps the destination's full limit.
  */
 export const WEB_MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+/**
+ * The size the web page aims a split video's parts at, for the page's per-file limit `sizeLimit`. Cleaning a part holds
+ * the raw and cleaned part in memory with copies (about 3x its size), and a send of a part costs several times its size
+ * too, so parts aim at the 25 MiB send budget the page already uses (WEB_FLUSH_BYTES) on the 512 MB VM. It's a target:
+ * where keyframes are far apart a part can still come out up to `sizeLimit`.
+ */
+export const webSplitPartBytes = (sizeLimit: number) => Math.min(sizeLimit, WEB_FLUSH_BYTES);
 
 /** The web page's per-file limit for `dest`, and the "over ..." text that names whichever limit binds. */
 export function webLimit(dest: Destination): { sizeLimit: number; overLimit: string } {
@@ -137,7 +147,24 @@ export type ActiveBatchRun = {
 export type FileOutcome =
   | { kind: 'result'; result: FileResult }
   // Plain data only: the error's cause (e.g. a Discord HTTPError) can hold the uploaded file buffers.
-  | { kind: 'flushFailed'; message: string; status: number; failedIds: string[]; savedCount: number };
+  | {
+      kind: 'flushFailed';
+      message: string;
+      status: number;
+      failedIds: string[];
+      savedCount: number;
+      flushedBatches: FlushedBatch[];
+      parts?: SplitPartAtFailure[];
+    }
+  // A split whose storage changed after this request stored something (`parts` when some were its own parts).
+  | {
+      kind: 'storageChanged';
+      message: string;
+      current: Destination;
+      savedCount: number;
+      flushedBatches: FlushedBatch[];
+      parts?: SplitPartAtFailure[];
+    };
 
 export type FileResult =
   | {
@@ -166,19 +193,59 @@ export type FileResult =
       mime: string;
       flushedBatches: FlushedBatch[];
       totals: BatchTotals;
+    }
+  | {
+      /** A video over the per-file limit (sent with `video: true`), cut into parts each staged or rejected on its own. */
+      status: 'split';
+      parts: SplitPartResult[];
+      flushedBatches: FlushedBatch[];
+      totals: BatchTotals;
     };
+
+/** One part of a split video, as of the response: 'stored' or 'repeat' when a flush during the request sent it. */
+export type SplitPartResult = {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  status: 'staged' | 'stored' | 'repeat' | 'rejected';
+  reason?: string;
+};
+
+/**
+ * A split's part when one of its flushes failed: 'failed' for parts in the failed flush or never flushed; the others as
+ * in a split result.
+ */
+export type SplitPartAtFailure = Omit<SplitPartResult, 'status'> & { status: SplitPartResult['status'] | 'failed' };
 
 export class StorageChangedError extends Error {
   override name = 'StorageChangedError';
   readonly current: Destination;
   readonly savedCount: number;
+  /** Set when a split's request had stored something before the storage changed: the batches it stored. */
+  readonly flushedBatches: FlushedBatch[] | undefined;
+  /**
+   * Set when some of the split video's own parts were among them: every part's status ('failed' for the ones not
+   * stored), so the page keeps the row partly saved instead of resending the video.
+   */
+  readonly parts: SplitPartAtFailure[] | undefined;
 
-  constructor(message: string, current: Destination, savedCount: number) {
+  constructor(
+    message: string,
+    current: Destination,
+    savedCount: number,
+    opts: { flushedBatches?: FlushedBatch[]; parts?: SplitPartAtFailure[] } = {},
+  ) {
     super(message);
     this.current = current;
     this.savedCount = savedCount;
+    this.flushedBatches = opts.flushedBatches;
+    this.parts = opts.parts;
   }
 }
+
+/** The reason for a split's parts not stored when the storage changed partway. */
+const STORAGE_CHANGED_PART = 'storage changed; upload the rest again';
 
 /** How many recent final-flush results each session keeps for retried POST /flush. */
 const MAX_SAVED_FINAL_FLUSHES = 5;
@@ -204,15 +271,32 @@ export type FinalFlushResult = { flushedBatch: FlushedBatch | null; totals: Batc
 
 export class BatchFlushError extends Error {
   override name = 'BatchFlushError';
+  /** The ids in the storeBatch call that failed. */
   readonly failedIds: string[];
   readonly savedCount: number;
   readonly status: number;
+  /** Batches stored earlier in the same request (a split's earlier parts) before this one failed; [] if none. */
+  readonly flushedBatches: FlushedBatch[];
+  /** Set when the flush failed while staging a split video's parts: each part's status at that point. */
+  readonly parts: SplitPartAtFailure[] | undefined;
 
-  constructor(message: string, opts: { failedIds: string[]; savedCount: number; status: number; cause?: unknown }) {
+  constructor(
+    message: string,
+    opts: {
+      failedIds: string[];
+      savedCount: number;
+      status: number;
+      flushedBatches?: FlushedBatch[];
+      parts?: SplitPartAtFailure[];
+      cause?: unknown;
+    },
+  ) {
     super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
     this.failedIds = opts.failedIds;
     this.savedCount = opts.savedCount;
     this.status = opts.status;
+    this.flushedBatches = opts.flushedBatches ?? [];
+    this.parts = opts.parts;
   }
 }
 
@@ -612,6 +696,7 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
     run.savedCount += batch.images.length;
     session.totals.uploaded += batch.images.length;
     session.totals.rejected += batch.gone.length;
+    session.totals.repeats += batch.repeats.length;
     // Not uploaded, so the same file may be sent again in this run.
     for (const { id } of batch.gone) {
       const item = items.find((i) => i.id === id);
@@ -721,6 +806,11 @@ type BatchFileInput = {
   customName?: string | null;
   contentType?: string | null;
   contentLength?: number | null;
+  /**
+   * The page says the file is a video (X-File-Kind: video): it may be received up to MAX_SPLIT_BYTES, and one over the
+   * per-file limit is split into parts if its bytes are a video too.
+   */
+  video?: boolean;
   /** Client-chosen key for this file; a retry with the same key and runId gets the first attempt's outcome, even after a takeover. */
   fileKey?: string;
   stream: AsyncIterable<Buffer | Uint8Array>;
@@ -753,8 +843,9 @@ function logFile(
   runId: string,
   filename: string,
   timing: FileTiming,
-  outcome: FileResult['status'] | 'replayed',
+  outcome: FileResult['status'] | 'replayed' | 'flushFailed',
   reason?: string,
+  parts?: number,
 ): void {
   const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
   logEvent('batch.file', {
@@ -763,6 +854,7 @@ function logFile(
     ext: logExt(filename),
     bytes: mb(timing.bytes),
     outcome,
+    parts,
     receiveMs: timing.receiveMs,
     prepareMs: timing.prepareMs,
     rssMb,
@@ -785,8 +877,15 @@ function replayFileOutcome(outcome: FileOutcome): FileResult {
         failedIds: [...outcome.failedIds],
         savedCount: outcome.savedCount,
         status: outcome.status,
+        flushedBatches: structuredClone(outcome.flushedBatches),
+        ...(outcome.parts ? { parts: structuredClone(outcome.parts) } : {}),
       });
     }
+    case 'storageChanged':
+      throw new StorageChangedError(outcome.message, structuredClone(outcome.current), outcome.savedCount, {
+        flushedBatches: structuredClone(outcome.flushedBatches),
+        ...(outcome.parts ? { parts: structuredClone(outcome.parts) } : {}),
+      });
     default:
       return outcome satisfies never;
   }
@@ -810,16 +909,42 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
+    const timing: FileTiming = { bytes: 0, receiveMs: 0, prepareMs: 0 };
     const handle = async () => {
-      const timing: FileTiming = { bytes: 0, receiveMs: 0, prepareMs: 0 };
       const result = await processRunFile(session, deps, run, input, timing);
-      logFile(session, run.runId, input.filename, timing, result.status, result.status === 'rejected' ? result.reason : undefined);
+      switch (result.status) {
+        case 'rejected':
+          logFile(session, run.runId, input.filename, timing, result.status, result.reason);
+          break;
+        case 'split':
+          logFile(session, run.runId, input.filename, timing, result.status, undefined, result.parts.length);
+          break;
+        case 'staged':
+        case 'stored':
+        case 'repeat':
+          logFile(session, run.runId, input.filename, timing, result.status);
+          break;
+        default:
+          result satisfies never;
+      }
       return result;
     };
 
-    if (key === undefined) return handle();
+    const handleLogged = async () => {
+      try {
+        return await handle();
+      } catch (err) {
+        // A split that stopped at a failed send still gets its line (the flush logged its own error).
+        if (err instanceof BatchFlushError && err.parts) {
+          logFile(session, run.runId, input.filename, timing, 'flushFailed', undefined, err.parts.length);
+        }
+        throw err;
+      }
+    };
+
+    if (key === undefined) return handleLogged();
     try {
-      const result = await handle();
+      const result = await handleLogged();
       rememberFileOutcome(session, key, run.runId, { kind: 'result', result });
       return result;
     } catch (err) {
@@ -830,6 +955,19 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
           status: err.status,
           failedIds: [...err.failedIds],
           savedCount: err.savedCount,
+          // Plain data: FlushedBatch holds only ids, names and strings.
+          flushedBatches: structuredClone(err.flushedBatches),
+          ...(err.parts ? { parts: structuredClone(err.parts) } : {}),
+        });
+      } else if (err instanceof StorageChangedError && err.flushedBatches) {
+        // Remembered so a retry reports the same parts instead of splitting the video again.
+        rememberFileOutcome(session, key, run.runId, {
+          kind: 'storageChanged',
+          message: err.message,
+          current: structuredClone(err.current),
+          savedCount: err.savedCount,
+          flushedBatches: structuredClone(err.flushedBatches),
+          ...(err.parts ? { parts: structuredClone(err.parts) } : {}),
         });
       }
       throw err;
@@ -857,27 +995,37 @@ async function processRunFile(
     };
   };
 
-  if (input.contentLength != null && Number.isFinite(input.contentLength) && input.contentLength > run.sizeLimit) {
+  // A video may be received up to the split ceiling; whether it really is one is checked once it's on disk.
+  const receiveLimit = input.video ? Math.max(run.sizeLimit, MAX_SPLIT_BYTES) : run.sizeLimit;
+  const overReceiveLimit = (bytes: number) =>
+    input.video ? `${formatSize(bytes)}, ${OVER_SPLIT_LIMIT}` : tooBig(bytes);
+
+  if (input.contentLength != null && Number.isFinite(input.contentLength) && input.contentLength > receiveLimit) {
     await cancelStream(input.stream);
     timing.bytes = input.contentLength;
-    return reject(tooBig(input.contentLength));
+    return reject(overReceiveLimit(input.contentLength));
   }
 
   // Receive the body outside deps.queue so slow uploads never hold up other sessions' work.
   const receivedPath = join(run.tempDir, `received-${randomBytes(9).toString('base64url')}`);
   const receiveStarted = performance.now();
-  const received = await receiveToFile(input.stream, receivedPath, run.sizeLimit, session.receiveAbort.signal, input.onProgress);
+  const received = await receiveToFile(input.stream, receivedPath, receiveLimit, session.receiveAbort.signal, input.onProgress);
   timing.receiveMs = roundMs(receiveStarted);
   timing.bytes = received.kind === 'empty' ? 0 : received.bytes;
   switch (received.kind) {
     case 'tooBig':
-      return reject(run.overLimit);
+      return reject(input.video ? OVER_SPLIT_LIMIT : run.overLimit);
     case 'empty':
       return reject('file is empty');
     case 'received':
       break;
     default:
       received satisfies never;
+  }
+
+  if (received.bytes > run.sizeLimit) {
+    // Only a video can get here (see receiveLimit): it's split into parts that each fit, or rejected.
+    return splitRunFile(session, deps, run, input, timing, receivedPath, received.bytes, reject);
   }
 
   type StageOutcome = { ok: false; result: FileResult } | { ok: true; staged: StagedFile };
@@ -1021,6 +1169,243 @@ async function processRunFile(
     return { status: 'rejected', filename: input.filename, reason: GONE_REASON, flushedBatches, totals: base.totals };
   }
   return { status: 'stored', ...base };
+}
+
+const OVER_SPLIT_LIMIT = `over the ${formatSize(MAX_SPLIT_BYTES)} the bot can split`;
+
+/** The first bytes of `path`, enough to tell a video's container. */
+async function readHead(path: string): Promise<Buffer> {
+  const handle = await open(path);
+  try {
+    const buf = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** A split part moved into the run's temp dir, waiting to be staged. */
+type LoosePart = { id: string; tempPath: string; size: number; sha256: string };
+
+/**
+ * Splits the received video at `receivedPath` (over run.sizeLimit) into parts and stages each like a file of its own;
+ * runs inside session.serial. The received original is removed before any flush, and the split directory on every path,
+ * so afterwards the run's temp dir holds only the staged parts.
+ */
+async function splitRunFile(
+  session: BatchSession,
+  deps: BatchDeps,
+  run: ActiveBatchRun,
+  input: BatchFileInput,
+  timing: FileTiming,
+  receivedPath: string,
+  bytes: number,
+  reject: (reason: string) => FileResult,
+): Promise<FileResult> {
+  const splitDir = join(run.tempDir, `split-${randomBytes(9).toString('base64url')}`);
+  // Parts moved out of splitDir and not yet staged (or removed); deleted if anything fails.
+  const loose = new Map<string, LoosePart>();
+  const assertActive = () => {
+    if (session.closed || session.activeRun !== run) throw new InvalidRunError('Batch upload run is not active.');
+  };
+  const removeLoose = async (part: LoosePart) => {
+    loose.delete(part.id);
+    await rm(part.tempPath, { force: true }).catch(() => {});
+  };
+
+  type SplitOutcome = { ok: false; result: FileResult } | { ok: true; split: Split; parts: LoosePart[] };
+
+  let parts: LoosePart[];
+  let split: Split;
+  let prepareStarted: number | null = null;
+  try {
+    const head = await readHead(receivedPath);
+    // Only a video the bot can split: anything else over the limit is rejected as it always was.
+    if (detectFormat(head) !== 'unknown' || detectVideo(head) === null) {
+      return reject(`${formatSize(bytes)}, ${run.overLimit}`);
+    }
+
+    const outcome = await deps
+      .queue<SplitOutcome>(async () => {
+        assertActive();
+        prepareStarted = performance.now();
+        const { rssMb, availMb, heapTotalMb, rssAnonMb, rssFileMb } = memorySnapshot();
+        logEvent('batch.file.start', {
+          session: shortId(session.id),
+          run: shortId(run.runId),
+          ext: logExt(input.filename),
+          bytes: mb(bytes),
+          rssMb,
+          availMb,
+          heapTotalMb,
+          rssAnonMb,
+          rssFileMb,
+        });
+
+        await mkdir(splitDir);
+        let result: Split;
+        try {
+          result = await splitVideo(receivedPath, splitDir, run.sizeLimit, webSplitPartBytes(run.sizeLimit));
+        } catch (error) {
+          assertActive();
+          if (error instanceof Rejected) return { ok: false, result: reject(error.message) };
+          // Not the raw error: ffmpeg's output can quote the file's own metadata.
+          console.error('Splitting batch upload failed', logExt(input.filename), describeError(error));
+          return { ok: false, result: reject("couldn't be split") };
+        }
+        // The original isn't needed once it's cut, and would otherwise sit on disk through the flushes below.
+        await rm(receivedPath, { force: true });
+        assertActive();
+
+        const moved: LoosePart[] = [];
+        for (const part of result.parts) {
+          const id = newImageId();
+          const loosePart = { id, tempPath: join(run.tempDir, `${id}.${result.ext}`), size: part.size, sha256: part.sha256 };
+          await rename(part.file, loosePart.tempPath);
+          loose.set(id, loosePart);
+          moved.push(loosePart);
+        }
+        await rm(splitDir, { recursive: true, force: true });
+        assertActive();
+        return { ok: true, split: result, parts: moved };
+      })
+      .finally(() => {
+        if (prepareStarted !== null) timing.prepareMs = roundMs(prepareStarted);
+      });
+    if (!outcome.ok) return outcome.result;
+    ({ split, parts } = outcome);
+  } catch (err) {
+    for (const part of [...loose.values()]) await removeLoose(part);
+    throw err;
+  } finally {
+    await rm(receivedPath, { force: true }).catch(() => {});
+    await rm(splitDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
+  const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
+  const flushedBatches: FlushedBatch[] = [];
+  const base = optionalCleanName(input.customName) ?? defaultName(input.filename, split.meta.takenAt);
+  const entries = parts.map((part, i) => ({
+    id: part.id,
+    name: partName(base, i + 1, parts.length),
+    size: part.size,
+    mime: split.mime,
+  }));
+  // Parts handled so far, in order: staged (maybe since flushed) or rejected.
+  const results: SplitPartResult[] = [];
+
+  /** `r` updated with what this request's flushes so far did with it. */
+  const asSent = (r: SplitPartResult): SplitPartResult => {
+    if (r.status !== 'staged') return r;
+    for (const batch of flushedBatches) {
+      if (batch.images.some((image) => image.id === r.id)) return { ...r, status: 'stored' };
+      const repeat = batch.repeats.find((rp) => rp.id === r.id);
+      // Filed under the earlier copy's name, as for a single repeated file.
+      if (repeat) return { ...r, status: 'repeat', name: repeat.name };
+      // Already counted in totals.rejected by the flush.
+      if (batch.gone.some((g) => g.id === r.id)) return { ...r, status: 'rejected', reason: GONE_REASON };
+    }
+    return r;
+  };
+
+  /** Every part when a flush failed: parts in it, or never reached, are 'failed'. */
+  const partsAtFailure = (reason?: string): SplitPartAtFailure[] =>
+    entries.map((entry): SplitPartAtFailure => {
+      const failed = { status: 'failed' as const, ...(reason ? { reason } : {}) };
+      const handled = results.find((r) => r.id === entry.id);
+      if (!handled) return { ...entry, ...failed };
+      const now = asSent(handled);
+      return now.status === 'staged' ? { ...now, ...failed } : now;
+    });
+
+  // A failed flush still reports the batches this request stored before it (earlier parts) and where each part got to.
+  const flush = async () => {
+    try {
+      flushedBatches.push(await flushStaged(session, deps, run, false));
+    } catch (err) {
+      if (err instanceof StorageChangedError && flushedBatches.length > 0) {
+        // Report what this request stored. With some of this video's parts among it, also each part's status, so the
+        // page keeps the row partly saved rather than requeueing (and re-cutting) the whole video; otherwise the
+        // batches held only earlier files, and the video is requeued.
+        const now = partsAtFailure(STORAGE_CHANGED_PART);
+        const someSaved = now.some((p) => p.status === 'stored' || p.status === 'repeat');
+        throw new StorageChangedError(err.message, err.current, err.savedCount, {
+          flushedBatches: [...flushedBatches],
+          ...(someSaved ? { parts: now } : {}),
+        });
+      }
+      if (!(err instanceof BatchFlushError)) throw err;
+      throw new BatchFlushError(err.message, {
+        failedIds: err.failedIds,
+        savedCount: err.savedCount,
+        status: err.status,
+        flushedBatches: [...flushedBatches],
+        parts: partsAtFailure(),
+        cause: err.cause,
+      });
+    }
+  };
+  const rejectPart = async (part: LoosePart, entry: Omit<SplitPartResult, 'status'>, reason: string) => {
+    await removeLoose(part);
+    session.totals.rejected += 1;
+    results.push({ ...entry, status: 'rejected', reason });
+  };
+
+  try {
+    for (const [i, part] of parts.entries()) {
+      assertActive();
+      const entry = entries[i]!;
+      if (part.size > run.sizeLimit) {
+        await rejectPart(part, entry, `${formatSize(part.size)}, ${run.overLimit}`);
+        continue;
+      }
+      const firstIndex = run.seenHashes.get(part.sha256);
+      if (firstIndex !== undefined) {
+        await rejectPart(part, entry, `the same video as file ${firstIndex}`);
+        continue;
+      }
+
+      if (run.staged.length > 0 && (run.staged.length >= maxFiles || run.stagedBytes + part.size > maxBytes)) {
+        await flush();
+        // The flush refreshed run.sizeLimit; this part may no longer fit.
+        if (part.size > run.sizeLimit) {
+          await rejectPart(part, entry, `${formatSize(part.size)}, ${run.overLimit}`);
+          continue;
+        }
+      }
+      assertActive();
+
+      run.staged.push({
+        id: part.id,
+        tempPath: part.tempPath,
+        originalFilename: input.filename,
+        ext: split.ext,
+        mime: split.mime,
+        size: part.size,
+        sha256: part.sha256,
+        meta: split.meta,
+        customName: entry.name,
+      });
+      loose.delete(part.id);
+      run.stagedBytes += part.size;
+      run.acceptedSeq += 1;
+      run.seenHashes.set(part.sha256, run.acceptedSeq);
+      results.push({ ...entry, status: 'staged' });
+    }
+
+    if (run.staged.length >= maxFiles || run.stagedBytes >= maxBytes) {
+      await flush();
+    }
+  } catch (err) {
+    for (const part of [...loose.values()]) await removeLoose(part);
+    throw err;
+  }
+
+  const final = results.map(asSent);
+
+  return { status: 'split', parts: final, flushedBatches, totals: { ...session.totals } };
 }
 
 export async function flushBatchRun(

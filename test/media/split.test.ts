@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
-import { batches, estimateParts, splitVideo } from '../../src/media/split.js';
+import { batches, estimateParts, MAX_SPLIT_PACKETS, splitVideo } from '../../src/media/split.js';
 import { decodes, phoneVideo, probeVideo, VIDEO_LEAKS } from './video-fixtures.js';
 
 const dirs: string[] = [];
@@ -11,12 +12,12 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function split(original: Buffer, maxPartBytes: number) {
+async function split(original: Buffer, maxPartBytes: number, targetBytes?: number) {
   const dir = await mkdtemp(join(tmpdir(), 'split-test-'));
   dirs.push(dir);
   const input = join(dir, 'original');
   await writeFile(input, original);
-  return splitVideo(input, dir, maxPartBytes);
+  return targetBytes === undefined ? splitVideo(input, dir, maxPartBytes) : splitVideo(input, dir, maxPartBytes, targetBytes);
 }
 
 describe('splitVideo', () => {
@@ -85,6 +86,39 @@ describe('splitVideo', () => {
     await expect(split(original, Math.ceil(original.length / 3)), '8 s MP4 with a single keyframe, split three ways').rejects.toThrow(/keyframes/);
   });
 
+  it('aims cuts at targetBytes but only refuses keyframe runs over maxPartBytes, so parts may land between target and max', { timeout: 60_000 }, async () => {
+    // Keyframes every 2 s: four runs of about a quarter of the file each.
+    const original = await phoneVideo({ container: 'mp4', seconds: 8, keyframeEvery: 60 });
+    const target = Math.floor(original.length * 0.12);
+    const max = Math.ceil(original.length * 0.8);
+    const what = `8 s MP4 of ${original.length} bytes with a keyframe every 2 s (runs of about ${Math.round(original.length / 4)} bytes), split with maxPartBytes ${max} and targetBytes ${target}`;
+    const result = await split(original, max, target);
+    expect(
+      result.parts.length,
+      `${what}: every keyframe run is over the target, so cuts aimed at the target put each of the 4 runs in its own part (aiming at max instead would give 2 parts)`,
+    ).toBe(4);
+    let seconds = 0;
+    for (const [i, part] of result.parts.entries()) {
+      const data = await readFile(part.file);
+      expect(data.length, `${what}: part ${i + 1} is at most maxPartBytes`).toBeLessThanOrEqual(max);
+      expect(await decodes(data), `${what}: part ${i + 1} decodes without errors`).toBe(true);
+      seconds += (await probeVideo(data)).seconds;
+    }
+    expect(
+      result.parts.some((p) => p.size > target),
+      `${what}: target is not a ceiling, so parts over ${target} bytes are kept (sizes ${JSON.stringify(result.parts.map((p) => p.size))})`,
+    ).toBe(true);
+    expect(seconds, `${what}: the parts add up to the whole 8 s`).toBeCloseTo(8, 0);
+
+    await expect(
+      split(original, target, target),
+      `the same video with maxPartBytes = targetBytes = ${target} (below one keyframe run) is refused as before`,
+    ).rejects.toThrow(/keyframes are too far apart/);
+    await expect(split(original, target), `with targetBytes left out it defaults to maxPartBytes = ${target}, refused the same way`).rejects.toThrow(
+      /keyframes are too far apart/,
+    );
+  });
+
   it('refuses a file that is not a video', async () => {
     const jpeg = Buffer.concat([Buffer.from('ffd8ffe000104a46494600', 'hex'), Buffer.alloc(1000)]);
     await expect(split(jpeg, 100), 'a file starting like a JPEG').rejects.toThrow(/isn't a video the bot can split/);
@@ -102,5 +136,45 @@ describe('batches', () => {
   it('groups parts in order, up to a file count and a byte total per group', () => {
     expect(batches(Array(12).fill(10), 10, 1000), '12 small parts, 10 per message').toEqual([[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [10, 11]]);
     expect(batches([100, 100, 100, 40], 10, 250), '100-byte parts with 250 bytes per message').toEqual([[0, 1], [2, 3]]);
+  });
+});
+
+describe('MAX_SPLIT_PACKETS', () => {
+  it('is exported and is 3,000,000', () => {
+    expect(MAX_SPLIT_PACKETS, 'src/media/split.ts exports MAX_SPLIT_PACKETS = 3_000_000').toBe(3_000_000);
+  });
+
+  /*
+   * Seam: a stand-in `ffprobe` first on PATH. Asked for packets (`-show_entries packet=...`), it prints 3,000,001
+   * packet lines in ffprobe's compact format, alternating the real file's video (0) and audio (1) streams across its
+   * 2 seconds; any other call runs the real ffprobe. So no real video needs millions of frames, and src is untouched
+   * beyond the export.
+   */
+  it('refuses a video with more than MAX_SPLIT_PACKETS packets as "has too many frames to split safely"', { timeout: 120_000 }, async () => {
+    const realFfprobe = execFileSync('sh', ['-c', 'command -v ffprobe'], { encoding: 'utf8' }).trim();
+    const bin = await mkdtemp(join(tmpdir(), 'fake-ffprobe-'));
+    dirs.push(bin);
+    const count = 3_000_001;
+    const script = [
+      '#!/bin/sh',
+      'case "$*" in',
+      `  *packet=*) exec awk 'BEGIN { n = ${count}; for (i = 0; i < n; i++) printf "stream_index=%d|pts_time=%.6f|size=1|flags=%s\\n", i % 2, i * 2 / n, (i % 1000000 == 0 ? "K__" : "___") }' ;;`,
+      `  *) exec '${realFfprobe}' "$@" ;;`,
+      'esac',
+      '',
+    ].join('\n');
+    await writeFile(join(bin, 'ffprobe'), script);
+    await chmod(join(bin, 'ffprobe'), 0o755);
+    const original = await phoneVideo({ container: 'mp4', seconds: 2 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      await expect(
+        split(original, 10 * 2 ** 20),
+        `a 2 s MP4 whose ffprobe packet listing has ${count} packets (one more than 3,000,000) is refused with Rejected "has too many frames to split safely"`,
+      ).rejects.toThrow('has too many frames to split safely');
+    } finally {
+      process.env.PATH = path;
+    }
   });
 });

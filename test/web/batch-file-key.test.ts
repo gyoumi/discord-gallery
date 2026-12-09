@@ -161,7 +161,7 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     expect(retry, 'retry with the same fileKey returns the same staged result').toEqual(first);
     expect(prepareMedia, 'prepareMedia is not called again for the retried fileKey').toHaveBeenCalledTimes(1);
     expect(activeRun()?.staged.map((s) => s.id), 'run.staged still holds only the first copy').toEqual([
-      first.status !== 'rejected' ? first.id : '',
+      first.status !== 'rejected' && first.status !== 'split' ? first.id : '',
     ]);
     expect(session.totals, 'session totals are not changed by the replay').toEqual(totalsAfterFirst);
     expect(retryBody.settled(), "the retry's body stream is drained or cancelled, not left hanging").toBe(true);
@@ -197,7 +197,7 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     await processBatchFile(session, deps, { runId, filename: 'a.jpg', fileKey: 'key-a', stream: toStream(Buffer.from('a')) });
     const first = await processBatchFile(session, deps, { runId, filename: 'b.jpg', fileKey: 'key-b', stream: toStream(Buffer.from('b')) });
     expect(first.status, 'second file fills the batch and is stored by the auto-flush').toBe('stored');
-    expect(session.totals, 'totals after the auto-flush').toEqual({ uploaded: 2, rejected: 0, batches: 1 });
+    expect(session.totals, 'totals after the auto-flush').toEqual({ uploaded: 2, rejected: 0, batches: 1, repeats: 0 });
 
     const retryBody = trackedStream(Buffer.from('b'));
     const retry = await processBatchFile(session, deps, { runId, filename: 'b.jpg', fileKey: 'key-b', stream: retryBody.stream });
@@ -206,7 +206,7 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     expect(deps.storeBatch, 'storeBatch is not called again for the retried fileKey').toHaveBeenCalledTimes(1);
     expect(prepareMedia, 'prepareMedia is not called again for the retried fileKey').toHaveBeenCalledTimes(2);
     expect(activeRun()?.staged, 'nothing is staged by the replay').toEqual([]);
-    expect(session.totals, 'totals are not double-counted by the replay').toEqual({ uploaded: 2, rejected: 0, batches: 1 });
+    expect(session.totals, 'totals are not double-counted by the replay').toEqual({ uploaded: 2, rejected: 0, batches: 1, repeats: 0 });
     expect(retryBody.settled(), "the retry's body stream is drained or cancelled, not left hanging").toBe(true);
 
     const final = await flushBatchRun(session, deps, runId);
@@ -375,10 +375,10 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     const { runId: runB } = await startBatchRun(session, deps, { ...startInput, replaceRunId: runA });
     const underB = await processBatchFile(session, deps, { runId: runB, filename: 'k.jpg', fileKey: 'key-k', stream: toStream(Buffer.from('k')) });
     expect(underB.status, "key-k under run B is processed and staged into run B, not replayed from run A").toBe('staged');
-    expect(underB.status !== 'rejected' && underB.id, "run B's key-k gets its own image id").not.toBe(firstA.status !== 'rejected' && firstA.id);
+    expect(underB.status !== 'rejected' && underB.status !== 'split' && underB.id, "run B's key-k gets its own image id").not.toBe(firstA.status !== 'rejected' && firstA.status !== 'split' && firstA.id);
     expect(prepareMedia, "key-k under run B is prepared afresh").toHaveBeenCalledTimes(2);
     expect(activeRun()?.staged.map((s) => s.id), "run B's staged list holds run B's key-k file").toEqual([
-      underB.status !== 'rejected' ? underB.id : '',
+      underB.status !== 'rejected' && underB.status !== 'split' ? underB.id : '',
     ]);
   });
 
@@ -402,8 +402,8 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     const oldest = await processBatchFile(session, deps, { runId, filename: 'f0.jpg', fileKey: 'key-0', stream: toStream(Buffer.from('0')) });
     expect(prepareMedia, 'key-0 (evicted after 21 more distinct keys) is prepared afresh').toHaveBeenCalledTimes(23);
     expect(oldest.status, 'key-0 processed afresh is staged again').toBe('staged');
-    expect(oldest.status !== 'rejected' && oldest.id, 'key-0 processed afresh gets a new image id').not.toBe(
-      firstResults[0]!.status !== 'rejected' && firstResults[0]!.id,
+    expect(oldest.status !== 'rejected' && oldest.status !== 'split' && oldest.id, 'key-0 processed afresh gets a new image id').not.toBe(
+      firstResults[0]!.status !== 'rejected' && firstResults[0]!.status !== 'split' && firstResults[0]!.id,
     );
 
     const second = await processBatchFile(session, deps, { runId, filename: 'f1.jpg', fileKey: 'key-1', stream: toStream(Buffer.from('1')) });

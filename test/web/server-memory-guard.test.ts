@@ -70,6 +70,7 @@ describe('batch web server low-memory guard', () => {
       uploaded: 0,
       rejected: 0,
       batches: 0,
+      repeats: 0,
     });
     expect(log.named('batch.file'), 'a refused POST /file is not logged as a handled batch.file').toEqual([]);
   });

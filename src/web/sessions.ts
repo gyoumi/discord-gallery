@@ -20,6 +20,8 @@ export type BatchTotals = {
   uploaded: number;
   rejected: number;
   batches: number;
+  /** Files (or split parts) a flush filed under an earlier upload instead of storing again. */
+  repeats: number;
 };
 
 export type ActiveBatchRun = {
@@ -198,7 +200,7 @@ export function createSessionStore(opts: SessionStoreOptions = {}): BatchSession
         finalFlushes: new Map(),
         fileOutcomes: new Map(),
         receiveAbort: new AbortController(),
-        totals: { uploaded: 0, rejected: 0, batches: 0 },
+        totals: { uploaded: 0, rejected: 0, batches: 0, repeats: 0 },
         serial: serial(),
       };
       byId.set(session.id, session);
