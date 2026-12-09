@@ -191,6 +191,13 @@ describe('describeError', () => {
     expect(describeError(denied), "a Denied whose message names a file is described as just 'Denied'").toBe('Denied');
   });
 
+  it('keeps a name like DiscordAPIError[50035] but never a name that carries free text', () => {
+    const coded = Object.assign(new Error('x'), { name: 'DiscordAPIError[50035]' });
+    expect(describeError(coded), 'a Discord name with a numeric code is kept as-is').toBe('DiscordAPIError[50035]');
+    const texty = Object.assign(new Error('x'), { name: 'DiscordAPIError[Holiday Beach.jpg is invalid]' });
+    expect(describeError(texty), "a name carrying free text (here a filename) is replaced by 'Error'").toBe('Error');
+  });
+
   it('gives typeof for a non-Error value', () => {
     expect(describeError('Holiday.jpg failed'), "a thrown string is described as 'string', not its text").toBe('string');
     expect(describeError(42), "a thrown number is 'number'").toBe('number');

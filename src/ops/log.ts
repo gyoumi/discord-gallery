@@ -33,7 +33,9 @@ export function describeError(err: unknown): string {
   try {
     if (!(err instanceof Error)) return typeof err;
     const { status, code } = err as { status?: unknown; code?: unknown };
-    const parts = [String(err.name)];
+    // A name like DiscordAPIError[50035] carries a code; anything else unexpected (e.g. an OAuth error string) is dropped.
+    const name = String(err.name);
+    const parts = [/^[A-Za-z]\w{0,40}(\[\d{1,10}\])?$/.test(name) ? name : 'Error'];
     if (typeof status === 'number') parts.push(String(status));
     if ((typeof code === 'string' && /^[\w.-]{1,40}$/.test(code)) || typeof code === 'number') parts.push(String(code));
     return parts.join(' ');
