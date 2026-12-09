@@ -165,7 +165,7 @@ describe('posted views', () => {
   const posted = (entries: Entry[], kind: 'shared' | 'uploads' = 'shared', page = 2, pages = 3) =>
     galleryView({ access: access(kind), page: pageOf(entries, page, pages, 20), sort: 'newest', urls: entries.map((e) => `u/${e.filename}`), post });
 
-  it('browses by message, with Close instead of Post here and a disabled page indicator', () => {
+  it('browses by message, with Close instead of View together and a disabled page indicator', () => {
     const v = posted(Array.from({ length: 9 }, (_, i) => entry(i + 1)));
     expect(textOf(v)).toContain('## Kyoto\\_trip\n-# Page 2 of 3 · Newest first · Posted by Olive');
     expect(buttonsOf(v).map((b) => [b.custom_id, b.label, !!b.disabled])).toEqual([
@@ -226,12 +226,15 @@ describe('galleryView', () => {
     const customIds = nodes.flatMap((n) => (n.custom_id ? [n.custom_id] : []));
     expect(new Set(customIds).size).toBe(customIds.length);
     for (const id of customIds) expect(id.length).toBeLessThanOrEqual(100);
-    expect(buttonsOf(v).map((b) => [b.custom_id, b.label, !!b.disabled])).toEqual([
+    expect(
+      buttonsOf(v).map((b) => [b.custom_id, b.label, !!b.disabled]),
+      'private gallery view buttons [custom_id, label, disabled]: the last one posts publicly and is labelled "View together" (formerly "Post here")',
+    ).toEqual([
       [ids.page(GALLERY_ID, 1, 'newest'), '◀', false],
       [ids.jump(GALLERY_ID, 'newest'), '2 / 7', false],
       [ids.page(GALLERY_ID, 3, 'newest'), '▶', false],
       [ids.page(GALLERY_ID, 1, 'oldest'), '⇅ Newest', false],
-      [postIds.postGallery(GALLERY_ID, 2, 'newest'), 'Post here', false],
+      [postIds.postGallery(GALLERY_ID, 2, 'newest'), 'View together', false],
     ]);
     for (const o of optionsOf(v)) {
       expect(o.label.length).toBeLessThanOrEqual(100);
@@ -315,9 +318,18 @@ describe('entryView', () => {
 
   it('gives the uploader every action, other members only Remove, and My uploads no Remove; everyone may post', () => {
     const labels = (v: View) => buttonsOf(v).map((b) => b.label);
-    expect(labels(show(UPLOADER))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Remove from gallery', 'Delete everywhere', 'Post here']);
-    expect(labels(show('someone-else', { role: 'owner' }))).toEqual(['Remove from gallery', 'Post here']);
-    expect(labels(show(UPLOADER, { kind: 'uploads', role: 'owner' }))).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Delete everywhere', 'Post here']);
+    expect(
+      labels(show(UPLOADER)),
+      'image view button labels for the uploader in a shared gallery; the post button reads "View together" (formerly "Post here")',
+    ).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Remove from gallery', 'Delete everywhere', 'View together']);
+    expect(
+      labels(show('someone-else', { role: 'owner' })),
+      'image view button labels for a non-uploader owner; the post button reads "View together" (formerly "Post here")',
+    ).toEqual(['Remove from gallery', 'View together']);
+    expect(
+      labels(show(UPLOADER, { kind: 'uploads', role: 'owner' })),
+      'image view button labels in My uploads; the post button reads "View together" (formerly "Post here")',
+    ).toEqual(['Rename', 'Edit caption', 'Add to gallery', 'Delete everywhere', 'View together']);
     expect(buttonsOf(show(UPLOADER)).map((b) => b.custom_id)).toEqual([
       imageIds.rename(GALLERY_ID, entry(1).imageId),
       imageIds.caption(GALLERY_ID, entry(1).imageId),
@@ -349,6 +361,63 @@ describe('entryView', () => {
   it('uses the default avatar for users without one', () => {
     expect(avatarUrl('81431674457436160', null)).toMatch(/^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/[0-5]\.png$/);
     expect(avatarUrl('1', 'abc')).toBe('https://cdn.discordapp.com/avatars/1/abc.png?size=128');
+  });
+});
+
+describe('View together (the public post button, formerly "Post here")', () => {
+  const asMember = (kind: 'shared' | 'uploads' = 'shared'): GalleryAccess => ({ ...access(kind), role: 'member' });
+  const postButtonsOf = (v: View) => buttonsOf(v).filter((b) => b.custom_id.startsWith('post:g:') || b.custom_id.startsWith('post:i:'));
+
+  it('labels the gallery view button "View together" for a member, keeping the post:g:<gallery>:<page>:<sort> custom ID', () => {
+    const v = galleryView({ access: asMember(), page: pageOf([entry(1), entry(2)], 2, 3, 20), sort: 'oldest', urls: ['u/1', 'u/2'] });
+    const posts = postButtonsOf(v);
+    expect(
+      posts.map((b) => [b.custom_id, b.label]),
+      'a gallery member viewing page 2 sorted oldest-first privately should see exactly one public-post button, ' +
+        `custom_id "post:g:${GALLERY_ID}:2:oldest" (unchanged) and label "View together" (was "Post here")`,
+    ).toEqual([[`post:g:${GALLERY_ID}:2:oldest`, 'View together']]);
+    expect(postIds.postGallery(GALLERY_ID, 2, 'oldest'), 'postIds.postGallery custom ID format must not change').toBe(
+      `post:g:${GALLERY_ID}:2:oldest`,
+    );
+    const last = buttonsOf(v).at(-1)!;
+    expect(last.label, 'the "View together" button stays in the same position: last in the gallery view nav row').toBe('View together');
+  });
+
+  it('labels the image view button "View together" for a member who did not upload it, keeping the post:i:<gallery>:<image> custom ID', () => {
+    const e = entry(1);
+    const v = entryView({ access: asMember(), entry: e, url: 'https://cdn/1.jpg', viewerId: 'someone-else', galleries: ['Kyoto'] });
+    expect(
+      postButtonsOf(v).map((b) => [b.custom_id, b.label]),
+      'a non-uploader member opening an image privately should see exactly one public-post button, ' +
+        `custom_id "post:i:${GALLERY_ID}:${e.imageId}" (unchanged) and label "View together" (was "Post here")`,
+    ).toEqual([[`post:i:${GALLERY_ID}:${e.imageId}`, 'View together']]);
+    expect(postIds.postImage(GALLERY_ID, e.imageId), 'postIds.postImage custom ID format must not change').toBe(
+      `post:i:${GALLERY_ID}:${e.imageId}`,
+    );
+  });
+
+  it('never says "Post here" (any case) anywhere in the rendered gallery, image and posted views', () => {
+    const e = entry(1, { caption: 'Kinkaku-ji' });
+    const views: [string, View][] = [
+      ['private gallery view (owner)', render([entry(1), entry(2)], { page: 1, pages: 2, total: 12 })],
+      ['private gallery view (member)', galleryView({ access: asMember(), page: pageOf([entry(1)]), sort: 'newest', urls: ['u/1'] })],
+      ['private My uploads view', render([entry(1)], { kind: 'uploads' })],
+      ['empty private gallery view', galleryView({ access: access(), page: pageOf([]), sort: 'newest', urls: [] })],
+      [
+        'posted gallery view',
+        galleryView({ access: access(), page: pageOf([entry(1)]), sort: 'newest', urls: ['u/1'], post: { posterName: 'Olive' } }),
+      ],
+      ['image view (uploader)', entryView({ access: access(), entry: e, url: 'u', viewerId: e.uploaderId, galleries: ['Kyoto'] })],
+      ['image view (other member)', entryView({ access: asMember(), entry: e, url: 'u', viewerId: 'x', galleries: ['Kyoto'] })],
+      ['image view (My uploads)', entryView({ access: access('uploads'), entry: e, url: 'u', viewerId: e.uploaderId, galleries: [] })],
+      ['posted image view', publicEntryView({ entry: e, url: 'u', galleryName: 'Kyoto', posterName: 'Olive', posted: true })],
+      ['posted image details', publicEntryView({ entry: e, url: 'u', galleryName: null, posterName: 'Olive', posted: false })],
+    ];
+    for (const [name, v] of views) {
+      // Every user-facing string (text, button labels, menu labels and placeholders) is in the serialized view.
+      const json = JSON.stringify(v);
+      expect(json, `${name}: rendered view must not contain "Post here" (renamed to "View together")`).not.toMatch(/post here/i);
+    }
   });
 });
 

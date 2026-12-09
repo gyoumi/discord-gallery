@@ -102,13 +102,13 @@ export type GalleryPageView = {
   sort: Sort;
   urls: string[];
   notice?: string;
-  /** Set for a "Post here" message in a channel, which anyone there can browse. */
+  /** Set for a "View together" message in a channel, which anyone there can browse. */
   post?: { posterName: string };
 };
 
 /**
  * The gallery: a 3×3 grid without labels, page and sort buttons, and a menu to open any image's details. Private views
- * offer Post here; posted ones offer Close, and always blur flagged images since anyone may be looking.
+ * offer View together; posted ones offer Close, and always blur flagged images since anyone may be looking.
  */
 export function galleryView({ access, page, sort, urls, notice, post }: GalleryPageView): View {
   const { id, kind } = access.gallery;
@@ -143,7 +143,7 @@ export function galleryView({ access, page, sort, urls, notice, post }: GalleryP
     indicator,
     { ...button(pageId(page.page + 1, sort), '▶'), disabled: last },
     button(pageId(1, nextSort(sort)), SORT_BUTTONS[sort]),
-    post ? close : button(postIds.postGallery(id, page.page, sort), 'Post here'),
+    post ? close : button(postIds.postGallery(id, page.page, sort), 'View together'),
   );
   const details = select(
     post ? postIds.details : ids.details(id),

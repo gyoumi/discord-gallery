@@ -65,7 +65,7 @@ export async function refreshPostsShowing(imageIds: string[]): Promise<void> {
   for (const messageId of await postsShowing(db, imageIds)) await refresh(messageId);
 }
 
-/** Post here, from the gallery view (`g`) or the image view (`i`): a public copy in the current channel. */
+/** View together, from the gallery view (`g`) or the image view (`i`): a public copy in the current channel. */
 const postHere: ComponentHandler = {
   prefix: 'post',
   defer: 'update',

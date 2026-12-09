@@ -68,7 +68,7 @@ export function entryView({ access, entry: e, url, viewerId, galleries, notice }
   if (can.addImage(access, viewerId, e.uploaderId)) actions.push(button(ids.addTo(g, e.imageId), 'Add to gallery'));
   if (can.removeEntry(access)) actions.push(button(ids.remove(g, e.imageId), 'Remove from gallery'));
   if (e.uploaderId === viewerId) actions.push(button(ids.delete(g, e.imageId), 'Delete everywhere', ButtonStyle.Danger));
-  if (can.post(access)) actions.push(button(postIds.postImage(g, e.imageId), 'Post here'));
+  if (can.post(access)) actions.push(button(postIds.postImage(g, e.imageId), 'View together'));
   const rows = [actions.slice(0, 5), actions.slice(5)].filter((r) => r.length).map((r) => row(...r));
 
   return view(container(...entryBody(e, url, lines, spoilered(access.gallery.kind, e)), ...rows));

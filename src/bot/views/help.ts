@@ -10,7 +10,7 @@ export const HELP_TOPICS = {
     label: 'Getting started',
     body: [
       '## Help',
-      'Keep photos and videos in galleries and share them with friends, right in Discord. Only you can see the bot\'s replies unless you choose **Post here**.',
+      'Keep photos and videos in galleries and share them with friends, right in Discord. Only you can see the bot\'s replies unless you choose **View together**.',
       '### Getting started',
       '1. **Create a gallery** with `/create` and give it a name.',
       '2. **Upload photos and videos** with `/upload`: pick up to 10 files and the galleries to put them in. You can name them afterwards.',
@@ -53,7 +53,7 @@ export const HELP_TOPICS = {
       '## Viewing and posting',
       '- `/image` finds a photo or video by name in any gallery you can open.',
       '- A photo shows its name, caption, and who uploaded it. On your own photos, you can **Rename**, **Edit caption**, **Add to gallery**, or **Delete everywhere**. In a shared gallery, any member can **Remove from gallery**.',
-      '- **Post here** (on a gallery or photo) shows it to everyone in the channel, and anyone there can page through a posted gallery. Some servers don\'t let apps post publicly; in those servers, only you can see it.',
+      '- **View together** (on a gallery or photo) posts it in the channel so everyone there sees the same copy and can page through a gallery with you. Some servers don\'t let apps post publicly; in those servers, only you can see it.',
       '- **Close** takes a post down. Whoever posted it, or any member of the gallery, can close it.',
       MORE,
     ],
