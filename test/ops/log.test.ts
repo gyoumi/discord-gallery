@@ -116,6 +116,14 @@ describe('logEvent', () => {
 });
 
 describe('formatEvent', () => {
+  it("redacts an Error even when its own toJSON() would expose the message", () => {
+    const err = new Error('Holiday Beach.jpg upload failed');
+    Object.assign(err, { toJSON: () => ({ message: err.message }) });
+    const line = formatEvent('gateway.error', { error: err, nested: { err } });
+    expect(line, 'an Error with toJSON() is still logged as its category only, not its message').not.toContain('Holiday Beach');
+    expect(JSON.parse(line), 'both the top-level and the nested Error become describeError output').toMatchObject({ error: 'Error', nested: { err: 'Error' } });
+  });
+
   it('returns the JSON line with evt first, undefined fields dropped and Errors as describeError text, without printing anything', () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {

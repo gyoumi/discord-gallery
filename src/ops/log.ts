@@ -1,7 +1,11 @@
 import { extname } from 'node:path';
 
 // Errors become their category only: messages and stacks can quote filenames, query parameters or request payloads.
-const replacer = (_key: string, value: unknown) => (value instanceof Error ? describeError(value) : value);
+// Checks the holder's own value: JSON.stringify calls an Error's toJSON() before the replacer sees it.
+function replacer(this: Record<string, unknown>, key: string, value: unknown) {
+  const raw = this[key];
+  return raw instanceof Error ? describeError(raw) : value;
+}
 
 /**
  * The JSON line for an event; undefined fields are dropped, errors become `describeError` text, and fields that can't
