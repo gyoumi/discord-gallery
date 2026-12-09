@@ -218,7 +218,7 @@ describe('batch upload pipeline', () => {
         expect(result.status, '10th file triggers auto-flush and reports stored').toBe('stored');
         if (result.status !== 'rejected') {
           expect(result.flushedBatches, '10th file returns the flushed first batch').toHaveLength(1);
-          expect(result.totals, 'totals after 10th file auto-flush').toEqual({ uploaded: 10, rejected: 0, batches: 1 });
+          expect(result.totals, 'totals after 10th file auto-flush').toEqual({ uploaded: 10, rejected: 0, batches: 1, repeats: 0 });
         }
         expect(storedCalls, 'storeBatch called once after 10th file').toHaveLength(1);
         expect(storedCalls[0]!.ready, 'first flushed batch holds 10 prepared files').toHaveLength(10);
@@ -237,7 +237,7 @@ describe('batch upload pipeline', () => {
     expect(queue, '12 file prepares plus 2 flushes run through deps.queue (14 total)').toHaveBeenCalledTimes(14);
     expect(refreshAvatar, 'refreshAvatar called once at end of run').toHaveBeenCalledTimes(1);
     expect(refreshAvatar, 'refreshAvatar called with session userId').toHaveBeenCalledWith('u1');
-    expect(session.totals, 'session totals reflect 12 uploaded across 2 batches').toEqual({ uploaded: 12, rejected: 0, batches: 2 });
+    expect(session.totals, 'session totals reflect 12 uploaded across 2 batches').toEqual({ uploaded: 12, rejected: 0, batches: 2, repeats: 0 });
     expect(session.activeRun, 'activeRun cleared after flushBatchRun').toBeNull();
     expect(await exists(tempDir), 'staging tempDir removed completely after flushBatchRun').toBe(false);
 
@@ -384,7 +384,7 @@ describe('batch upload pipeline', () => {
 
     expect(storedCalls, 'batch 2 stores the valid photo after the duplicate').toHaveLength(2);
     expect(storedCalls[1]!.ready, 'batch 2 contains only file 12').toHaveLength(1);
-    expect(session.totals, 'totals count 11 uploaded, 1 rejected, 2 batches').toEqual({ uploaded: 11, rejected: 1, batches: 2 });
+    expect(session.totals, 'totals count 11 uploaded, 1 rejected, 2 batches').toEqual({ uploaded: 11, rejected: 1, batches: 2, repeats: 0 });
   });
 
   it('rejects oversized files (declared or streaming) and unsupported types without failing the run', async () => {
@@ -477,7 +477,7 @@ describe('batch upload pipeline', () => {
 
     expect(storedCalls, 'one batch stored with only the two valid files').toHaveLength(1);
     expect(storedCalls[0]!.ready.map((r) => r.source.name), 'valid filenames preserved').toEqual(['ok1.jpg', 'ok2.jpg']);
-    expect(session.totals, 'totals track 2 uploaded and 3 rejected').toEqual({ uploaded: 2, rejected: 3, batches: 1 });
+    expect(session.totals, 'totals track 2 uploaded and 3 rejected').toEqual({ uploaded: 2, rejected: 3, batches: 1, repeats: 0 });
   });
 
   it('throws StorageChangedError when storage changes before startBatchRun or mid-run before a flush, cleaning up temp files', async () => {

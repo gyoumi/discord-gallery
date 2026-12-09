@@ -197,7 +197,7 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     await processBatchFile(session, deps, { runId, filename: 'a.jpg', fileKey: 'key-a', stream: toStream(Buffer.from('a')) });
     const first = await processBatchFile(session, deps, { runId, filename: 'b.jpg', fileKey: 'key-b', stream: toStream(Buffer.from('b')) });
     expect(first.status, 'second file fills the batch and is stored by the auto-flush').toBe('stored');
-    expect(session.totals, 'totals after the auto-flush').toEqual({ uploaded: 2, rejected: 0, batches: 1 });
+    expect(session.totals, 'totals after the auto-flush').toEqual({ uploaded: 2, rejected: 0, batches: 1, repeats: 0 });
 
     const retryBody = trackedStream(Buffer.from('b'));
     const retry = await processBatchFile(session, deps, { runId, filename: 'b.jpg', fileKey: 'key-b', stream: retryBody.stream });
@@ -206,7 +206,7 @@ describe('batch upload per-file idempotency key (fileKey)', () => {
     expect(deps.storeBatch, 'storeBatch is not called again for the retried fileKey').toHaveBeenCalledTimes(1);
     expect(prepareMedia, 'prepareMedia is not called again for the retried fileKey').toHaveBeenCalledTimes(2);
     expect(activeRun()?.staged, 'nothing is staged by the replay').toEqual([]);
-    expect(session.totals, 'totals are not double-counted by the replay').toEqual({ uploaded: 2, rejected: 0, batches: 1 });
+    expect(session.totals, 'totals are not double-counted by the replay').toEqual({ uploaded: 2, rejected: 0, batches: 1, repeats: 0 });
     expect(retryBody.settled(), "the retry's body stream is drained or cancelled, not left hanging").toBe(true);
 
     const final = await flushBatchRun(session, deps, runId);

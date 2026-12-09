@@ -280,7 +280,7 @@ describe('batch upload receiving and byte thresholds', () => {
     expect(session.activeRun?.staged, 'rejected pending file is not staged').toEqual([]);
     expect(session.activeRun?.stagedBytes, 'stagedBytes stays 0').toBe(0);
     expect(await readdir(tempDir), "rejected pending file's temp file removed").toEqual([]);
-    expect(session.totals, 'totals: 1 uploaded in 1 batch, 1 rejected').toEqual({ uploaded: 1, rejected: 1, batches: 1 });
+    expect(session.totals, 'totals: 1 uploaded in 1 batch, 1 rejected').toEqual({ uploaded: 1, rejected: 1, batches: 1, repeats: 0 });
 
     const final = await flushBatchRun(session, deps, runId);
     expect(final.flushedBatch, 'nothing left to flush at the end of the run').toBeNull();

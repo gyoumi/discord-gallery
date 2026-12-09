@@ -87,7 +87,7 @@ describe('batch session store', () => {
     expect(first.hardExpiresAt, 'hardExpiresAt is createdAt + maxMs').toBe(now + SESSION_MAX_MS);
     expect(first.closed, 'new session starts open').toBe(false);
     expect(first.activeRun, 'new session starts with no activeRun').toBeNull();
-    expect(first.totals, 'new session starts with zero totals').toEqual({ uploaded: 0, rejected: 0, batches: 0 });
+    expect(first.totals, 'new session starts with zero totals').toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 0 });
     expect(typeof first.serial, 'session carries a serial queue function').toBe('function');
   });
 

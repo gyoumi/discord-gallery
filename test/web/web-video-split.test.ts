@@ -36,6 +36,11 @@
  *     shaped like the split result's parts ({ id, name, size, mime, status, reason? }, in part order). Parts stored by
  *     an earlier flush are 'stored' (or 'repeat'), parts rejected before the failure are 'rejected' with their reason,
  *     and parts in the failed flush or never flushed are 'failed'. The keyed replay carries the same parts.
+ *   - When a split ends in BatchFlushError, one batch.file line is still logged for the source: outcome 'flushFailed',
+ *     `parts: N`, and no filename, part names or raw error text.
+ *   - Session totals gain `repeats`: each successful flush adds the number of already-uploaded items it filed (single
+ *     files and split parts alike). Every /file result, /flush result and GET /state carries it. (The
+ *     batch.session.end log keeps uploaded/rejected/batches only.)
  */
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -76,7 +81,7 @@ type Flushed = {
   repeats: { id: string; name: string }[];
   gone: { id: string }[];
 };
-type Totals = { uploaded: number; rejected: number; batches: number };
+type Totals = { uploaded: number; rejected: number; batches: number; repeats: number };
 type PartJson = { id?: string; name: string; size: number; mime: string; status: string; reason?: string };
 type FileJson = {
   status: string;
@@ -190,7 +195,7 @@ describe('POST /file splits an oversized video into parts', () => {
     }
     expect(new Set(parts.map((p) => p.id)).size, `${what}: every part has its own id`).toBe(parts.length);
     expect(json.flushedBatches, `${what}: nothing was flushed while staging ${parts.length} small parts`).toEqual([]);
-    expect(json.totals, `${what}: nothing is stored or rejected yet, so totals stay at zero`).toEqual({ uploaded: 0, rejected: 0, batches: 0 });
+    expect(json.totals, `${what}: nothing is stored or rejected yet, so totals stay at zero`).toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 0 });
     expect(
       vi.mocked(splitVideo).mock.calls.map(([input, dir, max]) => ({ inRun: input.startsWith(c.tempDir) && dir.startsWith(c.tempDir), max })),
       `${what}: splitVideo is called once, on the received file and a directory both inside the run's temp dir ${c.tempDir}, with maxPartBytes = the run's limit ${LIMIT}`,
@@ -225,10 +230,11 @@ describe('POST /file splits an oversized video into parts', () => {
     expect(call.accesses.map((a) => a.gallery.id), "parts go to the run's galleries").toEqual(['G1']);
     expect(call.destination, 'storeBatch gets the real destination').toEqual(TINY);
     expect(flushed.flushedBatch.images.map((i) => i.id), 'the final flush reports every part stored, by part id').toEqual(parts.map((p) => p.id));
-    expect(flushed.totals, `totals count each of the ${parts.length} parts as an uploaded file, in 1 batch`).toEqual({
+    expect(flushed.totals, `totals count each of the ${parts.length} parts as an uploaded file, in 1 batch, with no repeats`).toEqual({
       uploaded: parts.length,
       rejected: 0,
       batches: 1,
+      repeats: 0,
     });
   });
 
@@ -301,10 +307,11 @@ describe('POST /file splits an oversized video into parts', () => {
       calls.flatMap((call) => call.ready.map((r) => r.name)),
       'every stored part carries its "Kyoto trip (part n of N)" name',
     ).toEqual(parts.map((_, i) => partNameOf('Kyoto trip', i + 1, parts.length)));
-    expect(final.totals, `totals count the ${parts.length} parts as uploaded files in ${calls.length} batches`).toEqual({
+    expect(final.totals, `totals count the ${parts.length} parts as uploaded files in ${calls.length} batches, with no repeats`).toEqual({
       uploaded: parts.length,
       rejected: 0,
       batches: calls.length,
+      repeats: 0,
     });
   });
 
@@ -357,7 +364,7 @@ describe('POST /file splits an oversized video into parts', () => {
       `its reason is the existing over-limit text ending in ${JSON.stringify(overLimit())} (not a split error); got ${JSON.stringify(json.reason)}`,
     ).toBe(true);
     expect(splitVideo, 'bytes that do not sniff as MP4/MOV/WebM are never passed to splitVideo').not.toHaveBeenCalled();
-    expect(json.totals, 'the rejected file counts once in totals.rejected').toEqual({ uploaded: 0, rejected: 1, batches: 0 });
+    expect(json.totals, 'the rejected file counts once in totals.rejected').toEqual({ uploaded: 0, rejected: 1, batches: 0, repeats: 0 });
     expect(await listing(c.tempDir), 'the received body is removed from the run dir').toEqual([]);
   });
 
@@ -373,7 +380,7 @@ describe('POST /file splits an oversized video into parts', () => {
       json.reason,
       "the rejection reason is splitVideo's own Rejected message (\"seems to be cut off partway, so it wasn't uploaded\" or \"couldn't be read safely, so it wasn't uploaded\")",
     ).toMatch(/^(seems to be cut off partway, so it wasn't uploaded|couldn't be read safely, so it wasn't uploaded)$/);
-    expect(json.totals, 'the cut-off video counts once in totals.rejected').toEqual({ uploaded: 0, rejected: 1, batches: 0 });
+    expect(json.totals, 'the cut-off video counts once in totals.rejected').toEqual({ uploaded: 0, rejected: 1, batches: 0, repeats: 0 });
     expect(c.storedCalls, 'nothing is stored').toEqual([]);
     expect(await listing(c.tempDir), 'neither the received original nor the split directory is left in the run dir').toEqual([]);
     const files = log.named('batch.file');
@@ -421,6 +428,7 @@ describe('POST /file splits an oversized video into parts', () => {
       uploaded: 0,
       rejected: 1,
       batches: 0,
+      repeats: 0,
     });
 
     const flush = await c.postJson('/flush', { runId: c.runId });
@@ -439,7 +447,7 @@ describe('POST /file splits an oversized video into parts', () => {
     const res = await c.getState();
     expect(res.status, 'GET /state during a run with staged parts answers 200').toBe(200);
     const body = (await res.json()) as { totals: Totals };
-    expect(body.totals, 'GET /state reports the session totals').toEqual({ uploaded: 0, rejected: 0, batches: 0 });
+    expect(body.totals, 'GET /state reports the session totals').toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 0 });
   });
 });
 
@@ -939,5 +947,125 @@ describe('a flush failing partway through a split reports the parts stored befor
     } finally {
       await rm(tempBaseDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('batch.file for a split whose flush fails', () => {
+  const harness = createServerHarness();
+  let errSpy: ReturnType<typeof vi.spyOn>;
+  let log: ReturnType<typeof captureEvents>;
+
+  beforeEach(async () => {
+    await harness.setup();
+    log = captureEvents();
+    errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(splitVideo).mockClear();
+    vi.mocked(splitVideo).mockImplementation(actualSplit);
+  });
+
+  afterEach(async () => {
+    errSpy.mockRestore();
+    log.restore();
+    await harness.cleanup();
+  });
+
+  it("logs one batch.file line with outcome 'flushFailed' and the part count, without the filename, part names or raw error", { timeout: 60_000 }, async () => {
+    const { storeBatch, calls } = failingAfterFirstStore();
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { storeBatch, maxFilesPerMessage: 2 } });
+    const runId = await c.startRun(['G1']);
+    const res = await c.postFile(runId, 'Kyoto-Secret trip.mp4', VIDEO, VIDEO_HEADERS);
+    expect(res.status, `setup: the split's second flush fails, so POST /file answers 502 (body ${(await res.text()).slice(0, 200)})`).toBe(502);
+    expect(calls.map((call) => call.ok), 'setup: one storeBatch call stored, the next failed').toEqual([true, false]);
+
+    const files = log.named('batch.file');
+    expect(
+      files.map((e) => ({ outcome: e.outcome, parts: e.parts, ext: e.ext })),
+      `a split ending in BatchFlushError still logs one batch.file line for the source video: outcome 'flushFailed', parts ${EXPECTED.count}, ext 'mp4'`,
+    ).toEqual([{ outcome: 'flushFailed', parts: EXPECTED.count, ext: 'mp4' }]);
+    for (const key of ['session', 'run', 'bytes', 'receiveMs', 'prepareMs', 'rssMb', 'availMb']) {
+      expect(key in files[0]!, `the flushFailed batch.file line keeps the usual field '${key}'`).toBe(true);
+    }
+    const printed = [
+      ...log.raw(),
+      ...(errSpy.mock.calls as unknown[][]).map((args) => args.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : String(a))).join(' ')),
+    ];
+    for (const line of printed) {
+      for (const secret of ['Kyoto-Secret', 'part 1 of', 'Discord upstream 500']) {
+        expect(line.includes(secret), `no log or console.error line contains '${secret}' (filename, part name or raw error); line: ${line.slice(0, 200)}`).toBe(false);
+      }
+    }
+  });
+});
+
+/** A storeBatch for which every staged item was already uploaded: nothing is posted, each is filed as a repeat. */
+function allRepeatsStore() {
+  const calls: string[][] = [];
+  const storeBatch = vi.fn(async (input: StoredCall) => {
+    calls.push(input.ready.map((r) => r.id));
+    return {
+      status: 'allRepeats' as const,
+      repeats: input.ready.map((r) => ({ id: r.id, filename: r.source.name, name: `Old ${r.id}`, addedTo: ['Kyoto'] })),
+      alreadyIn: [],
+      skipped: [],
+      gone: [],
+    };
+  });
+  return { storeBatch, calls };
+}
+
+describe('totals.repeats', () => {
+  const harness = createServerHarness();
+
+  beforeEach(async () => {
+    await harness.setup();
+    vi.mocked(splitVideo).mockClear();
+    vi.mocked(splitVideo).mockImplementation(actualSplit);
+  });
+
+  afterEach(async () => {
+    await harness.cleanup();
+  });
+
+  it('counts every part of an all-repeat split once in totals.repeats, across the flushes during the request and the final flush, leaving uploaded unchanged', { timeout: 60_000 }, async () => {
+    const { storeBatch, calls } = allRepeatsStore();
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { storeBatch, maxFilesPerMessage: 2 } });
+    const runId = await c.startRun(['G1']);
+    const total = EXPECTED.count;
+    const what = `a ${total}-part split, 2 files per message, where storeBatch finds every part already uploaded`;
+
+    const res = await c.postFile(runId, 'Kyoto trip.mp4', VIDEO, VIDEO_HEADERS);
+    const json = (await res.json()) as FileJson;
+    expect(json.status, `${what}: setup: split; got ${describeResult(json)}`).toBe('split');
+    const filedNow = (json.parts ?? []).filter((p) => p.status === 'repeat').length;
+    expect(filedNow, `${what}: setup: the flushes during the request filed some parts as repeats`).toBeGreaterThan(0);
+    expect(
+      json.totals,
+      `${what}: the split result's totals count the ${filedNow} parts filed as repeats during the request, with nothing uploaded and no batch posted`,
+    ).toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: filedNow });
+
+    const flush = await c.postJson('/flush', { runId });
+    expect(flush.status, 'the final flush succeeds').toBe(200);
+    const final = (await flush.json()) as { totals: Totals };
+    expect(calls.flat().length, `${what}: setup: every part went through storeBatch exactly once`).toBe(total);
+    expect(final.totals, `${what}: after the final flush totals.repeats is ${total} (one per part), uploaded and batches stay 0`).toEqual({
+      uploaded: 0,
+      rejected: 0,
+      batches: 0,
+      repeats: total,
+    });
+    const state = (await (await c.getState()).json()) as { totals: Totals };
+    expect(state.totals, `${what}: GET /state reports the same totals, repeats ${total}`).toEqual(final.totals);
+  });
+
+  it("counts a single file its own auto-flush filed as a repeat in totals.repeats, in the 'repeat' result and GET /state", { timeout: 60_000 }, async () => {
+    const { storeBatch } = allRepeatsStore();
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { storeBatch, maxFilesPerMessage: 1 } });
+    const runId = await c.startRun(['G1']);
+    const res = await c.postFile(runId, 'clip.mp4', EXPECTED.part1, { 'Content-Type': 'video/mp4' });
+    const json = (await res.json()) as FileJson;
+    expect(json.status, `a ${EXPECTED.part1.length}-byte video under the limit, flushed alone and found already uploaded, answers 'repeat'; got ${describeResult(json)}`).toBe('repeat');
+    expect(json.totals, "the 'repeat' result's totals count it in repeats, not uploaded").toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 1 });
+    const state = (await (await c.getState()).json()) as { totals: Totals };
+    expect(state.totals, 'GET /state reports repeats 1').toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 1 });
   });
 });

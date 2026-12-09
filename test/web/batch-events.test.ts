@@ -151,7 +151,7 @@ describe('batch event logs', () => {
     it("logs reason 'closed' with session totals when store.close ends a session, exactly once even if closed again or shut down", async () => {
       const store = createSessionStore({ now: () => 1_000 });
       const s = store.create({ userId: 'u1', displayName: 'Olive' });
-      s.totals = { uploaded: 3, rejected: 1, batches: 2 };
+      s.totals = { uploaded: 3, rejected: 1, batches: 2, repeats: 0 };
 
       await store.close(s);
       expect(endsFor(s), "store.close logs batch.session.end with reason 'closed' and totals 3/1/2").toEqual([
@@ -212,7 +212,7 @@ describe('batch event logs', () => {
       let clock = 1_000;
       const store = createSessionStore({ maxPerUser: 2, now: () => clock });
       const oldest = store.create({ userId: 'u1', displayName: 'Olive' });
-      oldest.totals = { uploaded: 5, rejected: 0, batches: 1 };
+      oldest.totals = { uploaded: 5, rejected: 0, batches: 1, repeats: 0 };
       clock += 10;
       const middle = store.create({ userId: 'u1', displayName: 'Olive' });
       clock += 10;

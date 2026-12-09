@@ -193,7 +193,9 @@
   //   { status: 'repeat', serverId, name } already uploaded before, filed under `name`
   //   { status: 'split', parts }           cut into parts by the server; see the part states below
   //   { status: 'skipped', reason }        not uploaded
-  // A split part: { id, n, status: 'staged' } | { id, n, status: 'stored' | 'repeat', name } | { id, n, status: 'rejected', reason }
+  // A split part: { id, n, status: 'staged' } | { id, n, status: 'stored' | 'repeat', name }
+  //   | { id, n, status: 'rejected', reason }   refused by the server (e.g. a duplicate)
+  //   | { id, n, status: 'failed', reason }     in a send that failed, or never sent after it
   const QUEUED = { status: 'queued' };
 
   function serverIdsOf(s) {
@@ -285,18 +287,28 @@
   }
 
   function rejectPart(item, part, reason, runStats) {
-    if (part.status === 'rejected') return;
-    replacePart(item, { id: part.id, n: part.n, status: 'rejected', reason });
-    runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason });
+    switch (part.status) {
+      case 'staged':
+        replacePart(item, { id: part.id, n: part.n, status: 'rejected', reason });
+        runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason });
+        return;
+      case 'stored':
+      case 'repeat':
+      case 'rejected':
+      case 'failed':
+        return;
+      default:
+        unreachable(part);
+    }
   }
 
   // A split's parts from the server; `failedReason` is the text for parts of a failed flush ('failed').
   function partsFromServer(item, parts, runStats, failedReason) {
     return parts.map((p, i) => {
       const n = i + 1;
-      const rejected = (reason) => {
+      const notSaved = (status, reason) => {
         runStats.rejected.push({ filename: `${item.file.name} (part ${n})`, reason });
-        return { id: p.id, n, status: 'rejected', reason };
+        return { id: p.id, n, status, reason };
       };
       switch (p.status) {
         case 'staged':
@@ -305,11 +317,11 @@
         case 'repeat':
           return { id: p.id, n, status: p.status, name: p.name };
         case 'rejected':
-          return rejected(p.reason || 'Rejected');
+          return notSaved('rejected', p.reason || 'Rejected');
         case 'failed':
-          return rejected(failedReason);
+          return notSaved('failed', failedReason);
         default:
-          return rejected(`Unexpected reply (${p.status})`);
+          return notSaved('rejected', `Unexpected reply (${p.status})`);
       }
     });
   }
@@ -487,10 +499,15 @@
         return true;
       case 'staged':
       case 'rejected':
+      case 'failed':
         return false;
       default:
         return unreachable(part);
     }
+  }
+
+  function hasFailedPart(s) {
+    return s.parts.some((p) => p.status === 'failed');
   }
 
   /**
@@ -504,6 +521,7 @@
       case 'repeat':
         return true;
       case 'split': {
+        if (hasFailedPart(s)) return false;
         const live = s.parts.filter((p) => p.status !== 'rejected');
         return live.length > 0 && live.every(isPartDone);
       }
@@ -525,7 +543,7 @@
       case 'skipped':
         return true;
       case 'split':
-        return s.parts.every((p) => p.status === 'rejected');
+        return hasFailedPart(s) || s.parts.every((p) => p.status === 'rejected');
       case 'queued':
       case 'uploading':
       case 'splitting':
@@ -561,6 +579,10 @@
       case 'skipped':
         return { text: `Skipped: ${s.reason}`, cls: 'badge-skipped' };
       case 'split': {
+        if (hasFailedPart(s)) {
+          const saved = s.parts.filter(isPartDone).length;
+          return { text: `Split into ${s.parts.length} parts · Partly saved: ${saved} of ${s.parts.length} parts`, cls: 'badge-skipped' };
+        }
         const cls = isDone(item) ? 'badge-stored' : isFailed(item) ? 'badge-skipped' : 'badge-cleaned';
         return { text: `Split into ${s.parts.length} parts`, cls };
       }
@@ -707,6 +729,7 @@
       case 'repeat':
         return `Part ${part.n}: already uploaded as ${part.name}`;
       case 'rejected':
+      case 'failed':
         return `Part ${part.n}: ${part.reason}`;
       default:
         return unreachable(part);

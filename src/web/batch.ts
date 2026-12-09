@@ -662,6 +662,7 @@ async function flushStaged(session: BatchSession, deps: BatchDeps, run: ActiveBa
     run.savedCount += batch.images.length;
     session.totals.uploaded += batch.images.length;
     session.totals.rejected += batch.gone.length;
+    session.totals.repeats += batch.repeats.length;
     // Not uploaded, so the same file may be sent again in this run.
     for (const { id } of batch.gone) {
       const item = items.find((i) => i.id === id);
@@ -808,7 +809,7 @@ function logFile(
   runId: string,
   filename: string,
   timing: FileTiming,
-  outcome: FileResult['status'] | 'replayed',
+  outcome: FileResult['status'] | 'replayed' | 'flushFailed',
   reason?: string,
   parts?: number,
 ): void {
@@ -869,8 +870,8 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
       throw new InvalidRunError('Batch upload run is not active.');
     }
 
+    const timing: FileTiming = { bytes: 0, receiveMs: 0, prepareMs: 0 };
     const handle = async () => {
-      const timing: FileTiming = { bytes: 0, receiveMs: 0, prepareMs: 0 };
       const result = await processRunFile(session, deps, run, input, timing);
       switch (result.status) {
         case 'rejected':
@@ -890,9 +891,21 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
       return result;
     };
 
-    if (key === undefined) return handle();
+    const handleLogged = async () => {
+      try {
+        return await handle();
+      } catch (err) {
+        // A split that stopped at a failed send still gets its line (the flush logged its own error).
+        if (err instanceof BatchFlushError && err.parts) {
+          logFile(session, run.runId, input.filename, timing, 'flushFailed', undefined, err.parts.length);
+        }
+        throw err;
+      }
+    };
+
+    if (key === undefined) return handleLogged();
     try {
-      const result = await handle();
+      const result = await handleLogged();
       rememberFileOutcome(session, key, run.runId, { kind: 'result', result });
       return result;
     } catch (err) {

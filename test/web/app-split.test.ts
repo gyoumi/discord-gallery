@@ -21,6 +21,8 @@
  *     'rejected' / 'failed'). The page fills in the source video's split row from it ("Split into N parts") before
  *     applying flushedBatches, and lists each failed part under the row as "Part n: <failure text>", where the failure
  *     text is the page's existing flush-failure wording (the reply's `error`, else "Failed to save batch (<status>)").
+ *   - A split row where some parts were saved and others failed is never done: no class is-done, class is-error, and its
+ *     badge (the row's `.badge` element) says "Partly saved"; the failed parts are still listed as "Part n: <text>".
  *   - Only MP4, MOV, M4V and WebM (by type or extension) are offered a split: any other video over the limit (e.g. an
  *     .avi of type video/x-msvideo) keeps the "will be skipped" warning, is never sent and never gets X-File-Kind.
  *
@@ -380,7 +382,7 @@ async function loadPage(opts: { onFile: (file: { name: string }) => Reply; onFlu
           maxFilesPerMessage: 10,
           maxUploadBytes: 25 * MiB,
           expiresAt: Date.now() + 3_600_000,
-          totals: { uploaded: 0, rejected: 0, batches: 0 },
+          totals: { uploaded: 0, rejected: 0, batches: 0, repeats: 0 },
         },
       };
     } else if (entry.url.endsWith('/start')) {
@@ -479,7 +481,7 @@ async function settle(rounds = 50) {
 const file = (name: string, size: number, type: string) => ({ name, size, type });
 
 const emptyBatch = { galleries: [], differs: [], skipped: [], repeats: [], gone: [], alreadyIn: [] };
-const totals = (uploaded: number, rejected = 0, batches = 0) => ({ uploaded, rejected, batches });
+const totals = (uploaded: number, rejected = 0, batches = 0, repeats = 0) => ({ uploaded, rejected, batches, repeats });
 
 describe('app.js: static checks for the split status', () => {
   it("handles status 'split' as its own case in the POST /file result switch", () => {
@@ -670,6 +672,49 @@ describe('app.js: oversized videos on the page', () => {
     expect(headline, `${what}: the summary counts the 2 saved parts ("2 files stored in 1 batch"); got ${JSON.stringify(headline)}`).toMatch(
       /2 files stored in 1 batch/,
     );
+  });
+
+  it('marks a split row whose parts were partly saved as a partial failure: not is-done, is-error, badge "Partly saved", failed parts still listed', async () => {
+    const error = 'Could not save batch to Discord.';
+    const part = (n: number, status: string) => ({ id: `s${n}`, name: `clip (part ${n} of 4)`, size: 900_000, mime: 'video/mp4', status });
+    const page = await loadPage({
+      onFile: () => ({
+        status: 502,
+        data: {
+          code: 'BATCH_FLUSH_FAILED',
+          error,
+          failedIds: ['s3', 's4'],
+          savedCount: 2,
+          flushedBatches: [
+            {
+              messageId: 'm1',
+              images: [
+                { id: 's1', name: 'clip (part 1 of 4)', mime: 'video/mp4' },
+                { id: 's2', name: 'clip (part 2 of 4)', mime: 'video/mp4' },
+              ],
+              ...emptyBatch,
+            },
+          ],
+          parts: [part(1, 'stored'), part(2, 'stored'), part(3, 'failed'), part(4, 'failed')],
+        },
+      }),
+      onFlush: () => ({ data: { flushedBatch: null, totals: totals(2, 0, 1) } }),
+    });
+    page.addFiles([file('clip.mp4', 3.5 * MiB, 'video/mp4')]);
+    await page.startUpload();
+
+    const what = 'a 4-part split whose parts 1-2 were saved and parts 3-4 failed (502 BATCH_FLUSH_FAILED)';
+    const li = page.row('clip.mp4');
+    expect(li.classList.contains('is-done'), `${what}: the row must not be marked done (class is-done); classes: ${li.className}`).toBe(false);
+    expect(li.classList.contains('is-error'), `${what}: the row shows a failure state (class is-error); classes: ${li.className}`).toBe(true);
+    const badges = li.querySelectorAll('.badge').map((b) => b.textContent);
+    expect(
+      badges.some((t) => t.includes('Partly saved')),
+      `${what}: the row's badge says "Partly saved", not a done or plain skipped badge; badge texts: ${JSON.stringify(badges)}`,
+    ).toBe(true);
+    for (const n of [3, 4]) {
+      expect(li.textContent, `${what}: failed part ${n} is still listed as "Part ${n}: ${error}"; row text: ${li.textContent}`).toContain(`Part ${n}: ${error}`);
+    }
   });
 
   it('offers a split only to MP4, MOV, M4V and WebM: an .avi video over the limit is warned as skipped and never sent, while a .mov is sent with X-File-Kind: video', async () => {

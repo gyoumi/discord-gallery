@@ -306,7 +306,7 @@ describe('batch web server', () => {
       preselect: 'G1',
       maxFilesPerMessage: 10,
       expiresAt: session.expiresAt,
-      totals: { uploaded: 0, rejected: 0, batches: 0 },
+      totals: { uploaded: 0, rejected: 0, batches: 0, repeats: 0 },
     });
     expect(state.maxUploadBytes, 'state no longer reports the 250 MiB bot limit as the web flush threshold').not.toBe(MAX_UPLOAD_BYTES);
     expect([undefined, WEB_FLUSH_BYTES], 'state reports the 25 MiB web flush threshold, or omits it when deps leave it unset').toContain(
@@ -503,8 +503,8 @@ describe('batch web server', () => {
       body: JSON.stringify({ runId }),
     });
     expect(flushRes.status, 'POST /batch/s/:id/flush succeeds').toBe(200);
-    const flushBody = (await flushRes.json()) as { totals?: { uploaded: number; rejected: number; batches: number } };
-    expect(flushBody.totals, 'flush response reports updated totals').toEqual({ uploaded: 2, rejected: 0, batches: 1 });
+    const flushBody = (await flushRes.json()) as { totals?: { uploaded: number; rejected: number; batches: number; repeats: number } };
+    expect(flushBody.totals, 'flush response reports updated totals').toEqual({ uploaded: 2, rejected: 0, batches: 1, repeats: 0 });
     const flushSummaryJson = JSON.stringify(flushBody);
     expect(flushSummaryJson, 'flush batch summary includes stored custom-named image').toContain('Golden Pavilion ☀️');
     expect(flushSummaryJson, 'flush batch summary includes stored default-named image').toContain('temple 2');
