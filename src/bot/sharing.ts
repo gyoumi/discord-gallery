@@ -11,6 +11,7 @@ import {
 import { uploadTargets } from '../core/uploads.js';
 import type { Profile } from '../core/users.js';
 import { db } from '../db/client.js';
+import { describeError } from '../ops/log.js';
 import { renderGallery } from './browse.js';
 import { command, ephemeral, type Command, type ComponentHandler, type ModalHandler } from './handlers.js';
 import { pickOption, SNOWFLAKE, ULID } from './pick.js';
@@ -49,7 +50,7 @@ async function sendInvite(invitee: User, sharer: string, galleryId: string, gall
     return 'sent';
   } catch (error) {
     if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.CannotSendMessagesToThisUser)) {
-      console.warn('Sending an invite DM failed', error);
+      console.warn('Sending an invite DM failed', describeError(error));
     }
     return 'failed';
   }

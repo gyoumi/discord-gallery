@@ -1,6 +1,7 @@
 import { DiscordAPIError, DiscordjsError, DiscordjsErrorCodes, Events, RESTJSONErrorCodes, type Client } from 'discord.js';
 import { forgetChannel, forgetGuild, forgetMessages } from '../core/integrity.js';
 import { db } from '../db/client.js';
+import { describeError } from '../ops/log.js';
 
 /**
  * Whether re-fetching a storage message failed because it's gone. A deleted channel, or a server the bot left, is
@@ -20,7 +21,7 @@ export function watchStorage(client: Client): void {
   const forget = (what: string, run: () => Promise<string[]>) => {
     run()
       .then((ids) => ids.length && console.info(`Forgot ${ids.length} image(s): ${what}`))
-      .catch((error) => console.error(`Forgetting ${what} failed`, error));
+      .catch((error) => console.error(`Forgetting ${what} failed`, describeError(error)));
   };
   client.on(Events.MessageDelete, (message) => {
     forget(`message ${message.id} deleted`, () => forgetMessages(db, message.channelId, [message.id]));

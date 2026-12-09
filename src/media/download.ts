@@ -1,5 +1,6 @@
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
+import { describeError } from '../ops/log.js';
 import { Rejected } from './prepare.js';
 
 /** Bounds a download, body included, so a stalled one can't hold up the upload queue. */
@@ -40,7 +41,7 @@ async function fetchCapped<T>(
   } catch (error) {
     if (error instanceof Rejected) throw error;
     // The host only: Discord's file URLs carry signed query strings.
-    console.warn('Download failed', new URL(url).host, error);
+    console.warn('Download failed', new URL(url).host, describeError(error));
     throw new Rejected("couldn't be downloaded from Discord");
   }
 }

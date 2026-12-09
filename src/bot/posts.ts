@@ -4,6 +4,7 @@ import { Denied } from '../core/errors.js';
 import type { GalleryAccess } from '../core/permissions.js';
 import { closePost, livePost, postDetails, postsShowing, publishPost, requirePostable } from '../core/posts.js';
 import { db } from '../db/client.js';
+import { describeError } from '../ops/log.js';
 import { renderGallery } from './browse.js';
 import { ephemeral, type ComponentHandler } from './handlers.js';
 import { renderEntry } from './image.js';
@@ -55,7 +56,7 @@ function refresh(messageId: string): Promise<void> {
     const e = editable.get(messageId);
     if (e && e.until > Date.now()) await e.refresh();
   }).catch((error: unknown) => {
-    if (!(error instanceof Denied)) console.warn('Refreshing a post failed', messageId, error);
+    if (!(error instanceof Denied)) console.warn('Refreshing a post failed', messageId, describeError(error));
   });
 }
 

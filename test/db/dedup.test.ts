@@ -324,4 +324,52 @@ describe('reuseImages', () => {
     const inKyoto = await entries(kyoto.id);
     expect([inKyoto.has(kept.id), inKyoto.has(deleted.id)], 'Kyoto gets Kept but not the deleted image: [Kept in Kyoto, Deleted in Kyoto]').toEqual([true, false]);
   });
+
+  // Two identical parts of a split video resolve to the same existing image, so its id comes in twice.
+  it('places an image id given twice only once, reporting addedTo on its first occurrence only', async () => {
+    const { olive, kyoto, osaka } = await scene();
+    const temple = posted('Temple.jpg', 'temple');
+    await upload(olive.id, [temple]);
+
+    const result = await reuseImages(db, { uploaderId: olive.id, imageIds: [temple.id, temple.id], galleryIds: [kyoto.id, osaka.id], caption: null });
+    expect(
+      result,
+      "reusing [Temple, Temple] (the same image id twice) into [Kyoto, Osaka], neither holding it: `reused` keeps both inputs in order, " +
+        "but only the first occurrence is placed and reports addedTo ['Kyoto', 'Osaka']; the second gets addedTo [] (it is the same " +
+        'placement, not a second one). Nothing is alreadyIn',
+    ).toEqual({
+      reused: [
+        { imageId: temple.id, name: 'Temple', addedTo: ['Kyoto', 'Osaka'] },
+        { imageId: temple.id, name: 'Temple', addedTo: [] },
+      ],
+      alreadyIn: [],
+      skipped: [],
+      missing: [],
+    });
+    for (const [label, galleryId] of [['Kyoto', kyoto.id], ['Osaka', osaka.id]] as const) {
+      const rows = await db.select({ imageId: galleryImages.imageId }).from(galleryImages).where(eq(galleryImages.galleryId, galleryId));
+      expect(rows.map((r) => r.imageId), `${label} holds exactly one entry for Temple after reusing its id twice`).toEqual([temple.id]);
+    }
+  });
+
+  it('reports a gallery already holding an image id given twice once, not once per occurrence', async () => {
+    const { olive, kyoto, osaka } = await scene();
+    const temple = posted('Temple.jpg', 'temple');
+    await upload(olive.id, [temple], [kyoto.id]);
+
+    const result = await reuseImages(db, { uploaderId: olive.id, imageIds: [temple.id, temple.id], galleryIds: [kyoto.id, osaka.id], caption: null });
+    expect(
+      result,
+      "reusing [Temple, Temple] into [Kyoto (already holds Temple, added by Olive), Osaka]: one alreadyIn row for Kyoto (from the first " +
+        "occurrence only; the second produces none), Osaka placed once on the first occurrence (addedTo ['Osaka']), the second gets addedTo []",
+    ).toEqual({
+      reused: [
+        { imageId: temple.id, name: 'Temple', addedTo: ['Osaka'] },
+        { imageId: temple.id, name: 'Temple', addedTo: [] },
+      ],
+      alreadyIn: [{ galleryId: kyoto.id, gallery: 'Kyoto', imageId: temple.id, byId: olive.id, by: 'Olive' }],
+      skipped: [],
+      missing: [],
+    });
+  });
 });

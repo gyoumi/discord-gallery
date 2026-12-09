@@ -160,7 +160,8 @@ async function cleanParts(raw: string[], dir: string, original: Probe, maxPartBy
     await writeFile(cleaned, prepared.data);
     const found = leftovers(original, await probe(cleaned), prepared.data);
     if (found.length) {
-      console.warn('Split part still has metadata:', found.join(', '));
+      // A count only: findings can quote text from the file (XMP namespaces).
+      console.warn('Split part still has metadata:', found.length, 'findings');
       throw new Rejected("still had private metadata after cleaning, so it wasn't uploaded");
     }
     parts.push({ file: cleaned, size: prepared.data.length, sha256: prepared.sha256 });
