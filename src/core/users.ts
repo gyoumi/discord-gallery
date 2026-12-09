@@ -12,6 +12,12 @@ export async function upsertUser(ex: Executor, p: Profile): Promise<void> {
     .onConflictDoUpdate({ target: users.id, set: { displayName: p.displayName, avatarHash: p.avatarHash } });
 }
 
+/** The user's display name, or null when there's no record of them. */
+export async function displayName(ex: Executor, userId: string): Promise<string | null> {
+  const [u] = await ex.select({ name: users.displayName }).from(users).where(eq(users.id, userId));
+  return u?.name ?? null;
+}
+
 /** Users without an avatar get Discord's default one, which still needs an emoji. */
 const avatarKey = (hash: string | null) => hash ?? 'default';
 

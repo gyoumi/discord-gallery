@@ -136,16 +136,18 @@ Lists pending invites first (each with **Accept** / **Decline**), then My upload
 ### `/help`
 A beginner's manual. It opens on Getting started (`/create`, `/upload`, `/share`), with a topic menu that swaps the page in place: Galleries, Uploading photos and videos (including `/batch-upload`), Viewing and posting, Sharing, Where photos are stored, and Add to gallery. The text lives in `src/bot/views/help.ts`; a command or button that changes what users do needs its page updated there.
 
-### Gallery view (≈11 of the 40 components a message allows)
+### Gallery view (≈13 of the 40 components a message allows)
 ```text
 Container
-  Text: "## Trip to Kyoto" + "-# Page 2 of 7 · Newest first" + "-# Numbered left to right, top to bottom."
+  Text: "## Trip to Kyoto" + "-# Page 2 of 7 · Newest first · By Alice" + "-# Numbered left to right, top to bottom."
   Media Gallery: 9 items (alt text = name · caption · uploader)
-  Action row: [◀] [2 / 7] [▶] [⇅ Newest]
+  Action row: [◀] [2 / 7] [▶] [⇅ Newest] [Post here]
+  Action row: select "Filter by member…" (shared galleries with 2+ uploaders, or while filtered)
   Action row: select "Image details…"
 ```
-- Button IDs encode state as `g:{galleryId}:p:{page}:s:{sort}`, so nothing is held in memory.
+- Button IDs encode state as `g:{galleryId}:p:{page}:s:{sort}`, plus `:u:{userId}` when filtered by member, so nothing is held in memory. The jump form is `gj:{galleryId}:{sort}[:{userId}]` and the member menu `gf:{galleryId}:{sort}` (value = user ID or `all`). IDs without a filter part show everyone, so older buttons keep working; a filter part that isn't a Discord user ID (17–20 digits) counts as no filter.
 - `2 / 7` opens a "jump to page" form. `⇅` cycles Newest → Oldest → Name A–Z.
+- "Filter by member…" shows only the entries uploaded by the picked member; **Everyone** (first, value `all`) clears it. The other options are everyone with a live entry in the gallery, former members included, by name (case-insensitive): label = display name, description = "N images", icon = their avatar emoji when they have one. Past 24 members it keeps the 24 with the most images (ties by name), always including the active filter's member. The active option (or Everyone) is preselected. The menu appears in shared galleries with at least 2 uploaders, or whenever a filter is on so it can be cleared; My uploads never shows it and ignores a filter in an ID. Picking goes to page 1 and keeps the sort; paging, the jump form, sort and the next-page URL prefetch all keep the filter, and counts and pages are of the filtered set. The header adds ` · By <name>` after the sort; a filter with no live entries left shows "No images by <name>." and still offers the menu. A member with no user record is called "this member".
 - Full pages are a 3×3 of squares. A partial last page uses Discord's layout for that count (3 is one large plus two small, 4 is a 2×2) with no padding.
 - "Image details…" lists the page's images in grid order. Icon = uploader's avatar emoji, label = grid position and entry name (`4 · Golden hall`) so options can be matched to the unlabelled grid, description = caption · uploader (truncated to 100). Picking one opens `/image`.
 - Every grid that a numbered menu or list refers to (gallery view, `/upload` result, `/add` picker) has the fine-print line "Numbered left to right, top to bottom." under its header. Empty pages leave it out.
@@ -204,11 +206,11 @@ Owner only. A form asks you to type the gallery name to confirm (case and outer 
 ### View together
 A **View together** button on the gallery view and on `/image`, available to any member, posts a public copy to the current channel so people can browse together.
 
-- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu, starting on the page the poster was on, with "Posted by …" in the header. Anyone who can see the message can page and sort, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. The page indicator is disabled (no jump form). "Image details…" opens the details privately for whoever picked it: the full image view for gallery members, otherwise read-only (name, caption, uploader, date). A **Close** button takes the place of View together. A posted My uploads is titled "*poster*'s uploads".
+- **Gallery post:** the same grid, page buttons, sort and "Image details…" menu, starting on the page the poster was on (with the same sort and member filter), with "Posted by …" in the header. Anyone who can see the message can page, sort and change the member filter, even if they aren't in the gallery; the message updates for everyone, so the channel sees the same page. The page indicator is disabled (no jump form). "Image details…" opens the details privately for whoever picked it: the full image view for gallery members, otherwise read-only (name, caption, uploader, date). A **Close** button takes the place of View together. A posted My uploads is titled "*poster*'s uploads". Posted IDs: `post:g:{galleryId}:{page}:{sort}[:{userId}]` on the View together button, `pg:{page}:{sort}` or `pg:{page}:{sort}:u:{userId}` on the page buttons, `pg:{page}:{sort}:at[:{userId}]` on the disabled indicator (which does nothing), and `pf:{sort}` on the member menu.
 - **Image post:** the image with its entry name, caption, uploader, the gallery it's from and who posted it, plus **Close**. **View together** sits after the image view's other actions (on a second row when there are already five).
 - **Close** works for the poster or any current gallery member. It deletes the message first, then the record, so a failed delete leaves the post closable. The poster can close a post even after it's no longer available.
 - Each post is recorded in `public_posts`, with no foreign keys to the gallery or image so a record outlives them. Every press on a posted message looks it up and checks that the gallery (and for image posts, the entry) still exists and that the poster still has access; otherwise it replies "This post is no longer available." So removing a gallery, removing an image or removing the poster ends their posts without the bot needing to delete messages.
-- Flagged images are always spoilered in posts, including posted My uploads. If Discord flags an image after it was posted, the bot re-renders the posts showing it (image posts of it, and posts of galleries holding it). It can only edit a post through the interaction token from the post's latest press, which lasts 15 minutes, so later flags show up on the next page or sort. Scanning normally finishes seconds after upload, well within that window. Original filenames and the other galleries holding an image never appear.
+- Flagged images are always spoilered in posts, including posted My uploads. If Discord flags an image after it was posted, the bot re-renders the posts showing it (image posts of it, and posts of galleries holding it). It can only edit a post through the interaction token from the post's latest press, which lasts 15 minutes, so later flags show up on the next page or sort. The re-render keeps the post's current page, sort and member filter, held with that token in memory. Scanning normally finishes seconds after upload, well within that window. Original filenames and the other galleries holding an image never appear.
 - If the server blocks external apps from posting publicly, Discord shows the post only to the poster; a private follow-up explains why and suggests a DM or group chat.
 
 ### Phase 2 additions
@@ -320,4 +322,4 @@ Not started. Open questions, each with the recommendation first:
 6. **Where the pages live:** GitHub Pages from a small public repo, since this repo is private. Alternatives: a public Notion or Google Doc, or pages served by the bot, which would add a web server. The policy needs an operator name and contact email.
 
 ### Later
-"Date taken" sort and a location tag/filter using `taken_at` and `gps_*` (city names from an offline dataset such as GeoNames, so coordinates never go to a third party); custom reordering using `position`; ownership transfer; self-hosted Docker image.
+"Date taken" sort and a location tag/filter using `taken_at` and `gps_*` (city names from an offline dataset such as GeoNames, so coordinates never go to a third party); custom reordering using `position`; download all images by a member (from the member filter); ownership transfer; self-hosted Docker image.

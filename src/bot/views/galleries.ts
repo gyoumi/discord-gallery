@@ -2,7 +2,7 @@ import {
   ButtonStyle, ComponentType, SeparatorSpacingSize, TextInputStyle,
   type APIComponentInContainer, type APIMediaGalleryComponent, type APIModalInteractionResponseCallbackData,
 } from 'discord.js';
-import { SORTS, type Entry, type Page, type Sort } from '../../core/browse.js';
+import { SORTS, type Entry, type Page, type Sort, type Uploader } from '../../core/browse.js';
 import type { GallerySummary, PendingInvite } from '../../core/galleries.js';
 import type { GalleryAccess } from '../../core/permissions.js';
 import { button, container, GRID_ORDER, plain, plural, row, safe, select, text, view, type View } from '../ui.js';
@@ -12,9 +12,12 @@ export const ids = {
   open: 'gl:open',
   invite: (accept: boolean, galleryId: string) => `inv:${accept ? 'a' : 'd'}:${galleryId}`,
   /** Page buttons carry the whole view state, so nothing is held in memory between presses. */
-  page: (galleryId: string, page: number, sort: Sort) => `g:${galleryId}:p:${page}:s:${sort}`,
+  page: (galleryId: string, page: number, sort: Sort, uploaderId?: string) =>
+    `g:${galleryId}:p:${page}:s:${sort}${uploaderId ? `:u:${uploaderId}` : ''}`,
   /** The page indicator and the form it opens. */
-  jump: (galleryId: string, sort: Sort) => `gj:${galleryId}:${sort}`,
+  jump: (galleryId: string, sort: Sort, uploaderId?: string) => `gj:${galleryId}:${sort}${uploaderId ? `:${uploaderId}` : ''}`,
+  /** "Filter by member…"; the picked value is an uploader ID or `all`. */
+  filter: (galleryId: string, sort: Sort) => `gf:${galleryId}:${sort}`,
   details: (galleryId: string) => `gd:${galleryId}`,
 };
 
@@ -104,24 +107,66 @@ export type GalleryPageView = {
   notice?: string;
   /** Set for a "View together" message in a channel, which anyone there can browse. */
   post?: { posterName: string };
+  /** Everyone with an entry in the gallery, most entries first; the member filter offers them. */
+  uploaders?: Uploader[];
+  /** The member filter, with the uploader's name already looked up. Ignored for My uploads. */
+  filter?: { userId: string; name: string };
 };
+
+/** The value of the "Everyone" option, which clears the member filter. */
+export const EVERYONE = 'all';
+/** Select menus allow 25 options: Everyone and 24 members. */
+const MAX_FILTER_MEMBERS = 24;
+
+const byName = (a: Uploader, b: Uploader) => {
+  const x = a.name.toLowerCase();
+  const y = b.name.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
+};
+const byCount = (a: Uploader, b: Uploader) => b.count - a.count || byName(a, b);
+
+/**
+ * "Filter by member…": Everyone, then the members with the most entries (always including the active filter's), by
+ * name. Shown for shared galleries with two or more uploaders, or whenever a filter is on so it can be cleared.
+ */
+function memberFilter(customId: string, uploaders: Uploader[], activeId: string | undefined) {
+  if (uploaders.length < 2 && !activeId) return null;
+  const top = [...uploaders].sort(byCount).slice(0, MAX_FILTER_MEMBERS);
+  const active = activeId ? uploaders.find((u) => u.userId === activeId) : undefined;
+  if (active && !top.includes(active)) top.splice(MAX_FILTER_MEMBERS - 1, 1, active);
+  const options = [
+    { label: 'Everyone', value: EVERYONE, default: !activeId },
+    ...top.sort(byName).map((u) => ({
+      label: plain(u.name),
+      value: u.userId,
+      description: plural(u.count, 'image'),
+      ...(u.emojiId ? { emoji: { id: u.emojiId, name: `u_${u.userId}` } } : {}),
+      default: u.userId === activeId,
+    })),
+  ];
+  return row(select(customId, 'Filter by member…', options));
+}
 
 /**
  * The gallery: a 3×3 grid without labels, page and sort buttons, and a menu to open any image's details. Private views
  * offer View together; posted ones offer Close, and always blur flagged images since anyone may be looking.
  */
-export function galleryView({ access, page, sort, urls, notice, post }: GalleryPageView): View {
+export function galleryView({ access, page, sort, urls, notice, post, uploaders = [], filter: wanted }: GalleryPageView): View {
   const { id, kind } = access.gallery;
+  const filter = kind === 'shared' ? wanted : undefined;
+  const uploaderId = filter?.userId;
   const uploadsTitle = post ? `${safe(post.posterName, 60)}'s uploads` : 'My uploads';
   const title = kind === 'uploads' ? uploadsTitle : safe(access.gallery.name);
   const where = page.pages > 1 ? `Page ${page.page} of ${page.pages}` : plural(page.total, 'image');
+  const who = filter ? safe(filter.name, 60) : '';
   const by = post ? ` · Posted by ${safe(post.posterName, 60)}` : '';
-  const empty = post ? 'No images yet.' : 'No images yet. Add some with `/upload`.';
-  const status = page.total ? `${where} · ${SORT_NAMES[sort]}${by}` : `${empty}${by}`;
+  const empty = filter ? `No images by ${who}.` : post ? 'No images yet.' : 'No images yet. Add some with `/upload`.';
+  const status = page.total ? `${where} · ${SORT_NAMES[sort]}${filter ? ` · By ${who}` : ''}${by}` : `${empty}${by}`;
   const order = page.entries.length ? `\n${GRID_ORDER}` : '';
   const header = text(`${notice ? `${notice}\n` : ''}## ${title}\n-# ${status}${order}`);
   const close = button(postIds.close, 'Close');
-  if (!page.entries.length) return view(container(header, ...(post ? [row(close)] : [])));
+  const members = kind === 'shared' ? memberFilter(post ? postIds.filter(sort) : ids.filter(id, sort), uploaders, uploaderId) : null;
+  if (!page.entries.length) return view(container(header, ...(post ? [row(close)] : []), ...(members ? [members] : [])));
 
   const { entries } = page;
   const grid: APIMediaGalleryComponent = {
@@ -134,16 +179,16 @@ export function galleryView({ access, page, sort, urls, notice, post }: GalleryP
   };
   const first = page.page === 1;
   const last = page.page === page.pages;
-  const pageId = (p: number, s: Sort) => (post ? postIds.page(p, s) : ids.page(id, p, s));
+  const pageId = (p: number, s: Sort) => (post ? postIds.page(p, s, uploaderId) : ids.page(id, p, s, uploaderId));
   const indicator = post
-    ? { ...button(postIds.at(page.page, sort), `${page.page} / ${page.pages}`), disabled: true }
-    : { ...button(ids.jump(id, sort), `${page.page} / ${page.pages}`), disabled: page.pages === 1 };
+    ? { ...button(postIds.at(page.page, sort, uploaderId), `${page.page} / ${page.pages}`), disabled: true }
+    : { ...button(ids.jump(id, sort, uploaderId), `${page.page} / ${page.pages}`), disabled: page.pages === 1 };
   const nav = row(
     { ...button(pageId(page.page - 1, sort), '◀'), disabled: first },
     indicator,
     { ...button(pageId(page.page + 1, sort), '▶'), disabled: last },
     button(pageId(1, nextSort(sort)), SORT_BUTTONS[sort]),
-    post ? close : button(postIds.postGallery(id, page.page, sort), 'View together'),
+    post ? close : button(postIds.postGallery(id, page.page, sort, uploaderId), 'View together'),
   );
   const details = select(
     post ? postIds.details : ids.details(id),
@@ -155,13 +200,13 @@ export function galleryView({ access, page, sort, urls, notice, post }: GalleryP
       ...(e.uploaderEmojiId ? { emoji: { id: e.uploaderEmojiId, name: `u_${e.uploaderId}` } } : {}),
     })),
   );
-  return view(container(header, grid, nav, row(details)));
+  return view(container(header, grid, nav, ...(members ? [members] : []), row(details)));
 }
 
 /** The "jump to page" form opened from the page indicator. */
-export function jumpForm(galleryId: string, sort: Sort): APIModalInteractionResponseCallbackData {
+export function jumpForm(galleryId: string, sort: Sort, uploaderId?: string): APIModalInteractionResponseCallbackData {
   return {
-    custom_id: ids.jump(galleryId, sort),
+    custom_id: ids.jump(galleryId, sort, uploaderId),
     title: 'Go to page',
     components: [
       {
