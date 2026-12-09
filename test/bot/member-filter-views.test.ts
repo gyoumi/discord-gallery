@@ -327,6 +327,63 @@ describe('galleryView member filter menu', () => {
   });
 });
 
+describe('active filter on a member with no live images left (not in uploaders)', () => {
+  const DAVE = '100000000000000004';
+
+  it('still lists the member, selected, with "0 images", after Everyone (which is not selected)', () => {
+    const v = render({ uploaders: THREE, filter: { userId: DAVE, name: 'Dave' }, page: pageOf([]) });
+    const options = selectWithId(v, ids.filter(GALLERY_ID, 'newest'))?.options;
+    expect(options, 'filter on Dave (not in uploaders): the filter menu must still be shown').toBeDefined();
+    expect(options![0], 'Everyone stays first').toMatchObject({ label: 'Everyone', value: 'all' });
+    expect(options![0]!.default, 'Everyone must not be the default while Dave is filtered').toBeFalsy();
+    const dave = options!.find((o) => o.value === DAVE);
+    expect(dave, `the active filter's member (value ${DAVE}) must be offered even with no live images; got values ${options!.map((o) => o.value).join(', ')}`).toBeDefined();
+    expect(dave, 'the absent active member: label = display name, description "0 images", default true').toMatchObject({
+      label: 'Dave',
+      value: DAVE,
+      description: '0 images',
+      default: true,
+    });
+    expect(options!.filter((o) => o.default).map((o) => o.value), 'exactly one default option: Dave').toEqual([DAVE]);
+    for (const u of THREE) expect(options!.map((o) => o.value), `the live uploader ${u.name} is still offered`).toContain(u.userId);
+  });
+
+  it('labels the member "this member" when there is no user row (the name passed in is "this member")', () => {
+    const v = render({ uploaders: [alice, bob], filter: { userId: DAVE, name: 'this member' }, page: pageOf([]) });
+    const dave = selectWithId(v, ids.filter(GALLERY_ID, 'newest'))?.options?.find((o) => o.value === DAVE);
+    expect(dave, 'unknown member: option labelled "this member", "0 images", selected').toMatchObject({
+      label: 'this member',
+      value: DAVE,
+      description: '0 images',
+      default: true,
+    });
+  });
+
+  it('is offered in the posted menu too', () => {
+    const v = render({ post: { posterName: 'Olive' }, uploaders: THREE, filter: { userId: DAVE, name: 'Dave' }, page: pageOf([]) });
+    const dave = selectWithId(v, postIds.filter('newest'))?.options?.find((o) => o.value === DAVE);
+    expect(dave, 'posted view: absent active member offered, "0 images", selected').toMatchObject({ value: DAVE, description: '0 images', default: true });
+  });
+
+  it('takes the 24th uploader slot when 30 uploaders cap the menu', () => {
+    const many: Uploader[] = Array.from({ length: 30 }, (_, i) => ({
+      userId: `1000000000000000${String(i + 10).padStart(2, '0')}`,
+      name: `u${String((i * 7) % 30).padStart(2, '0')}`,
+      emojiId: null,
+      count: 60 - i,
+    }));
+    const options = selectWithId(render({ uploaders: many, filter: { userId: DAVE, name: 'Dave' }, page: pageOf([]) }), ids.filter(GALLERY_ID, 'newest'))!
+      .options!;
+    expect(options, '30 uploaders + absent active member: still 25 options (Discord max)').toHaveLength(25);
+    expect(options[0], 'Everyone first, not default').toMatchObject({ value: 'all' });
+    expect(options[0]!.default, 'Everyone is not the default').toBeFalsy();
+    expect(options.slice(1).map((o) => o.value).sort(), `top 23 uploaders by count plus Dave; the 24th (${many[23]!.name}) is dropped`).toEqual(
+      [...many.slice(0, 23).map((u) => u.userId), DAVE].sort(),
+    );
+    expect(options.find((o) => o.value === DAVE), 'Dave is selected with "0 images"').toMatchObject({ description: '0 images', default: true });
+  });
+});
+
 describe('posted gallery member filter', () => {
   const post = { posterName: 'Olive' };
 

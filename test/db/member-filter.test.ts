@@ -36,7 +36,7 @@ const { postComponents, refreshPostsShowing } = await import('../../src/bot/post
 const { ids } = await import('../../src/bot/views/galleries.js');
 const { postIds } = await import('../../src/bot/views/post-ids.js');
 const { signedUrls } = await import('../../src/bot/urls.js');
-const { addImages, placeImages } = await import('../../src/core/entries.js');
+const { addImages, placeImages, removeEntry } = await import('../../src/core/entries.js');
 const { Denied } = await import('../../src/core/errors.js');
 const { createGallery } = await import('../../src/core/galleries.js');
 const { recordPost } = await import('../../src/core/posts.js');
@@ -208,6 +208,30 @@ describe('private gallery view filtered by member (g, gf, gj)', () => {
     const nobody = only(await press(ids.page(galleryId, 1, 'newest', NOBODY), { userId: ALICE }), 'filter to a snowflake with no user row');
     expect(textOf(nobody), 'unknown user: name falls back to "this member"').toContain('No images by this member.');
     expect(customIds(nobody), 'menu shown for an active filter even with no entries').toContain(ids.filter(galleryId, 'newest'));
+  });
+
+  it('keeps a member whose only image was removed in the menu, preselected with "0 images"', async () => {
+    const { galleryId, byUser } = await scene();
+    await removeEntry(db, OLIVE, galleryId, byUser[OLIVE]![0]!);
+    const v = only(await press(ids.page(galleryId, 1, 'newest', OLIVE), { userId: ALICE }), "filter to Olive after her only image was removed");
+    expect(textOf(v), 'Olive has nothing left here').toContain('No images by Olive.');
+    const options = menu(v, ids.filter(galleryId, 'newest'))?.options as { label: string; value: string; description?: string; default?: boolean }[] | undefined;
+    expect(options, 'the filter menu is shown so the filter can be cleared').toBeDefined();
+    expect(options![0], 'Everyone first').toMatchObject({ label: 'Everyone', value: 'all' });
+    expect(options![0]!.default, 'Everyone is not the default while Olive is filtered').toBeFalsy();
+    expect(options!.find((o) => o.value === OLIVE), `Olive must still be offered, selected, with "0 images"; got values ${options!.map((o) => o.value).join(', ')}`).toMatchObject({
+      label: 'Olive',
+      description: '0 images',
+      default: true,
+    });
+
+    const nobody = only(await press(ids.page(galleryId, 1, 'newest', NOBODY), { userId: ALICE }), 'filter to a snowflake with no user row');
+    const unknown = menu(nobody, ids.filter(galleryId, 'newest'))?.options as { label: string; value: string; description?: string; default?: boolean }[] | undefined;
+    expect(unknown?.find((o) => o.value === NOBODY), 'unknown user: option "this member", "0 images", selected').toMatchObject({
+      label: 'this member',
+      description: '0 images',
+      default: true,
+    });
   });
 
   it('includes a former member whose entries remain', async () => {

@@ -126,13 +126,17 @@ const byName = (a: Uploader, b: Uploader) => {
 const byCount = (a: Uploader, b: Uploader) => b.count - a.count || byName(a, b);
 
 /**
- * "Filter by member…": Everyone, then the members with the most entries (always including the active filter's), by
- * name. Shown for shared galleries with two or more uploaders, or whenever a filter is on so it can be cleared.
+ * "Filter by member…": Everyone, then the members with the most entries (always including the active filter's, with
+ * 0 images when none are left), by name. Shown for shared galleries with two or more uploaders, or whenever a filter
+ * is on so it can be cleared.
  */
-function memberFilter(customId: string, uploaders: Uploader[], activeId: string | undefined) {
-  if (uploaders.length < 2 && !activeId) return null;
+function memberFilter(customId: string, uploaders: Uploader[], filter: GalleryPageView['filter']) {
+  if (uploaders.length < 2 && !filter) return null;
+  const activeId = filter?.userId;
   const top = [...uploaders].sort(byCount).slice(0, MAX_FILTER_MEMBERS);
-  const active = activeId ? uploaders.find((u) => u.userId === activeId) : undefined;
+  const active = filter
+    ? (uploaders.find((u) => u.userId === filter.userId) ?? { userId: filter.userId, name: filter.name, emojiId: null, count: 0 })
+    : undefined;
   if (active && !top.includes(active)) top.splice(MAX_FILTER_MEMBERS - 1, 1, active);
   const options = [
     { label: 'Everyone', value: EVERYONE, default: !activeId },
@@ -165,7 +169,7 @@ export function galleryView({ access, page, sort, urls, notice, post, uploaders 
   const order = page.entries.length ? `\n${GRID_ORDER}` : '';
   const header = text(`${notice ? `${notice}\n` : ''}## ${title}\n-# ${status}${order}`);
   const close = button(postIds.close, 'Close');
-  const members = kind === 'shared' ? memberFilter(post ? postIds.filter(sort) : ids.filter(id, sort), uploaders, uploaderId) : null;
+  const members = kind === 'shared' ? memberFilter(post ? postIds.filter(sort) : ids.filter(id, sort), uploaders, filter) : null;
   if (!page.entries.length) return view(container(header, ...(post ? [row(close)] : []), ...(members ? [members] : [])));
 
   const { entries } = page;

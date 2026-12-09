@@ -54,6 +54,7 @@ export const HELP_TOPICS = {
       '- `/image` finds a photo or video by name in any gallery you can open.',
       '- A photo shows its name, caption, and who uploaded it. On your own photos, you can **Rename**, **Edit caption**, **Add to gallery**, or **Delete everywhere**. In a shared gallery, any member can **Remove from gallery**.',
       '- **View together** (on a gallery or photo) posts it in the channel so everyone there sees the same copy and can page through a gallery with you. Some servers don\'t let apps post publicly; in those servers, only you can see it.',
+      '- In a shared gallery, **Filter by member…** shows only one person\'s photos, and **Everyone** shows all of them again. On a gallery shown with **View together**, changing the filter changes it for everyone in the channel.',
       '- **Close** takes a post down. Whoever posted it, or any member of the gallery, can close it.',
       MORE,
     ],
