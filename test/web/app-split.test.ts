@@ -23,6 +23,9 @@
  *     text is the page's existing flush-failure wording (the reply's `error`, else "Failed to save batch (<status>)").
  *   - A split row where some parts were saved and others failed is never done: no class is-done, class is-error, and its
  *     badge (the row's `.badge` element) says "Partly saved"; the failed parts are still listed as "Part n: <text>".
+ *   - A 409 STORAGE_CHANGED for the current file that carries `parts`: the page applies its flushedBatches, marks the
+ *     row "Partly saved: k of N parts" with "Part n: storage changed; upload the rest again" for the unsaved parts, and
+ *     does not requeue that video (it is not sent again on the next Start); other unsaved files are requeued as today.
  *   - Only MP4, MOV, M4V and WebM (by type or extension) are offered a split: any other video over the limit (e.g. an
  *     .avi of type video/x-msvideo) keeps the "will be skipped" warning, is never sent and never gets X-File-Kind.
  *
@@ -764,6 +767,84 @@ describe('app.js: oversized videos on the page', () => {
     expect(headline, `${what}: the summary counts the 2 saved parts ("2 files stored in 1 batch"); got ${JSON.stringify(headline)}`).toMatch(
       /2 files stored in 1 batch/,
     );
+  });
+
+  it('on a 409 STORAGE_CHANGED with parts keeps the split row partly saved and does not resend it, while other files are requeued and resent', async () => {
+    const reason = 'storage changed; upload the rest again';
+    const part = (n: number, status: string, extra: Record<string, string> = {}) => ({
+      id: `c${n}`,
+      name: `clip (part ${n} of 4)`,
+      size: 900_000,
+      mime: 'video/mp4',
+      status,
+      ...extra,
+    });
+    const sentNames: string[] = [];
+    let staged = 0;
+    const page = await loadPage({
+      onFile: (f) => {
+        sentNames.push(f.name);
+        if (f.name === 'clip.mp4' && sentNames.filter((n) => n === 'clip.mp4').length === 1) {
+          return {
+            status: 409,
+            data: {
+              code: 'STORAGE_CHANGED',
+              error: 'Your storage changed during this upload.',
+              storage: STORAGE,
+              savedCount: 2,
+              flushedBatches: [
+                {
+                  messageId: 'm1',
+                  images: [
+                    { id: 'c1', name: 'clip (part 1 of 4)', mime: 'video/mp4' },
+                    { id: 'c2', name: 'clip (part 2 of 4)', mime: 'video/mp4' },
+                  ],
+                  ...emptyBatch,
+                },
+              ],
+              parts: [part(1, 'stored'), part(2, 'stored'), part(3, 'failed', { reason }), part(4, 'failed', { reason })],
+            },
+          };
+        }
+        if (f.name === 'clip.mp4') return { status: 500, data: { error: 'clip.mp4 must not be sent again' } };
+        staged += 1;
+        return { data: { status: 'staged', id: `photo-${staged}`, size: 1000, mime: 'image/jpeg', flushedBatches: [], totals: totals(0) } };
+      },
+      onFlush: () => ({ data: { flushedBatch: null, totals: totals(0) } }),
+    });
+    page.addFiles([file('first.jpg', 200_000, 'image/jpeg'), file('clip.mp4', 3.5 * MiB, 'video/mp4'), file('last.jpg', 200_000, 'image/jpeg')]);
+    await page.startUpload();
+
+    const what = 'first.jpg staged, then clip.mp4 (a 4-part split) answered 409 STORAGE_CHANGED with parts 1-2 stored and 3-4 failed';
+    expect(sentNames, `${what}: setup: the run stopped at the 409, before last.jpg`).toEqual(['first.jpg', 'clip.mp4']);
+    expect(page.el('banner-storage').classList.contains('hidden'), `${what}: the usual storage-changed banner is shown`).toBe(false);
+    const clip = page.row('clip.mp4');
+    const badges = clip.querySelectorAll('.badge').map((b) => b.textContent);
+    expect(
+      badges.some((t) => t.includes('Partly saved: 2 of 4 parts')),
+      `${what}: the clip row's badge says "Partly saved: 2 of 4 parts"; badge texts: ${JSON.stringify(badges)}`,
+    ).toBe(true);
+    for (const n of [3, 4]) {
+      expect(clip.textContent, `${what}: unsaved part ${n} is listed as "Part ${n}: ${reason}"; row text: ${clip.textContent}`).toContain(`Part ${n}: ${reason}`);
+    }
+    expect(clip.classList.contains('is-done'), `${what}: the clip row is not done; classes: ${clip.className}`).toBe(false);
+    expect(clip.textContent, `${what}: the clip row is not requeued as untouched ("Queued"); row text: ${clip.textContent}`).not.toContain('Queued');
+    for (const name of ['first.jpg', 'last.jpg']) {
+      const text = page.row(name).textContent;
+      expect(text, `${what}: ${name} was not saved, so it is back in the queue ("Queued") as today; row text: ${text}`).toContain('Queued');
+    }
+
+    await page.startUpload();
+    expect(
+      sentNames.slice(2),
+      `${what}: the next Start sends the requeued first.jpg and last.jpg, and does not send clip.mp4 again`,
+    ).toEqual(['first.jpg', 'last.jpg']);
+    const after = page.row('clip.mp4');
+    const badgesAfter = after.querySelectorAll('.badge').map((b) => b.textContent);
+    expect(
+      badgesAfter.some((t) => t.includes('Partly saved: 2 of 4 parts')),
+      `${what}: after the next run the clip row still says "Partly saved: 2 of 4 parts"; badge texts: ${JSON.stringify(badgesAfter)}`,
+    ).toBe(true);
   });
 
   it('offers a split only to MP4, MOV, M4V and WebM: an .avi video over the limit is warned as skipped and never sent, while a .mov is sent with X-File-Kind: video', async () => {

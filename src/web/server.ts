@@ -205,6 +205,9 @@ function mapBatchError(res: ServerResponse, err: unknown, session: BatchSession,
       error: err.message,
       storage: formatStorage(err.current),
       savedCount: err.savedCount,
+      // A split that had stored some parts: what was stored, and each part's status.
+      ...(err.flushedBatches ? { flushedBatches: err.flushedBatches } : {}),
+      ...(err.parts ? { parts: err.parts } : {}),
     });
     return true;
   }

@@ -308,7 +308,7 @@
     }
   }
 
-  // A split's parts from the server; `failedReason` is the text for parts of a failed flush ('failed').
+  // A split's parts from the server; `failedReason` is the text for a 'failed' part that doesn't carry its own.
   function partsFromServer(item, parts, runStats, failedReason) {
     return parts.map((p, i) => {
       const n = i + 1;
@@ -325,7 +325,7 @@
         case 'rejected':
           return notSaved('rejected', p.reason || 'Rejected');
         case 'failed':
-          return notSaved('failed', failedReason);
+          return notSaved('failed', p.reason || failedReason);
         default:
           return notSaved('rejected', `Unexpected reply (${p.status})`);
       }
@@ -1213,6 +1213,15 @@
         return 'halt';
       }
       if (fileRes.res.status === 409 && fileRes.data && fileRes.data.code === 'STORAGE_CHANGED') {
+        // A split that had stored some parts first: count those and keep the row partly saved, so the video isn't
+        // sent (and cut differently) again.
+        if (Array.isArray(fileRes.data.parts)) {
+          if (Array.isArray(fileRes.data.flushedBatches)) {
+            for (const batch of fileRes.data.flushedBatches) applyFlushedBatch(batch, runStats);
+          }
+          const reason = fileRes.data.error || 'Your storage destination changed during upload.';
+          setItemState(item, { status: 'split', parts: partsFromServer(item, fileRes.data.parts, runStats, reason) });
+        }
         resetUnstoredToQueued();
         dispatch({ type: 'FINISH' });
         if (fileRes.data.storage) {

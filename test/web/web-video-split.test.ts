@@ -42,6 +42,12 @@
  *   - Session totals gain `repeats`: each successful flush adds the number of already-uploaded items it filed (single
  *     files and split parts alike). Every /file result, /flush result and GET /state carries it. (The
  *     batch.session.end log keeps uploaded/rejected/batches only.)
+ *   - When the storage changes (StorageChangedError, 409 STORAGE_CHANGED) at a flush after an earlier flush in the same
+ *     split request stored parts: the error carries `flushedBatches` (the earlier stored batches) and `parts` (same
+ *     shape as the flush-failure parts: stored/repeat parts as stored, every other part 'failed' with reason
+ *     "storage changed; upload the rest again"), and the 409 body adds both. A keyed replay returns the same 409 body
+ *     without splitting or storing again. When nothing was stored yet, the 409 body is unchanged (no flushedBatches or
+ *     parts), so the page requeues the whole video.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -57,6 +63,7 @@ import { MAX_SPLIT_BYTES, splitVideo } from '../../src/media/split.js';
 import {
   BatchFlushError,
   InvalidRunError,
+  StorageChangedError,
   processBatchFile,
   startBatchRun,
   type ActiveBatchRun,
@@ -1100,5 +1107,195 @@ describe('totals.repeats', () => {
     expect(json.totals, "the 'repeat' result's totals count it in repeats, not uploaded").toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 1 });
     const state = (await (await c.getState()).json()) as { totals: Totals };
     expect(state.totals, 'GET /state reports repeats 1').toEqual({ uploaded: 0, rejected: 0, batches: 0, repeats: 1 });
+  });
+});
+
+const STORAGE_CHANGED_REASON = 'storage changed; upload the rest again';
+
+/**
+ * A storeBatch that stores normally and, right after its first call, makes the destination report `next` (e.g. a
+ * lower size limit), so the next flush's destination check throws StorageChangedError.
+ */
+function changingAfterFirstStore(setDestination: (d: Destination) => void, next: Destination) {
+  const calls: { ids: string[]; names: (string | undefined)[] }[] = [];
+  const storeBatch = vi.fn(async (input: StoredCall) => {
+    calls.push({ ids: input.ready.map((r) => r.id), names: input.ready.map((r) => r.name) });
+    if (calls.length === 1) setDestination(next);
+    return {
+      status: 'stored' as const,
+      messageId: `msg-${calls.length}`,
+      images: input.ready.map((r) => ({ name: r.name ?? defaultName(r.source.name), url: `https://cdn.example/${r.id}.mp4`, mime: r.prepared.mime })),
+      galleries: ['Kyoto'],
+      differs: [],
+      skipped: [],
+      repeats: [],
+      alreadyIn: [],
+      gone: [],
+    };
+  });
+  return { storeBatch, calls };
+}
+
+type StorageChangedJson = {
+  code?: string;
+  error?: string;
+  storage?: { sizeLimit: number };
+  savedCount?: number;
+  flushedBatches?: Flushed[];
+  parts?: PartJson[];
+};
+
+describe('the storage changing partway through a split', () => {
+  const harness = createServerHarness();
+  let log: ReturnType<typeof captureEvents>;
+  /** The same DM with its limit dropped below every part, so staged parts no longer fit. */
+  const dropped = (): Destination => ({ ...TINY, sizeLimit: 1000 });
+
+  beforeEach(async () => {
+    await harness.setup();
+    log = captureEvents();
+    vi.mocked(splitVideo).mockClear();
+    vi.mocked(splitVideo).mockImplementation(actualSplit);
+  });
+
+  afterEach(async () => {
+    log.restore();
+    await harness.cleanup();
+  });
+
+  it('answers 409 STORAGE_CHANGED with flushedBatches and parts (stored, then "storage changed" failures) after parts were stored, and replays it for the same X-File-Key', { timeout: 60_000 }, async () => {
+    let setDestination: (d: Destination) => void = () => {};
+    const { storeBatch, calls } = changingAfterFirstStore((d) => setDestination(d), dropped());
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { storeBatch, maxFilesPerMessage: 2 } });
+    setDestination = c.setDestination;
+    const runId = await c.startRun(['G1']);
+    const total = EXPECTED.count;
+    const key = 'split-storage-changed';
+    const send = () => c.postFile(runId, 'Kyoto trip.mp4', VIDEO, { ...VIDEO_HEADERS, 'X-File-Key': key });
+    const what = `a ${total}-part split, 2 files per message, whose first flush stores parts 1-2 and whose next flush finds the DM limit dropped to 1000 bytes`;
+
+    const res = await send();
+    const body = (await res.json()) as StorageChangedJson;
+    expect(res.status, `${what}: POST /file answers 409 (body ${JSON.stringify(body).slice(0, 300)})`).toBe(409);
+    expect(body.code, `${what}: code STORAGE_CHANGED`).toBe('STORAGE_CHANGED');
+    expect(calls.length, `${what}: setup: storeBatch was called once (the later flush stopped at the destination check)`).toBe(1);
+    const [stored] = calls as [(typeof calls)[number]];
+    expect(body.storage?.sizeLimit, `${what}: the 409 still reports the new storage (limit 1000)`).toBe(1000);
+    expect(body.savedCount, `${what}: savedCount counts the ${stored.ids.length} stored parts`).toBe(stored.ids.length);
+    expect(
+      body.flushedBatches?.map((b) => ({ messageId: b.messageId, ids: b.images.map((i) => i.id) })),
+      `${what}: the 409 body carries flushedBatches with the batch stored before the change (msg-1, parts 1-2)`,
+    ).toEqual([{ messageId: 'msg-1', ids: stored.ids }]);
+    expect(
+      partStates(body.parts),
+      `${what}: parts = [parts 1-2 'stored', parts 3..${total} 'failed' with reason ${JSON.stringify(STORAGE_CHANGED_REASON)}]`,
+    ).toEqual([
+      ...stored.ids.map((_, i) => ({ name: partNameOf('Kyoto trip', i + 1, total), status: 'stored' })),
+      ...Array.from({ length: total - stored.ids.length }, (_, i) => ({ name: partNameOf('Kyoto trip', stored.ids.length + i + 1, total), status: 'failed' })),
+    ]);
+    expect(
+      body.parts?.filter((p) => p.status === 'failed').map((p) => p.reason),
+      `${what}: every part not stored has reason ${JSON.stringify(STORAGE_CHANGED_REASON)}`,
+    ).toEqual(Array(total - stored.ids.length).fill(STORAGE_CHANGED_REASON));
+    expect(body.parts?.slice(0, stored.ids.length).map((p) => p.id), `${what}: the stored parts carry the ids storeBatch stored`).toEqual(stored.ids);
+    expectPartShapes(body.parts, what);
+
+    const again = await send();
+    expect(again.status, 'a retry with the same X-File-Key gets the same 409').toBe(409);
+    expect(await again.json(), 'the replayed 409 body equals the first one, flushedBatches and parts included').toEqual(body);
+    expect(vi.mocked(splitVideo).mock.calls.length, 'the retry does not split again').toBe(1);
+    expect(calls.length, 'the retry stores nothing more').toBe(1);
+  });
+
+  it('keeps the 409 STORAGE_CHANGED body unchanged (no flushedBatches or parts) when the change is found before any part was stored', { timeout: 60_000 }, async () => {
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { maxFilesPerMessage: 2 } });
+    const runId = await c.startRun(['G1']);
+    c.setDestination(dropped());
+    const res = await c.postFile(runId, 'Kyoto trip.mp4', VIDEO, VIDEO_HEADERS);
+    const body = (await res.json()) as StorageChangedJson;
+    expect(res.status, `the limit dropped before the split's first flush: POST /file answers 409 (body ${JSON.stringify(body).slice(0, 300)})`).toBe(409);
+    expect(c.storedCalls, 'nothing was stored').toEqual([]);
+    expect(
+      Object.keys(body).sort(),
+      'with nothing stored the 409 body keeps its old fields only (code, error, storage, savedCount), so the page requeues the whole video',
+    ).toEqual(['code', 'error', 'savedCount', 'storage']);
+    expect(body.savedCount, 'savedCount is 0').toBe(0);
+  });
+
+  it('throws a StorageChangedError carrying flushedBatches and parts from processBatchFile, and the keyed replay throws the same', { timeout: 60_000 }, async () => {
+    const tempBaseDir = await mkdtemp(join(tmpdir(), 'web-video-split-storage-'));
+    try {
+      const session = createSessionStore().create({ userId: 'u1', displayName: 'Olive' });
+      let dest: Destination = TINY;
+      const { storeBatch, calls } = changingAfterFirstStore((d) => (dest = d), dropped());
+      const deps: BatchDeps = {
+        getDestination: vi.fn(async () => dest),
+        getTargets: vi.fn(async () => []),
+        requireTargets: vi.fn(async () => []),
+        storeBatch,
+        refreshAvatar: vi.fn(async () => {}),
+        queue: serial(),
+        tempBaseDir,
+        maxFilesPerMessage: 2,
+      };
+      const { runId } = await startBatchRun(session, deps, { galleryIds: [], caption: '', storagePlaceKey: placeKey(TINY.place) });
+      async function* once(buf: Buffer): AsyncIterable<Uint8Array> {
+        yield buf;
+      }
+      const input = () => ({
+        runId,
+        filename: 'Kyoto trip.mp4',
+        contentType: 'video/mp4',
+        contentLength: VIDEO.length,
+        video: true,
+        fileKey: 'split-storage-changed',
+        stream: once(VIDEO),
+      });
+      const total = EXPECTED.count;
+
+      const first = await processBatchFile(session, deps, input()).then(
+        (result) => result,
+        (e: unknown) => e,
+      );
+      expect(first, `a split whose later flush finds the limit dropped rejects with StorageChangedError; got ${JSON.stringify(first).slice(0, 300)}`).toBeInstanceOf(
+        StorageChangedError,
+      );
+      const err = first as StorageChangedError & { flushedBatches?: Flushed[]; parts?: PartJson[] };
+      expect(calls.length, 'setup: one storeBatch call (parts 1-2) before the change').toBe(1);
+      const [stored] = calls as [(typeof calls)[number]];
+      expect(err.savedCount, `savedCount counts the ${stored.ids.length} stored parts`).toBe(stored.ids.length);
+      expect(
+        err.flushedBatches?.map((b) => b.images.map((i) => i.id)),
+        'StorageChangedError.flushedBatches holds the batch stored before the change',
+      ).toEqual([stored.ids]);
+      expect(
+        partStates(err.parts),
+        `StorageChangedError.parts = [parts 1-2 'stored', parts 3..${total} 'failed' with reason ${JSON.stringify(STORAGE_CHANGED_REASON)}]`,
+      ).toEqual([
+        ...stored.ids.map((_, i) => ({ name: partNameOf('Kyoto trip', i + 1, total), status: 'stored' })),
+        ...Array.from({ length: total - stored.ids.length }, (_, i) => ({ name: partNameOf('Kyoto trip', stored.ids.length + i + 1, total), status: 'failed' })),
+      ]);
+      expect(
+        err.parts?.filter((p) => p.status === 'failed').map((p) => p.reason),
+        `every part not stored has reason ${JSON.stringify(STORAGE_CHANGED_REASON)}`,
+      ).toEqual(Array(total - stored.ids.length).fill(STORAGE_CHANGED_REASON));
+
+      const replay = await processBatchFile(session, deps, input()).then(
+        (result) => result,
+        (e: unknown) => e,
+      );
+      expect(replay, `the keyed replay rejects with StorageChangedError too (not InvalidRunError for the ended run); got ${String(replay)}`).toBeInstanceOf(
+        StorageChangedError,
+      );
+      const replayed = replay as StorageChangedError & { flushedBatches?: Flushed[]; parts?: PartJson[] };
+      expect(
+        { message: replayed.message, current: replayed.current, savedCount: replayed.savedCount, flushedBatches: replayed.flushedBatches, parts: replayed.parts },
+        'the replayed StorageChangedError has the same message, current destination, savedCount, flushedBatches and parts',
+      ).toEqual({ message: err.message, current: err.current, savedCount: err.savedCount, flushedBatches: err.flushedBatches, parts: err.parts });
+      expect(vi.mocked(splitVideo).mock.calls.length, 'the replay does not split again').toBe(1);
+      expect(calls.length, 'the replay stores nothing more').toBe(1);
+    } finally {
+      await rm(tempBaseDir, { recursive: true, force: true });
+    }
   });
 });

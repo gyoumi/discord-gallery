@@ -155,6 +155,15 @@ export type FileOutcome =
       savedCount: number;
       flushedBatches: FlushedBatch[];
       parts?: SplitPartAtFailure[];
+    }
+  // A split whose storage changed after some parts were stored.
+  | {
+      kind: 'storageChanged';
+      message: string;
+      current: Destination;
+      savedCount: number;
+      flushedBatches: FlushedBatch[];
+      parts: SplitPartAtFailure[];
     };
 
 export type FileResult =
@@ -213,13 +222,27 @@ export class StorageChangedError extends Error {
   override name = 'StorageChangedError';
   readonly current: Destination;
   readonly savedCount: number;
+  /** Set when a split had stored some parts in this request before the storage changed: the batches stored. */
+  readonly flushedBatches: FlushedBatch[] | undefined;
+  /** Set with flushedBatches: every part's status, 'failed' for the ones not stored, so the page doesn't resend the video. */
+  readonly parts: SplitPartAtFailure[] | undefined;
 
-  constructor(message: string, current: Destination, savedCount: number) {
+  constructor(
+    message: string,
+    current: Destination,
+    savedCount: number,
+    opts: { flushedBatches?: FlushedBatch[]; parts?: SplitPartAtFailure[] } = {},
+  ) {
     super(message);
     this.current = current;
     this.savedCount = savedCount;
+    this.flushedBatches = opts.flushedBatches;
+    this.parts = opts.parts;
   }
 }
+
+/** The reason for a split's parts not stored when the storage changed partway. */
+const STORAGE_CHANGED_PART = 'storage changed; upload the rest again';
 
 /** How many recent final-flush results each session keeps for retried POST /flush. */
 const MAX_SAVED_FINAL_FLUSHES = 5;
@@ -855,6 +878,11 @@ function replayFileOutcome(outcome: FileOutcome): FileResult {
         ...(outcome.parts ? { parts: structuredClone(outcome.parts) } : {}),
       });
     }
+    case 'storageChanged':
+      throw new StorageChangedError(outcome.message, structuredClone(outcome.current), outcome.savedCount, {
+        flushedBatches: structuredClone(outcome.flushedBatches),
+        parts: structuredClone(outcome.parts),
+      });
     default:
       return outcome satisfies never;
   }
@@ -927,6 +955,16 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
           // Plain data: FlushedBatch holds only ids, names and strings.
           flushedBatches: structuredClone(err.flushedBatches),
           ...(err.parts ? { parts: structuredClone(err.parts) } : {}),
+        });
+      } else if (err instanceof StorageChangedError && err.flushedBatches && err.parts) {
+        // Remembered so a retry reports the same parts instead of splitting the video again.
+        rememberFileOutcome(session, key, run.runId, {
+          kind: 'storageChanged',
+          message: err.message,
+          current: structuredClone(err.current),
+          savedCount: err.savedCount,
+          flushedBatches: structuredClone(err.flushedBatches),
+          parts: structuredClone(err.parts),
         });
       }
       throw err;
@@ -1270,12 +1308,13 @@ async function splitRunFile(
   };
 
   /** Every part when a flush failed: parts in it, or never reached, are 'failed'. */
-  const partsAtFailure = (): SplitPartAtFailure[] =>
+  const partsAtFailure = (reason?: string): SplitPartAtFailure[] =>
     entries.map((entry): SplitPartAtFailure => {
+      const failed = { status: 'failed' as const, ...(reason ? { reason } : {}) };
       const handled = results.find((r) => r.id === entry.id);
-      if (!handled) return { ...entry, status: 'failed' };
+      if (!handled) return { ...entry, ...failed };
       const now = asSent(handled);
-      return now.status === 'staged' ? { ...now, status: 'failed' } : now;
+      return now.status === 'staged' ? { ...now, ...failed } : now;
     });
 
   // A failed flush still reports the batches this request stored before it (earlier parts) and where each part got to.
@@ -1283,6 +1322,13 @@ async function splitRunFile(
     try {
       flushedBatches.push(await flushStaged(session, deps, run, false));
     } catch (err) {
+      if (err instanceof StorageChangedError && flushedBatches.length > 0) {
+        // Some parts are already stored: report them, so the page doesn't requeue (and re-cut) the whole video.
+        throw new StorageChangedError(err.message, err.current, err.savedCount, {
+          flushedBatches: [...flushedBatches],
+          parts: partsAtFailure(STORAGE_CHANGED_PART),
+        });
+      }
       if (!(err instanceof BatchFlushError)) throw err;
       throw new BatchFlushError(err.message, {
         failedIds: err.failedIds,
