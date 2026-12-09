@@ -17,6 +17,12 @@
  *     done (class is-done) once every part is stored or a repeat, as flushes report part ids. The summary counts parts.
  *   - A 502 BATCH_FLUSH_FAILED reply to POST /file may carry `flushedBatches` (batches stored earlier in that request);
  *     the page applies them like any other flushed batch.
+ *   - For a split, that reply also carries `parts` (the split's parts as of the failure: 'stored' / 'repeat' /
+ *     'rejected' / 'failed'). The page fills in the source video's split row from it ("Split into N parts") before
+ *     applying flushedBatches, and lists each failed part under the row as "Part n: <failure text>", where the failure
+ *     text is the page's existing flush-failure wording (the reply's `error`, else "Failed to save batch (<status>)").
+ *   - Only MP4, MOV, M4V and WebM (by type or extension) are offered a split: any other video over the limit (e.g. an
+ *     .avi of type video/x-msvideo) keeps the "will be skipped" warning, is never sent and never gets X-File-Kind.
  *
  * The fake DOM supports createElement / createTextNode / createDocumentFragment, appendChild / append / prepend /
  * insertBefore / replaceChildren / remove, textContent, innerHTML (tags stripped), className / classList, attributes,
@@ -614,6 +620,104 @@ describe('app.js: oversized videos on the page', () => {
       headline,
       `POST /file answered 502 BATCH_FLUSH_FAILED, but its flushedBatches says parts 1 and 2 were stored in message m1 before parts 3 and 4 failed: the summary must count them ("2 files stored in 1 batch"); got ${JSON.stringify(headline)}`,
     ).toMatch(/2 files stored in 1 batch/);
+  });
+
+  it('fills in the split row from the parts of a 502 BATCH_FLUSH_FAILED reply: N parts, the saved ones counted, the failed ones listed with the flush-failure text', async () => {
+    const error = 'Could not save batch to Discord.';
+    const part = (n: number, status: string) => ({ id: `p${n}`, name: `clip (part ${n} of 4)`, size: 900_000, mime: 'video/mp4', status });
+    const page = await loadPage({
+      onFile: () => ({
+        status: 502,
+        data: {
+          code: 'BATCH_FLUSH_FAILED',
+          error,
+          failedIds: ['p3', 'p4'],
+          savedCount: 2,
+          flushedBatches: [
+            {
+              messageId: 'm1',
+              images: [
+                { id: 'p1', name: 'clip (part 1 of 4)', mime: 'video/mp4' },
+                { id: 'p2', name: 'clip (part 2 of 4)', mime: 'video/mp4' },
+              ],
+              ...emptyBatch,
+            },
+          ],
+          parts: [part(1, 'stored'), part(2, 'stored'), part(3, 'failed'), part(4, 'failed')],
+        },
+      }),
+      onFlush: () => ({ data: { flushedBatch: null, totals: totals(2, 0, 1) } }),
+    });
+    page.addFiles([file('clip.mp4', 3.5 * MiB, 'video/mp4')]);
+    await page.startUpload();
+
+    const what = 'POST /file answered 502 BATCH_FLUSH_FAILED for a 4-part split whose parts 1-2 were stored (flushedBatches) and parts 3-4 failed';
+    const text = page.row('clip.mp4').textContent;
+    expect(text, `${what}: the source video's row is filled in as a split: "Split into 4 parts"; row text: ${text}`).toContain('Split into 4 parts');
+    for (const n of [3, 4]) {
+      expect(text, `${what}: failed part ${n} is listed under the row as "Part ${n}: ${error}" (the reply's error text); row text: ${text}`).toContain(
+        `Part ${n}: ${error}`,
+      );
+    }
+    for (const n of [1, 2]) {
+      expect(text, `${what}: part ${n} was saved, so it is not listed as a failure ("Part ${n}:"); row text: ${text}`).not.toContain(`Part ${n}:`);
+    }
+    expect(
+      text,
+      `${what}: two parts were saved, so the row must not say the whole video was skipped ("Skipped: ${error}"); row text: ${text}`,
+    ).not.toContain(`Skipped: ${error}`);
+    const headline = page.el('summary-headline').textContent;
+    expect(headline, `${what}: the summary counts the 2 saved parts ("2 files stored in 1 batch"); got ${JSON.stringify(headline)}`).toMatch(
+      /2 files stored in 1 batch/,
+    );
+  });
+
+  it('offers a split only to MP4, MOV, M4V and WebM: an .avi video over the limit is warned as skipped and never sent, while a .mov is sent with X-File-Kind: video', async () => {
+    const page = await loadPage({
+      onFile: (f) => {
+        if (f.name !== 'clip.mov') return { status: 500, data: { error: `unexpected file ${f.name}` } };
+        return {
+          data: {
+            status: 'split',
+            parts: [
+              { id: 'm1', name: 'clip (part 1 of 2)', size: 900_000, mime: 'video/quicktime', status: 'staged' },
+              { id: 'm2', name: 'clip (part 2 of 2)', size: 900_000, mime: 'video/quicktime', status: 'staged' },
+            ],
+            flushedBatches: [],
+            totals: totals(0),
+          },
+        };
+      },
+      onFlush: () => ({ data: { flushedBatch: null, totals: totals(0) } }),
+    });
+    const size = 3 * MiB;
+    page.addFiles([file('clip.avi', size, 'video/x-msvideo'), file('clip.mov', size, 'video/quicktime')]);
+
+    const avi = page.row('clip.avi').textContent;
+    expect(
+      avi,
+      `a 3 MB clip.avi (video/x-msvideo) over the 1 MB limit can't be split (only MP4, MOV, M4V and WebM), so it keeps the usual warning; row text: ${avi}`,
+    ).toContain('Over the 1 MB per-file limit (3 MB) — will be skipped.');
+    expect(avi, `clip.avi is not offered a split; row text: ${avi}`).not.toMatch(/will be split/);
+    const mov = page.row('clip.mov').textContent;
+    expect(
+      mov,
+      `a 3 MB clip.mov (video/quicktime) over the 1 MB limit is offered a split of about ${estimateParts(size, STORAGE.sizeLimit)} parts; row text: ${mov}`,
+    ).toContain(`will be split into about ${estimateParts(size, STORAGE.sizeLimit)} parts`);
+
+    await page.startUpload();
+    const sent = page.fileRequests();
+    expect(
+      sent.map((s) => decodeURIComponent(s.headers['x-filename'] ?? '')),
+      'only clip.mov is sent to POST /file; clip.avi is skipped before sending',
+    ).toEqual(['clip.mov']);
+    expect(sent[0]?.headers['x-file-kind'], 'clip.mov is sent with X-File-Kind: video').toBe('video');
+    expect(
+      sent.filter((s) => (s.headers['x-filename'] ?? '').includes('avi')).map((s) => s.headers['x-file-kind']),
+      'clip.avi never goes out with X-File-Kind',
+    ).toEqual([]);
+    const aviAfter = page.row('clip.avi').textContent;
+    expect(aviAfter, `clip.avi's row says it was skipped; row text: ${aviAfter}`).toContain('Skipped');
   });
 
   it('shows "Splitting…" while the request runs, then marks the row done once flushes report every part stored', async () => {

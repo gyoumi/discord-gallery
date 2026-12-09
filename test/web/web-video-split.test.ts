@@ -32,6 +32,10 @@
  *     and the 502 BATCH_FLUSH_FAILED body carries it as `flushedBatches` next to error, failedIds and savedCount.
  *     savedCount and the session totals (GET /state) include the stored parts; failedIds lists the parts in the failed
  *     flush. A keyed retry replays the same failure, flushedBatches included.
+ *   - That failure also carries the split's part list as of the failure: `parts` on BatchFlushError and in the 502 body,
+ *     shaped like the split result's parts ({ id, name, size, mime, status, reason? }, in part order). Parts stored by
+ *     an earlier flush are 'stored' (or 'repeat'), parts rejected before the failure are 'rejected' with their reason,
+ *     and parts in the failed flush or never flushed are 'failed'. The keyed replay carries the same parts.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -670,7 +674,28 @@ function failingAfterFirstStore() {
   return { storeBatch, calls };
 }
 
-type FlushFailedJson = { code?: string; error?: string; failedIds?: string[]; savedCount?: number; flushedBatches?: Flushed[] };
+type FlushFailedJson = {
+  code?: string;
+  error?: string;
+  failedIds?: string[];
+  savedCount?: number;
+  flushedBatches?: Flushed[];
+  parts?: PartJson[];
+};
+
+/** A failed split's part list as name, status and (for a rejected part) reason, in order. */
+const partStates = (parts: PartJson[] | undefined) =>
+  parts?.map((p) => ({ name: p.name, status: p.status, ...(p.status === 'rejected' ? { reason: p.reason } : {}) }));
+
+/** Checks the per-part fields every reported part has, whatever its status. */
+function expectPartShapes(parts: PartJson[] | undefined, label: string) {
+  for (const [i, p] of (parts ?? []).entries()) {
+    expect(typeof p.id === 'string' && p.id.length > 0, `${label}: part ${i + 1} has an id (got ${String(p.id)})`).toBe(true);
+    expect(p.size, `${label}: part ${i + 1}'s size is at most the ${LIMIT}-byte limit`).toBeLessThanOrEqual(LIMIT);
+    expect(p.size, `${label}: part ${i + 1}'s size is positive`).toBeGreaterThan(0);
+    expect(p.mime, `${label}: part ${i + 1} is video/mp4`).toBe('video/mp4');
+  }
+}
 
 describe('a flush failing partway through a split reports the parts stored before it', () => {
   const harness = createServerHarness();
@@ -716,6 +741,15 @@ describe('a flush failing partway through a split reports the parts stored befor
       `${what}: no part the earlier flush stored is listed as failed`,
     ).toEqual([]);
     expect(body.savedCount, `${what}: savedCount counts the ${stored.ids.length} parts stored before the failure`).toBe(stored.ids.length);
+    expect(
+      partStates(body.parts),
+      `${what}: the 502 body's parts list all ${EXPECTED.count} parts in order: the ones the first flush stored are 'stored', the ones in the failed flush are 'failed'`,
+    ).toEqual([
+      ...stored.ids.map((_, i) => ({ name: partNameOf('Kyoto trip', i + 1, EXPECTED.count), status: 'stored' })),
+      ...failed.ids.map((_, i) => ({ name: partNameOf('Kyoto trip', stored.ids.length + i + 1, EXPECTED.count), status: 'failed' })),
+    ]);
+    expect(body.parts?.map((p) => p.id), `${what}: the parts' ids are the stored ids then the failed ids`).toEqual([...stored.ids, ...failed.ids]);
+    expectPartShapes(body.parts, what);
 
     const state = (await (await c.getState()).json()) as { totals: Totals };
     expect(
@@ -726,7 +760,7 @@ describe('a flush failing partway through a split reports the parts stored befor
     const again = await send();
     const replayed = (await again.json()) as FlushFailedJson;
     expect(again.status, 'a retry with the same X-File-Key gets the same 502').toBe(502);
-    expect(replayed, 'the replayed 502 body equals the first one, flushedBatches included').toEqual(body);
+    expect(replayed, 'the replayed 502 body equals the first one, flushedBatches and parts included').toEqual(body);
     expect(vi.mocked(splitVideo).mock.calls.length, 'the retry does not split again').toBe(1);
     expect(calls.length, 'the retry stores nothing more').toBe(2);
   });
@@ -775,6 +809,16 @@ describe('a flush failing partway through a split reports the parts stored befor
       ).toEqual([stored.ids]);
       expect(err.failedIds, `failedIds lists the parts of the failed flush (${JSON.stringify(failed.names)})`).toEqual(failed.ids);
       expect(err.savedCount, `savedCount counts the ${stored.ids.length} parts stored before the failure`).toBe(stored.ids.length);
+      const errParts: PartJson[] | undefined = err.parts;
+      expect(
+        partStates(errParts),
+        `BatchFlushError.parts lists all ${EXPECTED.count} parts in order: 'stored' for the first flush's, 'failed' for the failed flush's`,
+      ).toEqual([
+        ...stored.ids.map((_, i) => ({ name: partNameOf('Kyoto trip', i + 1, EXPECTED.count), status: 'stored' })),
+        ...failed.ids.map((_, i) => ({ name: partNameOf('Kyoto trip', stored.ids.length + i + 1, EXPECTED.count), status: 'failed' })),
+      ]);
+      expect(errParts?.map((p) => p.id), 'BatchFlushError.parts ids are the stored ids then the failed ids').toEqual([...stored.ids, ...failed.ids]);
+      expectPartShapes(errParts, 'BatchFlushError.parts');
       expect(
         { uploaded: session.totals.uploaded, batches: session.totals.batches },
         `session.totals count the ${stored.ids.length} stored parts in 1 batch`,
@@ -787,10 +831,110 @@ describe('a flush failing partway through a split reports the parts stored befor
       expect(replay, 'the keyed replay of the failure rejects with BatchFlushError too').toBeInstanceOf(BatchFlushError);
       const replayed = replay as BatchFlushError;
       expect(
-        { status: replayed.status, message: replayed.message, failedIds: replayed.failedIds, savedCount: replayed.savedCount, flushedBatches: replayed.flushedBatches },
-        'the replayed BatchFlushError has the same status, message, failedIds, savedCount and flushedBatches as the first',
-      ).toEqual({ status: err.status, message: err.message, failedIds: err.failedIds, savedCount: err.savedCount, flushedBatches: err.flushedBatches });
+        { status: replayed.status, message: replayed.message, failedIds: replayed.failedIds, savedCount: replayed.savedCount, flushedBatches: replayed.flushedBatches, parts: replayed.parts },
+        'the replayed BatchFlushError has the same status, message, failedIds, savedCount, flushedBatches and parts as the first',
+      ).toEqual({ status: err.status, message: err.message, failedIds: err.failedIds, savedCount: err.savedCount, flushedBatches: err.flushedBatches, parts: err.parts });
       expect(vi.mocked(splitVideo).mock.calls.length, 'the replay does not split again').toBe(1);
+      expect(calls.length, 'the replay stores nothing more').toBe(2);
+    } finally {
+      await rm(tempBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a part rejected before the failure as 'rejected' with its reason, next to 'stored' and 'failed' parts, in the 502 body and its replay", { timeout: 60_000 }, async () => {
+    const { storeBatch, calls } = failingAfterFirstStore();
+    const c = await harness.authorizedClient({ dest: TINY, depsOverrides: { storeBatch, maxFilesPerMessage: 2 } });
+    const runId = await c.startRun(['G1']);
+    const firstRes = await c.postFile(runId, 'first.mp4', EXPECTED.part1, { 'Content-Type': 'video/mp4' });
+    expect(((await firstRes.json()) as FileJson).status, "setup: the video's own first part, sent alone as first.mp4, is staged as file 1").toBe('staged');
+
+    const key = 'split-flush-fails-dup';
+    const send = () => c.postFile(runId, 'Kyoto trip.mp4', VIDEO, { ...VIDEO_HEADERS, 'X-File-Key': key });
+    const total = EXPECTED.count;
+    const what = `a ${total}-part split after first.mp4 (equal to part 1), 2 files per message, first storeBatch stores and the next throws`;
+    const res = await send();
+    const body = (await res.json()) as FlushFailedJson;
+    expect(res.status, `${what}: POST /file answers 502 (body ${JSON.stringify(body).slice(0, 300)})`).toBe(502);
+    expect(calls.map((call) => call.ok), `${what}: setup: storeBatch stored once (first.mp4 + part 2), then failed (parts 3-4)`).toEqual([true, false]);
+    const [stored, failed] = calls as [(typeof calls)[number], (typeof calls)[number]];
+    expect(stored.names, `${what}: setup: the stored batch was first.mp4 (no custom name) and part 2`).toEqual([undefined, partNameOf('Kyoto trip', 2, total)]);
+
+    expect(
+      partStates(body.parts),
+      `${what}: parts = [part 1 'rejected' as the same video as file 1, part 2 'stored', parts 3..${total} 'failed']`,
+    ).toEqual([
+      { name: partNameOf('Kyoto trip', 1, total), status: 'rejected', reason: 'the same video as file 1' },
+      { name: partNameOf('Kyoto trip', 2, total), status: 'stored' },
+      ...Array.from({ length: total - 2 }, (_, i) => ({ name: partNameOf('Kyoto trip', i + 3, total), status: 'failed' })),
+    ]);
+    expect(body.parts?.[1]?.id, `${what}: part 2's id is the one the first storeBatch call stored`).toBe(stored.ids[1]);
+    expect(body.parts?.slice(2).map((p) => p.id), `${what}: the failed parts' ids are the failed flush's ids, which are failedIds`).toEqual(failed.ids);
+    expect(body.failedIds, `${what}: failedIds lists the parts of the failed flush`).toEqual(failed.ids);
+
+    const again = await send();
+    expect(again.status, 'a retry with the same X-File-Key gets the same 502').toBe(502);
+    expect(await again.json(), 'the replayed 502 body equals the first one, parts included').toEqual(body);
+    expect(calls.length, 'the retry stores nothing more').toBe(2);
+  });
+
+  it("marks parts that were never flushed as 'failed' on BatchFlushError.parts when a pre-flush fails, and the keyed replay carries the same parts", { timeout: 60_000 }, async () => {
+    const tempBaseDir = await mkdtemp(join(tmpdir(), 'web-video-split-neverflushed-'));
+    try {
+      const session = createSessionStore().create({ userId: 'u1', displayName: 'Olive' });
+      const { storeBatch, calls } = failingAfterFirstStore();
+      const deps: BatchDeps = {
+        getDestination: vi.fn(async () => TINY),
+        getTargets: vi.fn(async () => []),
+        requireTargets: vi.fn(async () => []),
+        storeBatch,
+        refreshAvatar: vi.fn(async () => {}),
+        queue: serial(),
+        tempBaseDir,
+        maxFilesPerMessage: 1,
+      };
+      const { runId } = await startBatchRun(session, deps, { galleryIds: [], caption: '', storagePlaceKey: placeKey(TINY.place) });
+      async function* once(buf: Buffer): AsyncIterable<Uint8Array> {
+        yield buf;
+      }
+      const input = () => ({
+        runId,
+        filename: 'Kyoto trip.mp4',
+        contentType: 'video/mp4',
+        contentLength: VIDEO.length,
+        video: true,
+        fileKey: 'split-never-flushed',
+        stream: once(VIDEO),
+      });
+      const total = EXPECTED.count;
+      const what = `a ${total}-part split with 1 file per message: part 1 stored, then flushing part 2 fails, so parts 3..${total} are never flushed`;
+
+      const first = await processBatchFile(session, deps, input()).then(
+        (result) => result,
+        (e: unknown) => e,
+      );
+      expect(first, `${what}: rejects with BatchFlushError; got ${JSON.stringify(first).slice(0, 300)}`).toBeInstanceOf(BatchFlushError);
+      const err = first as BatchFlushError;
+      expect(calls.map((call) => call.ok), `${what}: setup: storeBatch stored part 1, then failed on part 2`).toEqual([true, false]);
+      const [stored, failed] = calls as [(typeof calls)[number], (typeof calls)[number]];
+      expect(err.failedIds, `${what}: failedIds is only the part in the failed flush (part 2)`).toEqual(failed.ids);
+      const errParts: PartJson[] | undefined = err.parts;
+      expect(
+        partStates(errParts),
+        `${what}: BatchFlushError.parts = [part 1 'stored', part 2 'failed' (its flush failed), parts 3..${total} 'failed' (never flushed)]`,
+      ).toEqual([
+        { name: partNameOf('Kyoto trip', 1, total), status: 'stored' },
+        ...Array.from({ length: total - 1 }, (_, i) => ({ name: partNameOf('Kyoto trip', i + 2, total), status: 'failed' })),
+      ]);
+      expect(errParts?.slice(0, 2).map((p) => p.id), `${what}: parts 1 and 2 carry the ids storeBatch saw`).toEqual([...stored.ids, ...failed.ids]);
+      expectPartShapes(errParts, what);
+
+      const replay = await processBatchFile(session, deps, input()).then(
+        (result) => result,
+        (e: unknown) => e,
+      );
+      expect(replay, 'the keyed replay rejects with BatchFlushError too').toBeInstanceOf(BatchFlushError);
+      const replayedParts: PartJson[] | undefined = (replay as BatchFlushError).parts;
+      expect(replayedParts, 'the keyed replay carries the same parts').toEqual(errParts);
       expect(calls.length, 'the replay stores nothing more').toBe(2);
     } finally {
       await rm(tempBaseDir, { recursive: true, force: true });

@@ -143,6 +143,12 @@
     return /\.(mp4|mov|m4v|webm)$/i.test(file.name);
   }
 
+  // Only the containers the server can split (MP4, MOV, M4V, WebM) are sent over the limit to be split.
+  const SPLIT_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/x-m4v', 'video/webm']);
+  function isSplittableVideo(file) {
+    return SPLIT_TYPES.has(file.type) || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+  }
+
   // Mirrors estimateParts in src/media/split.ts: parts aim at 90% of the limit, and there are at least two.
   const SPLIT_MARGIN = 0.9;
   function estimateParts(size, maxPartBytes) {
@@ -157,7 +163,7 @@
   // How a file's size fits the limit: 'fits', 'split' (a video the server cuts into parts) or 'skip'.
   function sizeFit(item) {
     if (!state || item.file.size <= state.storage.sizeLimit) return 'fits';
-    return item.isVideo && item.file.size <= maxSplitBytes() ? 'split' : 'skip';
+    return item.canSplit && item.file.size <= maxSplitBytes() ? 'split' : 'skip';
   }
 
   function overSplitLimit() {
@@ -177,39 +183,135 @@
     return `${desc} · up to ${formatSize(storage.sizeLimit)} per file`;
   }
 
-  function resetUnstoredToQueued() {
-    for (const item of queue) {
-      // A split video with parts still waiting to be sent goes back whole; parts already stored come back as repeats.
-      const unsentSplit = item.status === 'split' && item.parts.some((p) => p.status === 'staged');
-      if (item.status === 'cleaned' || item.status === 'uploading' || item.status === 'waiting' || unsentSplit) {
-        forgetServerIds(item);
-        item.status = 'queued';
-        item.serverId = null;
-        item.parts = [];
-        updateRow(item);
-      }
+  // Each queue row's outcome. Only setItemState() changes it:
+  //   { status: 'queued' }                 waiting to be sent (name editable)
+  //   { status: 'uploading' }              POST /file in flight
+  //   { status: 'splitting' }              POST /file in flight for a video the server will split
+  //   { status: 'waiting' }                its reply was lost; Resume resends it with the same key
+  //   { status: 'cleaned', serverId }      staged on the server, not yet sent to Discord
+  //   { status: 'stored', serverId, name } stored (name once a flush reports it, else null)
+  //   { status: 'repeat', serverId, name } already uploaded before, filed under `name`
+  //   { status: 'split', parts }           cut into parts by the server; see the part states below
+  //   { status: 'skipped', reason }        not uploaded
+  // A split part: { id, n, status: 'staged' } | { id, n, status: 'stored' | 'repeat', name } | { id, n, status: 'rejected', reason }
+  const QUEUED = { status: 'queued' };
+
+  function serverIdsOf(s) {
+    switch (s.status) {
+      case 'queued':
+      case 'uploading':
+      case 'splitting':
+      case 'waiting':
+      case 'skipped':
+        return [];
+      case 'cleaned':
+      case 'stored':
+      case 'repeat':
+        return [s.serverId];
+      case 'split':
+        return s.parts.map((p) => p.id);
+      default:
+        return unreachable(s);
     }
   }
 
-  function forgetServerIds(item) {
-    if (item.serverId) itemByServerId.delete(item.serverId);
-    for (const part of item.parts) itemByServerId.delete(part.id);
+  function setItemState(item, next) {
+    for (const id of serverIdsOf(item.state)) {
+      if (itemByServerId.get(id) === item) itemByServerId.delete(id);
+    }
+    item.state = next;
+    for (const id of serverIdsOf(next)) itemByServerId.set(id, item);
+    updateRow(item);
+  }
+
+  // Not yet saved to Discord, so a run that ends early puts it back in the queue.
+  function isUnsaved(s) {
+    switch (s.status) {
+      case 'uploading':
+      case 'splitting':
+      case 'waiting':
+      case 'cleaned':
+        return true;
+      case 'split':
+        // Goes back whole; parts already stored come back as repeats.
+        return s.parts.some((p) => p.status === 'staged');
+      case 'queued':
+      case 'stored':
+      case 'repeat':
+      case 'skipped':
+        return false;
+      default:
+        return unreachable(s);
+    }
+  }
+
+  // A POST /file for it is in flight, or its reply was lost.
+  function isInFlight(s) {
+    switch (s.status) {
+      case 'uploading':
+      case 'splitting':
+      case 'waiting':
+        return true;
+      case 'queued':
+      case 'cleaned':
+      case 'stored':
+      case 'repeat':
+      case 'split':
+      case 'skipped':
+        return false;
+      default:
+        return unreachable(s);
+    }
+  }
+
+  function resetUnstoredToQueued() {
+    for (const item of queue) {
+      if (isUnsaved(item.state)) setItemState(item, QUEUED);
+    }
   }
 
   // The queue item a server id belongs to: a file's own id, or one of a split video's parts.
   function itemForServerId(id) {
-    return itemByServerId.get(id) || queue.find((q) => q.serverId === id || q.parts.some((p) => p.id === id)) || null;
+    return itemByServerId.get(id) || queue.find((q) => serverIdsOf(q.state).includes(id)) || null;
   }
 
   function findPart(item, id) {
-    return item.status === 'split' ? item.parts.find((p) => p.id === id) || null : null;
+    return item.state.status === 'split' ? item.state.parts.find((p) => p.id === id) || null : null;
+  }
+
+  function replacePart(item, next) {
+    if (item.state.status !== 'split') return;
+    setItemState(item, { status: 'split', parts: item.state.parts.map((p) => (p.id === next.id ? next : p)) });
   }
 
   function rejectPart(item, part, reason, runStats) {
     if (part.status === 'rejected') return;
-    part.status = 'rejected';
-    part.reason = reason;
+    replacePart(item, { id: part.id, n: part.n, status: 'rejected', reason });
     runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason });
+  }
+
+  // A split's parts from the server; `failedReason` is the text for parts of a failed flush ('failed').
+  function partsFromServer(item, parts, runStats, failedReason) {
+    return parts.map((p, i) => {
+      const n = i + 1;
+      const rejected = (reason) => {
+        runStats.rejected.push({ filename: `${item.file.name} (part ${n})`, reason });
+        return { id: p.id, n, status: 'rejected', reason };
+      };
+      switch (p.status) {
+        case 'staged':
+          return { id: p.id, n, status: 'staged' };
+        case 'stored':
+        case 'repeat':
+          return { id: p.id, n, status: p.status, name: p.name };
+        case 'rejected':
+          return rejected(p.reason || 'Rejected');
+        case 'failed':
+          return rejected(failedReason);
+        default:
+          return rejected(`Unexpected reply (${p.status})`);
+      }
+    });
   }
 
   function showError(message) {
@@ -326,15 +428,12 @@
         key: newItemKey(),
         file,
         isVideo: video,
+        // Sent over the per-file limit to be split (and marked X-File-Kind: video).
+        canSplit: isSplittableVideo(file),
         isImage: image,
         objectUrl,
         customName: '',
-        status: 'queued',
-        statusDetail: '',
-        serverId: null,
-        storedName: null,
-        // Set when the server split the video: { id, n, status: 'staged'|'stored'|'repeat'|'rejected', reason, storedName }.
-        parts: [],
+        state: QUEUED,
       };
       queue.push(item);
       const refs = createRow(item);
@@ -351,7 +450,7 @@
     if (idx === -1) return;
     const [removed] = queue.splice(idx, 1);
     revokeItemUrl(removed);
-    forgetServerIds(removed);
+    for (const id of serverIdsOf(removed.state)) itemByServerId.delete(id);
     const refs = rowRefs.get(localId);
     if (refs) {
       refs.li.remove();
@@ -371,7 +470,7 @@
       case 'split':
         return `${over} — will be split into about ${estimateParts(item.file.size, state.storage.sizeLimit)} parts.`;
       case 'skip':
-        return item.isVideo ? `${over} — will be skipped: ${overSplitLimit()}.` : `${over} — will be skipped.`;
+        return item.canSplit ? `${over} — will be skipped: ${overSplitLimit()}.` : `${over} — will be skipped.`;
       default:
         return unreachable(sizeFit(item));
     }
@@ -382,7 +481,16 @@
   }
 
   function isPartDone(part) {
-    return part.status === 'stored' || part.status === 'repeat';
+    switch (part.status) {
+      case 'stored':
+      case 'repeat':
+        return true;
+      case 'staged':
+      case 'rejected':
+        return false;
+      default:
+        return unreachable(part);
+    }
   }
 
   /**
@@ -390,45 +498,74 @@
    * video once every part that wasn't rejected is.
    */
   function isDone(item) {
-    switch (item.status) {
+    const s = item.state;
+    switch (s.status) {
       case 'stored':
       case 'repeat':
         return true;
       case 'split': {
-        const live = item.parts.filter((p) => p.status !== 'rejected');
+        const live = s.parts.filter((p) => p.status !== 'rejected');
         return live.length > 0 && live.every(isPartDone);
       }
-      default:
+      case 'queued':
+      case 'uploading':
+      case 'splitting':
+      case 'waiting':
+      case 'cleaned':
+      case 'skipped':
         return false;
+      default:
+        return unreachable(s);
     }
   }
 
   function isFailed(item) {
-    return item.status === 'skipped' || (item.status === 'split' && item.parts.every((p) => p.status === 'rejected'));
+    const s = item.state;
+    switch (s.status) {
+      case 'skipped':
+        return true;
+      case 'split':
+        return s.parts.every((p) => p.status === 'rejected');
+      case 'queued':
+      case 'uploading':
+      case 'splitting':
+      case 'waiting':
+      case 'cleaned':
+      case 'stored':
+      case 'repeat':
+        return false;
+      default:
+        return unreachable(s);
+    }
   }
 
   const GONE_REASON = 'its earlier copy was deleted during this upload; upload it again';
 
   function badgeInfo(item) {
-    switch (item.status) {
+    const s = item.state;
+    switch (s.status) {
+      case 'queued':
+        return { text: 'Queued', cls: '' };
       case 'uploading':
-        return { text: sizeFit(item) === 'split' ? 'Splitting…' : 'Uploading…', cls: 'badge-uploading' };
+        return { text: 'Uploading…', cls: 'badge-uploading' };
+      case 'splitting':
+        return { text: 'Splitting…', cls: 'badge-uploading' };
       case 'waiting':
         return { text: 'Waiting to resume', cls: 'badge-uploading' };
       case 'cleaned':
         return { text: 'Cleaned', cls: 'badge-cleaned' };
       case 'stored':
-        return { text: item.storedName ? `Stored as ${item.storedName}` : 'Stored', cls: 'badge-stored' };
+        return { text: s.name ? `Stored as ${s.name}` : 'Stored', cls: 'badge-stored' };
       case 'repeat':
-        return { text: `Already uploaded as ${item.storedName}`, cls: 'badge-stored' };
+        return { text: `Already uploaded as ${s.name}`, cls: 'badge-stored' };
       case 'skipped':
-        return { text: `Skipped: ${item.statusDetail}`, cls: 'badge-skipped' };
+        return { text: `Skipped: ${s.reason}`, cls: 'badge-skipped' };
       case 'split': {
         const cls = isDone(item) ? 'badge-stored' : isFailed(item) ? 'badge-skipped' : 'badge-cleaned';
-        return { text: `Split into ${item.parts.length} parts`, cls };
+        return { text: `Split into ${s.parts.length} parts`, cls };
       }
       default:
-        return { text: 'Queued', cls: '' };
+        return unreachable(s);
     }
   }
 
@@ -537,10 +674,10 @@
     refs.li.classList.toggle('is-error', isFailed(item));
     refs.li.classList.toggle('is-warning', !isDone(item) && !isFailed(item) && Boolean(warning));
 
-    refs.nameInput.disabled = isLocked() || item.status !== 'queued';
+    refs.nameInput.disabled = isLocked() || item.state.status !== 'queued';
     refs.removeBtn.disabled = isLocked();
 
-    if (warning && item.status === 'queued') {
+    if (warning && item.state.status === 'queued') {
       refs.warnEl.textContent = warning;
       refs.warnEl.classList.remove('hidden');
     } else {
@@ -553,7 +690,7 @@
     refs.statusBadge.textContent = info.text;
 
     refs.partsEl.textContent = '';
-    const notes = item.status === 'split' ? item.parts.map(partNote).filter((note) => note !== null) : [];
+    const notes = item.state.status === 'split' ? item.state.parts.map(partNote).filter((note) => note !== null) : [];
     for (const note of notes) {
       const li = document.createElement('li');
       li.textContent = note;
@@ -568,7 +705,7 @@
       case 'stored':
         return null;
       case 'repeat':
-        return `Part ${part.n}: already uploaded as ${part.storedName}`;
+        return `Part ${part.n}: already uploaded as ${part.name}`;
       case 'rejected':
         return `Part ${part.n}: ${part.reason}`;
       default:
@@ -584,7 +721,7 @@
   }
 
   function updateControls() {
-    const queuedCount = queue.filter((i) => i.status === 'queued').length;
+    const queuedCount = queue.filter((i) => i.state.status === 'queued').length;
     const locked = isLocked();
     els.startUploadBtn.disabled = locked || queuedCount === 0;
     els.addMoreBtn.disabled = locked;
@@ -664,19 +801,15 @@
       const item = itemForServerId(img.id);
       if (!item) continue;
       const part = findPart(item, img.id);
-      const target = part || item;
-      target.status = 'stored';
-      target.storedName = img.name;
-      updateRow(item);
+      if (part) replacePart(item, { id: part.id, n: part.n, status: 'stored', name: img.name });
+      else setItemState(item, { status: 'stored', serverId: img.id, name: img.name });
     }
     for (const r of batch.repeats) {
       const item = itemForServerId(r.id);
       if (!item) continue;
       const part = findPart(item, r.id);
-      const target = part || item;
-      target.status = 'repeat';
-      target.storedName = r.name;
-      updateRow(item);
+      if (part) replacePart(item, { id: part.id, n: part.n, status: 'repeat', name: r.name });
+      else setItemState(item, { status: 'repeat', serverId: r.id, name: r.name });
     }
     // Repeats whose earlier copy was deleted during the upload weren't uploaded.
     for (const g of batch.gone) {
@@ -685,8 +818,7 @@
       const part = findPart(item, g.id);
       if (part) {
         if (!isPartDone(part)) rejectPart(item, part, GONE_REASON, runStats);
-        updateRow(item);
-      } else if (item.status !== 'skipped' && !isDone(item)) {
+      } else if (item.state.status !== 'skipped' && !isDone(item)) {
         skipItem(item, GONE_REASON, runStats);
       }
     }
@@ -699,19 +831,13 @@
       const part = item ? findPart(item, id) : null;
       if (part) {
         if (!isPartDone(part)) rejectPart(item, part, reason, runStats);
-        updateRow(item);
-      } else if (item && item.status !== 'skipped' && !isDone(item)) {
-        item.status = 'skipped';
-        item.statusDetail = reason;
-        runStats.rejected.push({ filename: item.file.name, reason });
-        updateRow(item);
+      } else if (item && item.state.status !== 'skipped' && !isDone(item)) {
+        skipItem(item, reason, runStats);
       }
     }
-    if (currentItem && currentItem.status !== 'skipped' && !isDone(currentItem)) {
-      currentItem.status = 'skipped';
-      currentItem.statusDetail = reason;
-      runStats.rejected.push({ filename: currentItem.file.name, reason });
-      updateRow(currentItem);
+    // The file whose request failed, unless a split reply already filled in its row.
+    if (currentItem && isInFlight(currentItem.state)) {
+      skipItem(currentItem, reason, runStats);
     }
   }
 
@@ -870,7 +996,7 @@
   }
 
   function doneCount(ctx) {
-    return ctx.toUpload.filter((i) => i.status !== 'queued' && i.status !== 'waiting' && i.status !== 'uploading').length;
+    return ctx.toUpload.filter((i) => i.state.status !== 'queued' && !isInFlight(i.state)).length;
   }
 
   function showRunProgress(ctx, extra = 0) {
@@ -879,7 +1005,7 @@
 
   async function runUpload() {
     if (!state || run.status !== 'idle') return;
-    const toUpload = queue.filter((item) => item.status === 'queued');
+    const toUpload = queue.filter((item) => item.state.status === 'queued');
     if (!toUpload.length) return;
 
     clearError();
@@ -994,8 +1120,8 @@
       'X-Filename': encodeURIComponent(item.file.name),
       'Content-Type': item.file.type || 'application/octet-stream',
     };
-    // A video may be sent over the per-file limit: the server splits it into parts that fit.
-    if (item.isVideo) headers['X-File-Kind'] = 'video';
+    // A video the server can split may be sent over the per-file limit; it's cut into parts that fit.
+    if (item.canSplit) headers['X-File-Kind'] = 'video';
     const trimmedName = item.customName.trim();
     if (trimmedName) {
       headers['X-Custom-Name'] = encodeURIComponent(trimmedName);
@@ -1004,10 +1130,8 @@
   }
 
   function skipItem(item, reason, runStats) {
-    item.status = 'skipped';
-    item.statusDetail = reason;
+    setItemState(item, { status: 'skipped', reason });
     runStats.rejected.push({ filename: item.file.name, reason });
-    updateRow(item);
   }
 
   // Uploads the run's queued files (and a file left waiting by a pause) in order. Resolves to 'flush' when the final
@@ -1015,10 +1139,10 @@
   async function uploadFiles(runId, ctx) {
     const { runStats } = ctx;
     for (const item of ctx.toUpload) {
-      if (item.status !== 'queued' && item.status !== 'waiting') continue;
+      if (item.state.status !== 'queued' && item.state.status !== 'waiting') continue;
       if (!isCurrentRun(runId)) return 'halt';
       // A waiting file is always resent: its earlier attempt may already have been saved.
-      if (run.stopRequested && item.status === 'queued') {
+      if (run.stopRequested && item.state.status === 'queued') {
         ctx.stoppedEarly = true;
         return 'flush';
       }
@@ -1028,7 +1152,7 @@
           item,
           item.file.size === 0
             ? 'file is empty'
-            : item.isVideo && maxSplitBytes() > 0
+            : item.canSplit && maxSplitBytes() > 0
               ? `${formatSize(item.file.size)}, ${overSplitLimit()}`
               : `${formatSize(item.file.size)}, over the ${formatSize(state.storage.sizeLimit)} limit`,
           runStats,
@@ -1037,8 +1161,7 @@
         continue;
       }
 
-      item.status = 'uploading';
-      updateRow(item);
+      setItemState(item, { status: sizeFit(item) === 'split' ? 'splitting' : 'uploading' });
       showRunProgress(ctx, 1);
 
       const fileRes = await sendWithRetry(`${base}/file`, () => ({
@@ -1051,8 +1174,7 @@
       if (fileRes.kind === 'lost') {
         // The file may or may not have been saved (with earlier files, if it filled a batch). Resume resends it with
         // the same key, and the server answers with what really happened.
-        item.status = 'waiting';
-        updateRow(item);
+        setItemState(item, { status: 'waiting' });
         dispatch({ type: 'PAUSE', at: { stage: 'file', itemKey: item.key } });
         return 'halt';
       }
@@ -1076,6 +1198,10 @@
       }
       if (fileRes.data && fileRes.data.code === 'BATCH_FLUSH_FAILED') {
         const reason = fileRes.data.error || `Failed to save batch (${fileRes.res.status})`;
+        // A split that failed partway: show its parts first (those in the failed send, or never sent, read `reason`).
+        if (Array.isArray(fileRes.data.parts)) {
+          setItemState(item, { status: 'split', parts: partsFromServer(item, fileRes.data.parts, runStats, reason) });
+        }
         // Batches the same request stored before the failed one (a split video's earlier parts) were saved.
         if (Array.isArray(fileRes.data.flushedBatches)) {
           for (const batch of fileRes.data.flushedBatches) applyFlushedBatch(batch, runStats);
@@ -1101,31 +1227,17 @@
           skipItem(item, result.reason || 'Rejected', runStats);
           break;
         case 'staged':
+          setItemState(item, { status: 'cleaned', serverId: result.id });
+          break;
         case 'stored':
+          // Its name arrives with the flush below.
+          setItemState(item, { status: 'stored', serverId: result.id, name: null });
+          break;
         case 'repeat':
-          item.serverId = result.id;
-          itemByServerId.set(result.id, item);
-          item.status = result.status === 'staged' ? 'cleaned' : result.status;
-          if (result.status === 'repeat') item.storedName = result.name;
-          updateRow(item);
+          setItemState(item, { status: 'repeat', serverId: result.id, name: result.name });
           break;
         case 'split':
-          item.status = 'split';
-          item.parts = result.parts.map((p, i) => ({
-            id: p.id,
-            n: i + 1,
-            status: p.status,
-            reason: p.reason || '',
-            storedName: p.status === 'repeat' ? p.name : null,
-          }));
-          for (const part of item.parts) {
-            if (part.status === 'rejected') {
-              runStats.rejected.push({ filename: `${item.file.name} (part ${part.n})`, reason: part.reason || 'Rejected' });
-            } else {
-              itemByServerId.set(part.id, item);
-            }
-          }
-          updateRow(item);
+          setItemState(item, { status: 'split', parts: partsFromServer(item, result.parts, runStats, 'Rejected') });
           break;
         default:
           skipItem(item, `Unexpected reply (${result.status})`, runStats);

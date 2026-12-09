@@ -210,7 +210,8 @@ function mapBatchError(res: ServerResponse, err: unknown, session: BatchSession,
       error: err.message,
       failedIds: err.failedIds,
       savedCount: err.savedCount,
-      ...(route === 'file' ? { flushedBatches: err.flushedBatches } : {}),
+      // A /file failure also reports what the same request stored first, and a split's parts at that point.
+      ...(route === 'file' ? { flushedBatches: err.flushedBatches, ...(err.parts ? { parts: err.parts } : {}) } : {}),
     });
     return true;
   }

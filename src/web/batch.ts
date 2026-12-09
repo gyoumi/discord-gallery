@@ -146,6 +146,7 @@ export type FileOutcome =
       failedIds: string[];
       savedCount: number;
       flushedBatches: FlushedBatch[];
+      parts?: SplitPartAtFailure[];
     };
 
 export type FileResult =
@@ -194,6 +195,12 @@ export type SplitPartResult = {
   reason?: string;
 };
 
+/**
+ * A split's part when one of its flushes failed: 'failed' for parts in the failed flush or never flushed; the others as
+ * in a split result.
+ */
+export type SplitPartAtFailure = Omit<SplitPartResult, 'status'> & { status: SplitPartResult['status'] | 'failed' };
+
 export class StorageChangedError extends Error {
   override name = 'StorageChangedError';
   readonly current: Destination;
@@ -236,16 +243,26 @@ export class BatchFlushError extends Error {
   readonly status: number;
   /** Batches stored earlier in the same request (a split's earlier parts) before this one failed; [] if none. */
   readonly flushedBatches: FlushedBatch[];
+  /** Set when the flush failed while staging a split video's parts: each part's status at that point. */
+  readonly parts: SplitPartAtFailure[] | undefined;
 
   constructor(
     message: string,
-    opts: { failedIds: string[]; savedCount: number; status: number; flushedBatches?: FlushedBatch[]; cause?: unknown },
+    opts: {
+      failedIds: string[];
+      savedCount: number;
+      status: number;
+      flushedBatches?: FlushedBatch[];
+      parts?: SplitPartAtFailure[];
+      cause?: unknown;
+    },
   ) {
     super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
     this.failedIds = opts.failedIds;
     this.savedCount = opts.savedCount;
     this.status = opts.status;
     this.flushedBatches = opts.flushedBatches ?? [];
+    this.parts = opts.parts;
   }
 }
 
@@ -826,6 +843,7 @@ function replayFileOutcome(outcome: FileOutcome): FileResult {
         savedCount: outcome.savedCount,
         status: outcome.status,
         flushedBatches: structuredClone(outcome.flushedBatches),
+        ...(outcome.parts ? { parts: structuredClone(outcome.parts) } : {}),
       });
     }
     default:
@@ -887,6 +905,7 @@ export async function processBatchFile(session: BatchSession, deps: BatchDeps, i
           savedCount: err.savedCount,
           // Plain data: FlushedBatch holds only ids, names and strings.
           flushedBatches: structuredClone(err.flushedBatches),
+          ...(err.parts ? { parts: structuredClone(err.parts) } : {}),
         });
       }
       throw err;
@@ -1205,23 +1224,55 @@ async function splitRunFile(
   const maxFiles = deps.maxFilesPerMessage ?? MAX_FILES_PER_MESSAGE;
   const maxBytes = deps.maxUploadBytes ?? WEB_FLUSH_BYTES;
   const flushedBatches: FlushedBatch[] = [];
-  // A failed flush still reports the batches this request stored before it (earlier parts), so the page counts them.
+  const base = optionalCleanName(input.customName) ?? defaultName(input.filename, split.meta.takenAt);
+  const entries = parts.map((part, i) => ({
+    id: part.id,
+    name: partName(base, i + 1, parts.length),
+    size: part.size,
+    mime: split.mime,
+  }));
+  // Parts handled so far, in order: staged (maybe since flushed) or rejected.
+  const results: SplitPartResult[] = [];
+
+  /** `r` updated with what this request's flushes so far did with it. */
+  const asSent = (r: SplitPartResult): SplitPartResult => {
+    if (r.status !== 'staged') return r;
+    for (const batch of flushedBatches) {
+      if (batch.images.some((image) => image.id === r.id)) return { ...r, status: 'stored' };
+      const repeat = batch.repeats.find((rp) => rp.id === r.id);
+      // Filed under the earlier copy's name, as for a single repeated file.
+      if (repeat) return { ...r, status: 'repeat', name: repeat.name };
+      // Already counted in totals.rejected by the flush.
+      if (batch.gone.some((g) => g.id === r.id)) return { ...r, status: 'rejected', reason: GONE_REASON };
+    }
+    return r;
+  };
+
+  /** Every part when a flush failed: parts in it, or never reached, are 'failed'. */
+  const partsAtFailure = (): SplitPartAtFailure[] =>
+    entries.map((entry): SplitPartAtFailure => {
+      const handled = results.find((r) => r.id === entry.id);
+      if (!handled) return { ...entry, status: 'failed' };
+      const now = asSent(handled);
+      return now.status === 'staged' ? { ...now, status: 'failed' } : now;
+    });
+
+  // A failed flush still reports the batches this request stored before it (earlier parts) and where each part got to.
   const flush = async () => {
     try {
       flushedBatches.push(await flushStaged(session, deps, run, false));
     } catch (err) {
-      if (!(err instanceof BatchFlushError) || flushedBatches.length === 0) throw err;
+      if (!(err instanceof BatchFlushError)) throw err;
       throw new BatchFlushError(err.message, {
         failedIds: err.failedIds,
         savedCount: err.savedCount,
         status: err.status,
         flushedBatches: [...flushedBatches],
+        parts: partsAtFailure(),
         cause: err.cause,
       });
     }
   };
-  const base = optionalCleanName(input.customName) ?? defaultName(input.filename, split.meta.takenAt);
-  const results: SplitPartResult[] = [];
   const rejectPart = async (part: LoosePart, entry: Omit<SplitPartResult, 'status'>, reason: string) => {
     await removeLoose(part);
     session.totals.rejected += 1;
@@ -1231,7 +1282,7 @@ async function splitRunFile(
   try {
     for (const [i, part] of parts.entries()) {
       assertActive();
-      const entry = { id: part.id, name: partName(base, i + 1, parts.length), size: part.size, mime: split.mime };
+      const entry = entries[i]!;
       if (part.size > run.sizeLimit) {
         await rejectPart(part, entry, `${formatSize(part.size)}, ${run.overLimit}`);
         continue;
@@ -1278,30 +1329,7 @@ async function splitRunFile(
     throw err;
   }
 
-  // What the flushes during this request did with the staged parts.
-  type Sent = { status: 'stored' } | { status: 'repeat'; name: string } | { status: 'rejected'; reason: string };
-  const sent = new Map<string, Sent>();
-  for (const batch of flushedBatches) {
-    for (const image of batch.images) sent.set(image.id, { status: 'stored' });
-    for (const repeat of batch.repeats) sent.set(repeat.id, { status: 'repeat', name: repeat.name });
-    // Already counted in totals.rejected by the flush.
-    for (const { id } of batch.gone) sent.set(id, { status: 'rejected', reason: GONE_REASON });
-  }
-  const final = results.map((r): SplitPartResult => {
-    const done = r.status === 'staged' ? sent.get(r.id) : undefined;
-    if (!done) return r;
-    switch (done.status) {
-      case 'stored':
-        return { ...r, status: 'stored' };
-      case 'repeat':
-        // Filed under the earlier copy's name, as for a single repeated file.
-        return { ...r, status: 'repeat', name: done.name };
-      case 'rejected':
-        return { ...r, status: 'rejected', reason: done.reason };
-      default:
-        return done satisfies never;
-    }
-  });
+  const final = results.map(asSent);
 
   return { status: 'split', parts: final, flushedBatches, totals: { ...session.totals } };
 }
