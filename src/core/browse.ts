@@ -59,17 +59,30 @@ const order = {
 
 export type Page = { entries: Entry[]; page: number; pages: number; total: number };
 
+export type PageOptions = {
+  /** Leaves out images that gallery already holds. */
+  notInGalleryId?: string;
+  /** Only entries whose image this user uploaded. */
+  uploaderId?: string;
+};
+
 /**
  * One page of a gallery. Callers check access first. Out-of-range pages are clamped, so stale buttons still work.
  * The count and the page come from one snapshot, so a removal in between can't leave an empty page.
- * `notInGalleryId` leaves out images that gallery already holds.
  */
-export async function galleryPage(ex: Executor, galleryId: string, page: number, sort: Sort, notInGalleryId?: string): Promise<Page> {
+export async function galleryPage(
+  ex: Executor,
+  galleryId: string,
+  page: number,
+  sort: Sort,
+  { notInGalleryId, uploaderId }: PageOptions = {},
+): Promise<Page> {
   const elsewhere = sql`exists (select 1 from ${galleryImages} other where other.gallery_id = ${notInGalleryId} and other.image_id = ${galleryImages.imageId})`;
   const live = and(
     eq(galleryImages.galleryId, galleryId),
     eq(images.status, 'ok'),
     notInGalleryId ? sql`not ${elsewhere}` : undefined,
+    uploaderId ? eq(images.uploaderId, uploaderId) : undefined,
   );
   return ex.transaction(
     async (tx) => {
@@ -94,6 +107,24 @@ export async function galleryPage(ex: Executor, galleryId: string, page: number,
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
+}
+
+export type Uploader = { userId: string; name: string; emojiId: string | null; count: number };
+
+/**
+ * Everyone with a live entry in the gallery, former members included, with how many: most entries first, then by name.
+ * Callers check access first.
+ */
+export async function galleryUploaders(ex: Executor, galleryId: string): Promise<Uploader[]> {
+  const count = sql<number>`count(*)::int`;
+  return ex
+    .select({ userId: images.uploaderId, name: users.displayName, emojiId: users.avatarEmojiId, count })
+    .from(galleryImages)
+    .innerJoin(images, eq(images.id, galleryImages.imageId))
+    .innerJoin(users, eq(users.id, images.uploaderId))
+    .where(and(eq(galleryImages.galleryId, galleryId), eq(images.status, 'ok')))
+    .groupBy(images.uploaderId, users.displayName, users.avatarEmojiId)
+    .orderBy(desc(count), asc(sql`lower(${users.displayName})`), asc(users.displayName), asc(images.uploaderId));
 }
 
 /** Galleries the user can open: ones they're a member of, and their own My uploads. */

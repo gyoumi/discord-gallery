@@ -73,7 +73,7 @@ const showPicker: ComponentHandler = {
     const userId = interaction.user.id;
     const target = await addTarget(userId, galleryId);
     const uploadsId = await uploadsGalleryId(db, userId);
-    const loaded = await galleryPage(db, uploadsId, Number(page), 'newest', galleryId);
+    const loaded = await galleryPage(db, uploadsId, Number(page), 'newest', { notInGalleryId: galleryId });
     const hasUploads = loaded.total > 0 || (await galleryPage(db, uploadsId, 1, 'newest')).total > 0;
     const urls = await signedUrls(interaction.client.rest, loaded.entries.map(cdnUrl));
     await interaction.editReply(pickerView({ target, page: loaded, urls, hasUploads }));

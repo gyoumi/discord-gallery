@@ -1,11 +1,11 @@
-import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes } from 'discord.js';
+import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, type MessageComponentInteraction } from 'discord.js';
 import { galleryEntry, isSort } from '../core/browse.js';
 import { Denied } from '../core/errors.js';
 import type { GalleryAccess } from '../core/permissions.js';
 import { closePost, livePost, postDetails, postsShowing, publishPost, requirePostable } from '../core/posts.js';
 import { db } from '../db/client.js';
 import { describeError } from '../ops/log.js';
-import { renderGallery } from './browse.js';
+import { renderGallery, uploaderFilter, type RenderOptions } from './browse.js';
 import { ephemeral, type ComponentHandler } from './handlers.js';
 import { renderEntry } from './image.js';
 import { container, text, view, type View } from './ui.js';
@@ -70,7 +70,7 @@ export async function refreshPostsShowing(imageIds: string[]): Promise<void> {
 const postHere: ComponentHandler = {
   prefix: 'post',
   defer: 'update',
-  async run(interaction, [kind, galleryId, a, b]) {
+  async run(interaction, [kind, galleryId, a, b, c]) {
     if (!galleryId || !interaction.isButton()) return;
     const userId = interaction.user.id;
     const posterName = interaction.user.globalName ?? interaction.user.username;
@@ -79,7 +79,8 @@ const postHere: ComponentHandler = {
     let render: RenderPost;
     if (kind === 'g' && isSort(b)) {
       const page = Number(a);
-      render = (access, posterName) => renderGallery(rest, access, { page, sort: b, post: { posterName } });
+      const uploaderId = uploaderFilter(c);
+      render = (access, posterName) => renderGallery(rest, access, { page, sort: b, uploaderId, post: { posterName } });
     } else if (kind === 'i' && a) {
       render = async (access, posterName) => {
         const entry = await galleryEntry(db, access.gallery.id, a);
@@ -104,20 +105,41 @@ const postHere: ComponentHandler = {
   },
 };
 
-/** ◀, ▶ and ⇅ on a posted gallery: anyone who can see it may browse, and the message changes for everyone. */
+/**
+ * Redraws a posted gallery for everyone at this page, sort and member filter. The refresh after a scan flag reuses
+ * the same view state, so a filtered post stays filtered.
+ */
+function browsePost(interaction: MessageComponentInteraction, view: Omit<RenderOptions, 'post' | 'notice'>) {
+  const messageId = interaction.message.id;
+  const render: RenderPost = (access, posterName) =>
+    renderGallery(interaction.client.rest, access, { ...view, post: { posterName } });
+  return inOrder(messageId, async () => {
+    const { access, posterName } = await livePost(db, messageId);
+    await interaction.editReply(await render(access, posterName));
+    keepEditable(messageId, render, (p) => interaction.editReply(p));
+  });
+}
+
+/**
+ * ◀, ▶ and ⇅ on a posted gallery: anyone who can see it may browse, and the message changes for everyone.
+ * `pg:{page}:{sort}` or `pg:{page}:{sort}:u:{uploaderId}`; the disabled indicator (`…:at`, `…:at:{uploaderId}`) does nothing.
+ */
 const turnPostPage: ComponentHandler = {
   prefix: 'pg',
   defer: 'update',
-  async run(interaction, [page, sort, at]) {
-    if (at || !isSort(sort)) return;
-    const messageId = interaction.message.id;
-    const render: RenderPost = (access, posterName) =>
-      renderGallery(interaction.client.rest, access, { page: Number(page), sort, post: { posterName } });
-    await inOrder(messageId, async () => {
-      const { access, posterName } = await livePost(db, messageId);
-      await interaction.editReply(await render(access, posterName));
-      keepEditable(messageId, render, (p) => interaction.editReply(p));
-    });
+  async run(interaction, [page, sort, tag, uploaderId]) {
+    if (tag === 'at' || !isSort(sort)) return;
+    await browsePost(interaction, { page: Number(page), sort, uploaderId: tag === 'u' ? uploaderId : undefined });
+  },
+};
+
+/** "Filter by member…" on a posted gallery: anyone may change it, like paging; back to page 1 with the same sort. */
+const filterPost: ComponentHandler = {
+  prefix: 'pf',
+  defer: 'update',
+  async run(interaction, [sort]) {
+    if (!isSort(sort) || !interaction.isStringSelectMenu()) return;
+    await browsePost(interaction, { page: 1, sort, uploaderId: interaction.values[0] });
   },
 };
 
@@ -153,4 +175,4 @@ const closePostHandler: ComponentHandler = {
   },
 };
 
-export const postComponents: ComponentHandler[] = [postHere, turnPostPage, detailsHandler, closePostHandler];
+export const postComponents: ComponentHandler[] = [postHere, turnPostPage, filterPost, detailsHandler, closePostHandler];

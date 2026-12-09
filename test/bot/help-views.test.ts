@@ -84,6 +84,19 @@ describe('helpView', () => {
     }
   });
 
+  it('explains the member filter: where it is, that Everyone clears it, and that on a post it changes for everyone', () => {
+    const pages = topics.map((t) => ({ topic: t, body: textOf(helpView(t)) }));
+    const page = pages.find((p) => p.body.includes('Filter by member'));
+    expect(page, 'some /help page must mention the gallery menu "Filter by member"').toBeDefined();
+    expect(['galleries', 'viewing'], `"Filter by member" should be explained on a gallery page (Galleries or Viewing and posting), found on "${page!.topic}"`).toContain(page!.topic);
+    expect(page!.body, `the "${page!.topic}" page must say picking "Everyone" clears the filter`).toContain('Everyone');
+    const filterLines = page!.body.split('\n').filter((l) => /filter/i.test(l));
+    expect(
+      filterLines.some((l) => l.includes('everyone in the channel')),
+      `a line about the filter must say that changing it on a posted gallery changes it for "everyone in the channel"; filter lines: ${JSON.stringify(filterLines)}`,
+    ).toBe(true);
+  });
+
   it('shows Getting started for a topic it does not know', () => {
     expect(textOf(helpView('nope')), 'unknown topic').toBe(textOf(helpView()));
   });

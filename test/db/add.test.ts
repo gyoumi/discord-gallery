@@ -102,7 +102,7 @@ describe('picker helpers', () => {
     const { id: osaka } = await createGallery(db, max.id, 'Osaka');
     await addFromUploads(db, max.id, kyoto, [ids[0]!]);
     const all = await galleryPage(db, max.uploadsGalleryId, 1, 'newest');
-    const notInKyoto = await galleryPage(db, max.uploadsGalleryId, 1, 'newest', kyoto);
+    const notInKyoto = await galleryPage(db, max.uploadsGalleryId, 1, 'newest', { notInGalleryId: kyoto });
     expect(notInKyoto.total).toBe(all.total - 1);
     expect(notInKyoto.entries.map((e) => e.imageId)).toEqual(all.entries.map((e) => e.imageId).filter((id) => id !== ids[0]));
     expect((await addTargets(db, max.id, ids[0]!)).map((t) => t.name)).toEqual(['Osaka']);
