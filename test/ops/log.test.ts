@@ -204,6 +204,9 @@ describe('describeError', () => {
     expect(describeError(coded), 'a Discord name with a numeric code is kept as-is').toBe('DiscordAPIError[50035]');
     const texty = Object.assign(new Error('x'), { name: 'DiscordAPIError[Holiday Beach.jpg is invalid]' });
     expect(describeError(texty), "a name carrying free text (here a filename) is replaced by 'Error'").toBe('Error');
+    const wordy = Object.assign(new Error('x'), { name: 'Lakeside_Secret_2026' });
+    expect(describeError(wordy), "an identifier-shaped name that isn't an error type is replaced by 'Error'").toBe('Error');
+    expect(describeError(Object.assign(new Error('x'), { name: 'PostgresError', code: '23505' })), 'error-type names are kept').toBe('PostgresError 23505');
   });
 
   it('gives typeof for a non-Error value', () => {
