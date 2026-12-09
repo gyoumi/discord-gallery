@@ -120,10 +120,10 @@ describe('member filter custom IDs', () => {
     expect(ids.jump(GALLERY_ID, 'oldest'), 'ids.jump without a filter must stay gj:{id}:{sort}').toBe(`gj:${GALLERY_ID}:oldest`);
     expect(ids.jump(GALLERY_ID, 'oldest', ALICE), 'ids.jump with a filter: gj:{id}:{sort}:{userId}').toBe(`gj:${GALLERY_ID}:oldest:${ALICE}`);
     expect(ids.filter(GALLERY_ID, 'name'), 'the private filter select: gf:{id}:{sort}').toBe(`gf:${GALLERY_ID}:name`);
-    expect(postIds.postGallery(GALLERY_ID, 3, 'name'), 'Post here without a filter must stay post:g:{id}:{page}:{sort}').toBe(
+    expect(postIds.postGallery(GALLERY_ID, 3, 'name'), 'View together without a filter must stay post:g:{id}:{page}:{sort}').toBe(
       `post:g:${GALLERY_ID}:3:name`,
     );
-    expect(postIds.postGallery(GALLERY_ID, 3, 'name', ALICE), 'Post here with a filter: post:g:{id}:{page}:{sort}:{userId}').toBe(
+    expect(postIds.postGallery(GALLERY_ID, 3, 'name', ALICE), 'View together with a filter: post:g:{id}:{page}:{sort}:{userId}').toBe(
       `post:g:${GALLERY_ID}:3:name:${ALICE}`,
     );
     expect(postIds.page(2, 'newest'), 'posted page button without a filter must stay pg:{page}:{sort}').toBe('pg:2:newest');
@@ -235,14 +235,14 @@ describe('galleryView member filter menu', () => {
     expect(textOf(v), 'My uploads header has no "By"').not.toContain('· By');
   });
 
-  it('carries the filter on ◀, the page jump, ▶, sort and Post here, and keeps every id unique and short', () => {
+  it('carries the filter on ◀, the page jump, ▶, sort and View together, and keeps every id unique and short', () => {
     const v = render({ uploaders: THREE, filter: { userId: ALICE, name: 'Alice' }, page: pageOf(nine(), 2, 7, 60) });
     expect(buttonsOf(v).map((b) => [b.custom_id, b.label, !!b.disabled]), 'nav buttons when filtered by ALICE on page 2 of 7').toEqual([
       [ids.page(GALLERY_ID, 1, 'newest', ALICE), '◀', false],
       [ids.jump(GALLERY_ID, 'newest', ALICE), '2 / 7', false],
       [ids.page(GALLERY_ID, 3, 'newest', ALICE), '▶', false],
       [ids.page(GALLERY_ID, 1, 'oldest', ALICE), '⇅ Newest', false],
-      [postIds.postGallery(GALLERY_ID, 2, 'newest', ALICE), 'Post here', false],
+      [postIds.postGallery(GALLERY_ID, 2, 'newest', ALICE), 'View together', false],
     ]);
     const all = customIdsOf(v);
     expect(new Set(all).size, `custom ids must be unique within the message: ${all.join(', ')}`).toBe(all.length);

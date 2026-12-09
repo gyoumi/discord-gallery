@@ -171,7 +171,7 @@ describe('private gallery view filtered by member (g, gf, gj)', () => {
     expect(gridIds(bob), "grid holds Bob's 2 images, newest first").toEqual([...byUser[BOB]!].reverse());
     expect(defaultOf(bob, ids.filter(galleryId, 'newest')), 'the filter menu shows Bob as selected').toBe(BOB);
     expect(customIds(bob), 'sort keeps the filter and goes to page 1').toContain(ids.page(galleryId, 1, 'oldest', BOB));
-    expect(customIds(bob), 'Post here keeps the filter').toContain(postIds.postGallery(galleryId, 1, 'newest', BOB));
+    expect(customIds(bob), 'View together keeps the filter').toContain(postIds.postGallery(galleryId, 1, 'newest', BOB));
 
     const alice2 = only(await press(ids.page(galleryId, 2, 'newest', ALICE), { userId: BOB }), 'Bob presses page 2 filtered to Alice');
     expect(textOf(alice2), 'Alice has 10 images: page 2 of 2').toContain('-# Page 2 of 2 · Newest first · By Alice');
@@ -307,7 +307,7 @@ describe('posted gallery filtered by member (post, pg, posted filter select)', (
   it('posting a filtered view posts it filtered, and a scan-flag refresh keeps the filter', async () => {
     const { galleryId, byUser } = await scene();
     const f = await press(postIds.postGallery(galleryId, 1, 'newest', BOB), { userId: ALICE, postedId: 'm-post-filtered' });
-    expect(f.followUps, 'Post here sends the post as one followUp').toHaveLength(1);
+    expect(f.followUps, 'View together sends the post as one followUp').toHaveLength(1);
     const posted = f.followUps[0]!;
     expect(textOf(posted), 'posted header: filter before poster').toContain('-# 2 images · Newest first · By Bob · Posted by Alice');
     expect(gridIds(posted), "posted grid holds Bob's images").toEqual([...byUser[BOB]!].reverse());
@@ -323,7 +323,7 @@ describe('posted gallery filtered by member (post, pg, posted filter select)', (
     expect(gridItems(refreshed!).map((i) => i.spoiler), "Bob's older image (shown second, newest first) is now spoilered").toEqual([false, true]);
   });
 
-  it('old Post here ids post unfiltered', async () => {
+  it('old View together ids post unfiltered', async () => {
     const { galleryId } = await scene();
     const f = await press(`post:g:${galleryId}:1:newest`, { userId: ALICE, postedId: 'm-post-old' });
     expect(textOf(f.followUps[0]!), 'old post id: unfiltered 13 images').toContain('-# Page 1 of 2 · Newest first · Posted by Alice');
