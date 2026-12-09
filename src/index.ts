@@ -7,7 +7,7 @@ import { handleInteraction } from './bot/router.js';
 import { onStorageMessageUpdate } from './bot/upload.js';
 import { config } from './config.js';
 import { sql } from './db/client.js';
-import { formatEvent, logEvent } from './ops/log.js';
+import { describeError, formatEvent, logEvent } from './ops/log.js';
 import { memorySnapshot, topProcesses } from './ops/memory.js';
 import { startMemoryTelemetry } from './ops/telemetry.js';
 import { createBatchWebServer } from './web/server.js';
@@ -20,7 +20,7 @@ for (const kind of ['uncaughtException', 'unhandledRejection'] as const) {
   process.on(kind, (error: unknown) => {
     try {
       // Written synchronously: process.exit doesn't wait for an asynchronous stdout.
-      writeSync(1, `${formatEvent('crash', { kind, error, ...memorySnapshot(), top: topProcesses() })}\n`);
+      writeSync(1, `${formatEvent('crash', { kind, error: describeError(error), ...memorySnapshot(), top: topProcesses() })}\n`);
     } finally {
       process.exit(1);
     }
@@ -47,14 +47,14 @@ client.once(Events.ClientReady, (c) => {
 });
 client.on(Events.InteractionCreate, handleInteraction);
 // ShardError, not Error: an Error listener would also swallow listener rejections (captureRejections) that should crash.
-client.on(Events.ShardError, (error) => logEvent('gateway.error', { error, ...memorySnapshot() }));
+client.on(Events.ShardError, (error) => logEvent('gateway.error', { error: describeError(error), ...memorySnapshot() }));
 client.on(Events.Warn, (message) => logEvent('gateway.warn', { message, ...memorySnapshot() }));
 client.on(Events.ShardDisconnect, (event) => logEvent('gateway.disconnect', { code: event.code, ...memorySnapshot() }));
 client.on(Events.ShardReconnecting, () => logEvent('gateway.reconnecting', memorySnapshot()));
 client.on(Events.ShardResume, () => logEvent('gateway.resume', memorySnapshot()));
 watchStorage(client);
 client.on(Events.MessageUpdate, (_, message) => {
-  onStorageMessageUpdate(message).catch((error) => console.error('Scan flag update failed', message.id, error));
+  onStorageMessageUpdate(message).catch((error) => console.error('Scan flag update failed', message.id, describeError(error)));
 });
 
 const publicUrl = config.publicUrl();
@@ -88,7 +88,7 @@ async function shutdown() {
   // Concurrently: a stalled upload keeps server.close() waiting until closeAll() aborts its receiver.
   const closed = await Promise.allSettled([closeWebServer(), batchSessions.closeAll()]);
   for (const result of closed) {
-    if (result.status === 'rejected') console.error('Shutdown step failed', result.reason);
+    if (result.status === 'rejected') console.error('Shutdown step failed', describeError(result.reason));
   }
   await client.destroy();
   await sql.end();

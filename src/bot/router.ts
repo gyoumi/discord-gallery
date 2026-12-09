@@ -2,6 +2,7 @@ import { MessageFlags, type Interaction } from 'discord.js';
 import { Denied } from '../core/errors.js';
 import { ensureUser } from '../core/users.js';
 import { db } from '../db/client.js';
+import { describeError } from '../ops/log.js';
 import { commands, components, messageCommands, modals } from './commands.js';
 import type { Defer } from './handlers.js';
 
@@ -15,7 +16,7 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     const command = commandsByName.get(interaction.commandName);
     if (!command?.autocomplete) return;
     await command.autocomplete(interaction).catch((error) => {
-      console.error('Autocomplete failed', interaction.id, error);
+      console.error('Autocomplete failed', interaction.id, describeError(error));
       return interaction.respond([]).catch(() => {});
     });
     return;
@@ -66,7 +67,7 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     await run();
   } catch (error) {
     const denied = error instanceof Denied;
-    if (!denied) console.error('Interaction failed', interaction.id, error);
+    if (!denied) console.error('Interaction failed', interaction.id, describeError(error));
     const reply = {
       content: denied ? error.message : 'Something went wrong. Try again in a moment.',
       flags: MessageFlags.Ephemeral,

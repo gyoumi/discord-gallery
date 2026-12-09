@@ -3,6 +3,7 @@ import { galleryPage, isSort, type Sort } from '../core/browse.js';
 import { requireAccess } from '../core/galleries.js';
 import { can, type GalleryAccess } from '../core/permissions.js';
 import { db } from '../db/client.js';
+import { describeError } from '../ops/log.js';
 import type { ComponentHandler, ModalHandler } from './handlers.js';
 import { renderEntry } from './image.js';
 import { cdnUrl, signedUrls } from './urls.js';
@@ -21,7 +22,7 @@ export async function renderGallery(
   if (loaded.page < loaded.pages) {
     galleryPage(db, access.gallery.id, loaded.page + 1, sort)
       .then((next) => signedUrls(rest, next.entries.map(cdnUrl)))
-      .catch((error) => console.warn('Prefetching the next page failed', error));
+      .catch((error) => console.warn('Prefetching the next page failed', describeError(error)));
   }
   return galleryView({ access, page: loaded, sort, urls, notice, post });
 }

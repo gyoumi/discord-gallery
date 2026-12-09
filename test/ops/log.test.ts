@@ -49,32 +49,39 @@ describe('logEvent', () => {
     });
   });
 
-  it('serialises an Error field as { name, message, stack, code } and leaves code out when the error has none', () => {
-    const withCode = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
-    const plain = new TypeError('bad thing');
-    logEvent('gateway.error', { error: withCode, other: plain });
+  it("logs an Error field as describeError's text only, never its message or stack, even when they name a file", () => {
+    class PostgresError extends Error {
+      override name = 'PostgresError';
+      readonly code = '23505';
+    }
+    const duplicate = new PostgresError('duplicate key value violates unique constraint: (name)=(Lakeside Secret 2026.mp4)');
+    duplicate.stack = 'PostgresError: duplicate key (name)=(Lakeside Secret 2026.mp4)\n    at /srv/Lakeside Secret 2026.mp4:1:1';
+    const plain = new TypeError("Cannot read 'Lakeside Secret 2026.mp4'");
+    logEvent('gateway.error', { error: duplicate, other: plain, shard: 0 });
 
-    const parsed = JSON.parse(log.spy.mock.calls[0]![0] as string) as {
-      error: Record<string, unknown>;
-      other: Record<string, unknown>;
-    };
-    expect(parsed.error, 'an Error with code ECONNRESET is logged with its name, message and code').toMatchObject({
-      name: 'Error',
-      message: 'read ECONNRESET',
-      code: 'ECONNRESET',
-    });
-    expect(typeof parsed.error.stack, 'an Error field is logged with its stack as a string').toBe('string');
-    expect(parsed.error.stack, "the logged stack is the error's own stack").toBe(withCode.stack);
-    expect(parsed.other, 'a TypeError without a code is logged with name TypeError and its message').toMatchObject({
-      name: 'TypeError',
-      message: 'bad thing',
-    });
-    expect(Object.keys(parsed.other), 'an Error without a code has no code key in the logged object').not.toContain('code');
-    expect(Object.keys(parsed.other).sort(), 'an Error without a code is logged as exactly { name, message, stack }').toEqual([
-      'message',
-      'name',
-      'stack',
-    ]);
+    expect(log.spy, 'logEvent with Error fields still logs exactly one line').toHaveBeenCalledTimes(1);
+    const line = log.spy.mock.calls[0]![0] as string;
+    expect(
+      JSON.parse(line),
+      "an Error field becomes the string describeError(err) gives: 'PostgresError 23505' (name and safe code) and 'TypeError' (name only); " +
+        'other fields are kept as given',
+    ).toEqual({ evt: 'gateway.error', error: 'PostgresError 23505', other: 'TypeError', shard: 0 });
+    expect(
+      line.includes('Lakeside Secret'),
+      `the logged line must not contain the errors' messages or stacks, which quote "Lakeside Secret 2026.mp4"; line: ${line}`,
+    ).toBe(false);
+  });
+
+  it('logs a nested Error (inside an object or an array) as describeError text too', () => {
+    const inner = Object.assign(new RangeError('Offset out of range reading Lakeside Secret 2026.mp4'), { code: 'ERR_OUT_OF_RANGE' });
+    logEvent('crash', { kind: 'uncaughtException', detail: { step: 'cut', cause: inner }, errors: [new Error('Lakeside Secret 2026.mp4')] });
+
+    const line = log.spy.mock.calls[0]![0] as string;
+    expect(
+      JSON.parse(line),
+      "an Error nested in an object field (detail.cause) becomes 'RangeError ERR_OUT_OF_RANGE', and one inside an array becomes 'Error'",
+    ).toEqual({ evt: 'crash', kind: 'uncaughtException', detail: { step: 'cut', cause: 'RangeError ERR_OUT_OF_RANGE' }, errors: ['Error'] });
+    expect(line.includes('Lakeside Secret'), `no nested error's message or stack may reach the line; line: ${line}`).toBe(false);
   });
 
   it("never throws on a circular field, logging the fixed marker { evt, logError: 'unserializable fields' } without quoting its keys", () => {
@@ -109,20 +116,29 @@ describe('logEvent', () => {
 });
 
 describe('formatEvent', () => {
-  it('returns the JSON line with evt first, undefined fields dropped and Errors serialised, without printing anything', () => {
+  it("redacts an Error even when its own toJSON() would expose the message", () => {
+    const err = new Error('Holiday Beach.jpg upload failed');
+    Object.assign(err, { toJSON: () => ({ message: err.message }) });
+    const line = formatEvent('gateway.error', { error: err, nested: { err } });
+    expect(line, 'an Error with toJSON() is still logged as its category only, not its message').not.toContain('Holiday Beach');
+    expect(JSON.parse(line), 'both the top-level and the nested Error become describeError output').toMatchObject({ error: 'Error', nested: { err: 'Error' } });
+  });
+
+  it('returns the JSON line with evt first, undefined fields dropped and Errors as describeError text, without printing anything', () => {
     const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      const err = Object.assign(new Error('boom'), { code: 'EPIPE' });
+      const err = Object.assign(new Error('boom while writing Lakeside Secret 2026.mp4'), { code: 'EPIPE' });
       const line = formatEvent('gateway.error', { error: err, skipped: undefined, n: 0 });
       expect(typeof line, 'formatEvent returns a string').toBe('string');
       expect(line.startsWith('{"evt":"gateway.error"'), 'the returned line starts with the evt key').toBe(true);
       const parsed = JSON.parse(line) as Record<string, unknown>;
       expect(Object.keys(parsed), 'an undefined field is dropped from the formatted line').not.toContain('skipped');
-      expect(parsed, 'an Error field is serialised as { name, message, stack, code } and other fields kept').toMatchObject({
+      expect(parsed, "an Error field becomes describeError(err), here 'Error EPIPE' (no message or stack), and other fields are kept").toEqual({
         evt: 'gateway.error',
+        error: 'Error EPIPE',
         n: 0,
-        error: { name: 'Error', message: 'boom', code: 'EPIPE', stack: err.stack },
       });
+      expect(line.includes('Lakeside Secret'), `formatEvent's line must not contain the error's message or stack; line: ${line}`).toBe(false);
       expect(formatEvent('gateway.resume'), "formatEvent('gateway.resume') with no fields is just the evt").toBe('{"evt":"gateway.resume"}');
       expect(spy, 'formatEvent itself never writes to console.log').not.toHaveBeenCalled();
     } finally {
@@ -178,10 +194,19 @@ describe('describeError', () => {
     ).toBe('Error');
   });
 
-  it("keeps the message only for Denied, as 'Denied: <message>'", () => {
-    expect(describeError(new Denied('Missing permissions')), "new Denied('Missing permissions') is 'Denied: Missing permissions'").toBe(
-      'Denied: Missing permissions',
-    );
+  it("logs only 'Denied' for a Denied error, never its user-facing text, which can name a file", () => {
+    const denied = new Denied('Lakeside Secret 2026.mp4 seems to be cut off partway.');
+    expect(describeError(denied), "a Denied whose message names a file is described as just 'Denied'").toBe('Denied');
+  });
+
+  it('keeps a name like DiscordAPIError[50035] but never a name that carries free text', () => {
+    const coded = Object.assign(new Error('x'), { name: 'DiscordAPIError[50035]' });
+    expect(describeError(coded), 'a Discord name with a numeric code is kept as-is').toBe('DiscordAPIError[50035]');
+    const texty = Object.assign(new Error('x'), { name: 'DiscordAPIError[Holiday Beach.jpg is invalid]' });
+    expect(describeError(texty), "a name carrying free text (here a filename) is replaced by 'Error'").toBe('Error');
+    const wordy = Object.assign(new Error('x'), { name: 'Lakeside_Secret_2026' });
+    expect(describeError(wordy), "an identifier-shaped name that isn't an error type is replaced by 'Error'").toBe('Error');
+    expect(describeError(Object.assign(new Error('x'), { name: 'PostgresError', code: '23505' })), 'error-type names are kept').toBe('PostgresError 23505');
   });
 
   it('gives typeof for a non-Error value', () => {

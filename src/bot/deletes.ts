@@ -3,6 +3,7 @@ import {
   claimJob, completeJob, DELETE_FILE, finishDelete, pendingDelete, retryJob, startDelete, unlockJobs,
 } from '../core/deletes.js';
 import { db } from '../db/client.js';
+import { describeError } from '../ops/log.js';
 import { storageNote } from './upload.js';
 
 /** Gone already counts as done: someone deleted the message or channel themselves. */
@@ -54,7 +55,7 @@ export async function deleteEverywhere(rest: REST, actorId: string, imageId: str
     await removeFile(rest, imageId);
     return { queued: false };
   } catch (error) {
-    console.warn('Deleting a stored file failed; the queued job will retry', imageId, error);
+    console.warn('Deleting a stored file failed; the queued job will retry', imageId, describeError(error));
     return { queued: true };
   }
 }
@@ -70,7 +71,7 @@ export async function runDueJobs(rest: REST): Promise<void> {
       await removeFile(rest, (job.payload as { imageId: string }).imageId);
       await completeJob(db, job.id);
     } catch (error) {
-      console.warn('Job failed; will retry', job.id, job.kind, error);
+      console.warn('Job failed; will retry', job.id, job.kind, describeError(error));
       // If this release fails too, the claim expires after JOB_LEASE_MS and the job is taken again.
       await retryJob(db, job.id, String(error), backoff(job.attempts));
     }
@@ -90,7 +91,7 @@ export function startJobWorker(rest: REST): () => void {
       }
       await runDueJobs(rest);
     } catch (error) {
-      console.error('Job worker failed; trying again shortly', error);
+      console.error('Job worker failed; trying again shortly', describeError(error));
     } finally {
       busy = false;
     }

@@ -1,4 +1,5 @@
 import type { REST } from 'discord.js';
+import { describeError } from '../ops/log.js';
 
 /** Signed URLs are reused until this long before they expire, so an open view doesn't go blank mid-browse. */
 const MARGIN_MS = 30 * 60_000;
@@ -44,7 +45,7 @@ export async function signedUrls(rest: Pick<REST, 'post'>, urls: string[], now =
         cache.delete(k);
       }
     } catch (error) {
-      console.warn('refresh-urls failed; using unsigned URLs', error);
+      console.warn('refresh-urls failed; using unsigned URLs', describeError(error));
     }
   }
   return urls.map((u) => cached(u) ?? u);

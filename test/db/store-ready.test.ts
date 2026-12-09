@@ -234,6 +234,35 @@ describe('storeReady with files already uploaded', () => {
     expect((await entries(kyoto.id)).has(first.id), 'the repeat of Temple must not be filed in Kyoto when posting the fresh file failed').toBe(false);
   });
 
+  // Two identical parts of a split video are both repeats of the same earlier image, filed in one storeReady call.
+  it('reports one placement for two repeats of the same earlier image: addedTo on the first repeat only', async () => {
+    const { olive, kyoto, oliveDm } = await scene();
+    const first = ready('Temple.jpg', 'temple');
+    await storeReady(noClient, oliveDm.user, DM, [], [first], '');
+
+    const one = ready('again 1.jpg', 'temple');
+    const two = ready('again 2.jpg', 'temple');
+    const accesses = await requireUploadTargets(db, olive.id, [kyoto.id]);
+    const result = await storeReady(noClient, oliveDm.user, DM, accesses, [one, two], '');
+
+    expect(
+      result,
+      "storing [again 1.jpg, again 2.jpg], both the same bytes as the earlier Temple.jpg, into Kyoto: nothing is posted ('allRepeats'); " +
+        "both are listed as repeats of 'Temple' in input order, but Temple is placed in Kyoto once, so only the first repeat says " +
+        "addedTo ['Kyoto'] and the second says addedTo [] (otherwise the result shows 'added to Kyoto' twice for one placement)",
+    ).toEqual({
+      status: 'allRepeats',
+      repeats: [
+        { id: one.id, filename: 'again 1.jpg', name: 'Temple', addedTo: ['Kyoto'] },
+        { id: two.id, filename: 'again 2.jpg', name: 'Temple', addedTo: [] },
+      ],
+      alreadyIn: [],
+      skipped: [],
+      gone: [],
+    });
+    expect([...(await entries(kyoto.id)).keys()], 'Kyoto holds exactly one entry, for the earlier Temple image').toEqual([first.id]);
+  });
+
   it('reports a repeat whose original was deleted during the upload as gone, not as already uploaded', async () => {
     const { olive, kyoto, oliveDm } = await scene();
     const first = ready('Temple.jpg', 'temple');

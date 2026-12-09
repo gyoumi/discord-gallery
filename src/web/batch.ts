@@ -1047,7 +1047,7 @@ export async function flushBatchRun(
       }
       if (run.savedCount > 0) {
         await Promise.resolve(deps.refreshAvatar(session.userId)).catch((error) =>
-          console.warn('Avatar emoji failed', session.userId, error),
+          console.warn('Avatar emoji failed', session.userId, describeError(error)),
         );
       }
       const result: FinalFlushResult = { flushedBatch, totals: { ...session.totals } };

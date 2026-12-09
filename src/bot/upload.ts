@@ -286,7 +286,7 @@ export async function storeUpload(interaction: ModalSubmitInteraction, request: 
     // Preparing can take minutes, and the storage may have been changed meanwhile.
     const stored = await storeReady(interaction.client, user, await unchangedDestination(interaction, request), accesses, ready, caption);
     await interaction.editReply(uploadResultView({ ...stored, rejected, splits }));
-    refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
+    refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, describeError(error)));
   });
 }
 
@@ -340,16 +340,18 @@ export async function storeReady(
   const missing = new Set(reuse.missing);
   const isGone = (r: Ready) => missing.has(own.get(r.prepared.sha256)!.imageId);
   const gone = repeated.filter(isGone).map((r) => ({ id: r.id, filename: r.source.name }));
-  const reused = new Map(reuse.reused.map((r) => [r.imageId, r]));
+  // `reused` is in input order, one per repeat not gone; paired by position, since identical files share an image id
+  // and only the first of them reports where it was added.
   const repeats = repeated
     .filter((r) => !isGone(r))
-    .map((r) => {
-      const { name, addedTo } = reused.get(own.get(r.prepared.sha256)!.imageId)!;
+    .map((r, i) => {
+      const { name, addedTo } = reuse.reused[i]!;
       return { id: r.id, filename: r.source.name, name, addedTo };
     });
+  const names = new Map(reuse.reused.map((r) => [r.imageId, r.name]));
   const alreadyIn: AlreadyIn[] = [
     ...(stored?.alreadyIn ?? []),
-    ...reuse.alreadyIn.map((a) => ({ gallery: a.gallery, name: reused.get(a.imageId)!.name, by: a.by, byYou: a.byId === user.id })),
+    ...reuse.alreadyIn.map((a) => ({ gallery: a.gallery, name: names.get(a.imageId)!, by: a.by, byYou: a.byId === user.id })),
   ];
   const skipped = [...new Set([...(stored?.skipped ?? []), ...reuse.skipped])];
   if (!stored) return { status: 'allRepeats', repeats, gone, alreadyIn, skipped };
@@ -407,9 +409,9 @@ async function storeFresh(client: Client, user: User, dest: Destination, gallery
     .then(onStorageMessageUpdate)
     .catch(async (error) => {
       if (storageMessageGone(error)) await forgetMessages(db, message.channelId, [message.id]);
-      else console.warn('Scan flag reconcile failed', message.id, error);
+      else console.warn('Scan flag reconcile failed', message.id, describeError(error));
     })
-    .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, error));
+    .catch((error) => console.warn('Forgetting a deleted upload failed', message.id, describeError(error)));
 
   const urls = ready.map((r) => stored.get(`${r.id}.${r.prepared.ext}`)!.url);
   const indexOf = new Map(images.map((img, i) => [img.id, i]));
@@ -443,10 +445,23 @@ function offerSplit(request: SplitRequest, sizeLimit: number): SplitOffer {
   return { key, filename: request.source.name, parts: estimateParts(request.source.size!, sizeLimit) };
 }
 
+/** Ascending part numbers as "parts 1–3, 5 and 7–9" (runs of consecutive numbers as en-dash ranges), or "part 4". */
+function partList(numbers: number[]): string {
+  const runs: [number, number][] = [];
+  for (const n of [...numbers].sort((a, b) => a - b)) {
+    const last = runs.at(-1);
+    if (last && n === last[1] + 1) last[1] = n;
+    else runs.push([n, n]);
+  }
+  const items = runs.map(([from, to]) => (from === to ? String(from) : `${from}–${to}`));
+  const joined = items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : (items[0] ?? '');
+  return `${items.length === 1 && runs[0]![0] === runs[0]![1] ? 'part' : 'parts'} ${joined}`;
+}
+
 /**
  * Downloads an oversized video to disk, cuts it into parts that fit the storage, and stores them like an upload. Parts
  * are posted at most ten and `MAX_UPLOAD_BYTES` at a time, so the bot never holds more in memory than an upload does;
- * each batch gets its own result. `onPosted` runs once the first batch is stored.
+ * each batch gets its own result. `onPosted` runs once a batch stores or files at least one part.
  */
 async function storeSplit(interaction: MessageComponentInteraction, request: SplitRequest, onPosted: () => void) {
   const { user } = interaction;
@@ -467,7 +482,8 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
       await rm(input);
       const base = defaultName(request.source.name, split.meta.takenAt);
       const groups = batches(split.parts.map((p) => p.size), MAX_FILES_PER_MESSAGE, MAX_UPLOAD_BYTES);
-      let stored = 0;
+      // Part numbers (from 1) stored or filed so far; a part whose earlier copy was deleted meanwhile isn't.
+      const stored: number[] = [];
       try {
         for (const [i, group] of groups.entries()) {
           // Splitting and posting take minutes, and the storage may have been changed meanwhile.
@@ -482,29 +498,43 @@ async function storeSplit(interaction: MessageComponentInteraction, request: Spl
               prepared: { data: await readFile(part.file), ext: split.ext, mime: split.mime, sha256: part.sha256, meta: split.meta },
             });
           }
-          const result = uploadResultView({ ...(await storeReady(interaction.client, user, dest, accesses, ready, request.caption)), rejected: [], splits: [] });
-          stored += group.length;
-          onPosted();
+          const done = await storeReady(interaction.client, user, dest, accesses, ready, request.caption);
+          const gone = new Set(done.gone.map((g) => g.id));
+          const storedBefore = stored.length;
+          for (const [j, p] of group.entries()) if (!gone.has(ready[j]!.id)) stored.push(p + 1);
+          // A gone part is named as the part, not as the video it was cut from.
+          const partOf = new Map(group.map((p, j) => [ready[j]!.id, p + 1]));
+          const named = {
+            ...done,
+            gone: done.gone.map((g) => ({ ...g, filename: base, part: { n: partOf.get(g.id)!, of: split.parts.length } })),
+          };
+          const result = uploadResultView({ ...named, rejected: [], splits: [] });
+          // A group whose parts all came back gone stored nothing, so the Split button stays usable.
+          if (stored.length > storedBefore) onPosted();
           // A reply can fail once the interaction's 15 minutes are up; the rest of the parts still need storing.
           await (i === 0 ? interaction.editReply(result) : interaction.followUp(ephemeral(result))).catch((error) =>
-            console.warn('Split result reply failed', user.id, error),
+            console.warn('Split result reply failed', user.id, describeError(error)),
           );
         }
       } catch (error) {
-        if (!stored) throw error;
-        console.error('Split stopped partway', user.id, error);
+        if (!stored.length) throw error;
+        console.error('Split stopped partway', user.id, describeError(error));
         const why = error instanceof Denied ? error.message : 'Something went wrong storing the rest.';
-        const content = `Only parts 1 to ${stored} of ${split.parts.length} of ${safe(request.source.name, 40)} were stored. ${why}`;
+        const total = split.parts.length;
+        const missed = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !stored.includes(n));
+        const content =
+          `Stored ${partList(stored)} of ${total} of ${safe(request.source.name, 40)}; ` +
+          `${partList(missed)} ${missed.length === 1 ? "wasn't" : "weren't"} stored. ${why}`;
         // After the interaction's 15 minutes a follow-up fails, so say it in a DM instead.
         await interaction
           .followUp({ content, flags: MessageFlags.Ephemeral })
           .catch(() => user.send({ content }))
-          .catch((error) => console.warn('Partial split report failed', user.id, error));
+          .catch((error) => console.warn('Partial split report failed', user.id, describeError(error)));
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-    refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, error));
+    refreshAvatarEmoji(interaction.client, user).catch((error) => console.warn('Avatar emoji failed', user.id, describeError(error)));
   });
 }
 
@@ -523,10 +553,10 @@ const splitOversized: ComponentHandler = {
       await storeSplit(interaction, request, () => {
         posted = true;
       });
-    } catch (error) {
-      // Put back for another try until the offer's hour is up; the timer set when it was made still removes it.
+    } finally {
+      // Nothing stored (it failed, or every part's earlier copy was deleted meanwhile): put back for another try until
+      // the offer's hour is up; the timer set when it was made still removes it.
       if (!posted && Date.now() < request.expires) splitRequests.set(key, request);
-      throw error;
     }
   },
 };

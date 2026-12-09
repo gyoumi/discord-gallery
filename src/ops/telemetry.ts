@@ -1,4 +1,4 @@
-import { logEvent } from './log.js';
+import { describeError, logEvent } from './log.js';
 import { mb, memorySnapshot, readMemAvailable, topProcesses } from './memory.js';
 
 export type TelemetryStats = { sessions: number; activeRuns: number; stagedBytes: number };
@@ -52,7 +52,7 @@ export function startMemoryTelemetry(opts: MemoryTelemetryOptions): () => void {
         logEvent('mem.low', { ...fields, top: processes() });
       }
     } catch (err) {
-      console.error('Memory telemetry failed', err);
+      console.error('Memory telemetry failed', describeError(err));
     }
   };
 

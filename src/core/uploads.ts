@@ -199,7 +199,10 @@ export async function recordUpload(ex: Executor, upload: UploadRecord): Promise<
 }
 
 export type ReusedImages = {
-  /** In input order; `name` is the global name, `addedTo` gallery names in `galleryIds` order. */
+  /**
+   * In input order; `name` is the global name, `addedTo` gallery names in `galleryIds` order. An image id given more
+   * than once is filed (and reported in `addedTo` and `alreadyIn`) only for its first occurrence.
+   */
   reused: { imageId: string; name: string; addedTo: string[] }[];
   alreadyIn: { galleryId: string; gallery: string; imageId: string; byId: string; by: string }[];
   /** Galleries the uploader lost access to. */
@@ -253,7 +256,11 @@ export async function reuseImages(
       }
       const held = await heldContent(tx, id, found.map((r) => r.sha256));
       const toPlace: { imageId: string; name: string }[] = [];
+      // Identical files resolve to the same image: only its first occurrence is placed or reported.
+      const seen = new Set<string>();
       for (const [i, r] of found.entries()) {
+        if (seen.has(r.imageId)) continue;
+        seen.add(r.imageId);
         const existing = held.get(r.sha256);
         if (existing) {
           result.alreadyIn.push({ galleryId: id, gallery: access.gallery.name, imageId: r.imageId, ...existing });
